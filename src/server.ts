@@ -20445,6 +20445,7 @@ app.get("/api/health", (req, res) => {
         if (!templateName) {
           return res.status(400).json({ error: "templateName required" });
         }
+        let nextActiveName = "Default Template";
         db.transaction(() => {
           db.prepare(
             "DELETE FROM client_roster_templates WHERE client_id = ? AND COALESCE(NULLIF(template_name, ''), 'Default Template') = ?",
@@ -20458,14 +20459,26 @@ app.get("/api/health", (req, res) => {
               "SELECT * FROM client_template_settings WHERE client_id = ? ORDER BY sort_order ASC, rowid ASC",
             )
             .all(clientId) as any[];
-          if (remaining.length > 0 && !remaining.some((r: any) => Number(r.is_active) === 1)) {
-            const latest = remaining[remaining.length - 1];
-            db.prepare(
-              "UPDATE client_template_settings SET is_active = 1, effective_end_date = NULL WHERE client_id = ? AND template_name = ?",
-            ).run(clientId, latest.template_name);
+          if (remaining.length > 0) {
+            const activeRow = remaining.find((r: any) => Number(r.is_active) === 1);
+            if (!activeRow) {
+              const latest = remaining[remaining.length - 1];
+              nextActiveName = latest.template_name;
+              if (remaining.length === 1 && latest.template_name === "Default Template") {
+                db.prepare(
+                  "UPDATE client_template_settings SET is_active = 1, effective_start_date = NULL, effective_end_date = NULL WHERE client_id = ? AND template_name = ?",
+                ).run(clientId, latest.template_name);
+              } else {
+                db.prepare(
+                  "UPDATE client_template_settings SET is_active = 1, effective_end_date = NULL WHERE client_id = ? AND template_name = ?",
+                ).run(clientId, latest.template_name);
+              }
+            } else {
+              nextActiveName = activeRow.template_name;
+            }
           }
         })();
-        res.json({ success: true });
+        res.json({ success: true, activeTemplateName: nextActiveName });
       } catch (e: any) {
         logger.error(`API Error deleting template: ${e}`, { error: "Internal Server Error" });
         res.status(500).json({ error: "Internal Server Error" });

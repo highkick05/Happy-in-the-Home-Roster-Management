@@ -2465,9 +2465,10 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
         body: JSON.stringify({ templateName })
       });
       if (res.ok) {
-        setActiveTemplateName(templateName);
         setShowTemplateHistoryMenu(false);
         await fetchData();
+        setActiveTemplateName(templateName);
+        window.dispatchEvent(new CustomEvent('offline-sync-completed'));
       }
     } catch (err) {
       console.error('Failed to activate template:', err);
@@ -2481,7 +2482,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       handleClearTemplate();
       return;
     }
-    if (!confirm(`Delete template "${templateName}" and its shift cards from template history?`)) return;
+    if (!confirm(`Delete template "${templateName}" and return to the previous template?`)) return;
     try {
       const res = await fetch(
         `/api/clients/${clientId}/roster-templates/template?templateName=${encodeURIComponent(templateName)}`,
@@ -2491,12 +2492,15 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
         }
       );
       if (res.ok) {
+        const data = await res.json().catch(() => ({}));
         const remaining = visualTemplatesList.filter(t => t.template_name !== templateName);
-        if (remaining.length > 0) {
-          setActiveTemplateName(remaining[remaining.length - 1].template_name);
-        }
+        const fallbackActive =
+          data?.activeTemplateName ||
+          (remaining.length > 0 ? remaining[remaining.length - 1].template_name : 'Default Template');
         setShowTemplateHistoryMenu(false);
         await fetchData();
+        setActiveTemplateName(fallbackActive);
+        window.dispatchEvent(new CustomEvent('offline-sync-completed'));
       }
     } catch (err) {
       console.error('Failed to delete visual template:', err);
@@ -3015,7 +3019,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                         ? formatDisplayDate(tmpl.effective_end_date)
                         : 'Ongoing';
 
-                      return (
+                       return (
                         <div
                           key={tmpl.template_name}
                           className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
@@ -3028,7 +3032,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                               setActiveTemplateName(tmpl.template_name);
                               setShowTemplateHistoryMenu(false);
                             }}
-                            className="flex-1 text-left min-w-0"
+                            className="flex-1 text-left min-w-0 cursor-pointer"
                           >
                             <div className="flex items-center gap-1.5">
                               <span className="text-xs font-semibold text-white truncate">
@@ -3048,6 +3052,38 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                               {startLabel} – {endLabel} • {shiftCount} shift{shiftCount === 1 ? '' : 's'}
                             </div>
                           </button>
+
+                          {user?.role === 'ADMIN' && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              {!isLiveActive && (
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    handleActivateVisualTemplate(tmpl.template_name);
+                                  }}
+                                  title={`Restore "${tmpl.template_name}" as the Active Template`}
+                                  className="h-6 px-2 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Set Active</span>
+                                </button>
+                              )}
+                              {visualTemplatesList.length > 1 && tmpl.template_name !== 'Default Template' && (
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    handleDeleteVisualTemplate(tmpl.template_name);
+                                  }}
+                                  title={`Delete "${tmpl.template_name}" and return to Default/Previous Template`}
+                                  className="h-6 w-6 rounded bg-red-500/10 hover:bg-red-500/25 text-red-400 border border-red-500/25 flex items-center justify-center transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -3055,6 +3091,33 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                 </div>
               )}
             </div>
+
+            {user?.role === 'ADMIN' && isViewingHistorical && viewedTemplateObj && (
+              <button
+                type="button"
+                onClick={() => handleActivateVisualTemplate(viewedTemplateObj.template_name)}
+                title={`Restore "${viewedTemplateObj.template_name}" as the Active Template`}
+                className="h-8 px-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                Set Active
+              </button>
+            )}
+
+            {user?.role === 'ADMIN' &&
+              visualTemplatesList.length > 1 &&
+              (viewedTemplateObj?.template_name || activeTemplateName) !== 'Default Template' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleDeleteVisualTemplate(viewedTemplateObj?.template_name || activeTemplateName)
+                  }
+                  title={`Delete "${viewedTemplateObj?.template_name || activeTemplateName}" and return to the previous template`}
+                  className="h-8 w-8 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/25 rounded-lg flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
 
             {/* + New Template Button (Automatically reverts uncompleted calendar shifts & starts fresh template) */}
             {user?.role === 'ADMIN' && (
