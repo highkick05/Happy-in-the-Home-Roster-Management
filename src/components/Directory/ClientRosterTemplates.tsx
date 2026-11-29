@@ -840,9 +840,18 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     return dates;
   };
 
+  // Helper to identify timeless/manual-invoice billing cards that should not participate in shift time-clash checks
+  const isNonClashingBillingCard = (t: any): boolean => {
+    if (!t) return false;
+    return Boolean(t.is_manual_invoice) || (t.start_time === '00:00' && t.end_time === '00:00');
+  };
+
   // Helper to check if two HH:mm time intervals overlap
   const doShiftTimesOverlap = (startA: string, endA: string, startB: string, endB: string): boolean => {
     if (!startA || !endA || !startB || !endB) return false;
+    if ((startA === '00:00' && endA === '00:00') || (startB === '00:00' && endB === '00:00')) {
+      return false;
+    }
     const toMins = (hhmm: string) => {
       const [h, m] = String(hhmm).split(':').map(Number);
       return (h || 0) * 60 + (m || 0);
@@ -856,7 +865,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     return sA < eB && eA > sB;
   };
 
-  // Helper to check if two template shift cards on the same day of week overlap in both time and at least one calendar occurrence date
+  // Helper to check if two template shift cards on the same day of week overlap in both time and at least one calendar occurrence date within [baseStartStr, baseEndStr]
   const getOverlappingDatesBetweenTemplateShifts = (
     shiftA: {
       day_of_week: number;
@@ -868,6 +877,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       end_date?: string | null;
       one_off_date?: string | null;
       template_name?: string;
+      is_manual_invoice?: boolean;
     },
     shiftB: {
       day_of_week: number;
@@ -879,31 +889,19 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       end_date?: string | null;
       one_off_date?: string | null;
       template_name?: string;
+      is_manual_invoice?: boolean;
     },
     baseStartStr: string,
     baseEndStr: string
   ): string[] => {
+    if (isNonClashingBillingCard(shiftA) || isNonClashingBillingCard(shiftB)) return [];
     if (Number(shiftA.day_of_week) !== Number(shiftB.day_of_week)) return [];
     if (!doShiftTimesOverlap(shiftA.start_time, shiftA.end_time, shiftB.start_time, shiftB.end_time)) return [];
+    if (!baseStartStr || !baseEndStr || baseStartStr > baseEndStr) return [];
 
-    // Expand evaluation window to include any explicit one_off_date or fixed end_date outside the default quarter window
-    const candidateStarts = [
-      baseStartStr,
-      shiftA.start_date ? String(shiftA.start_date).split('T')[0] : '',
-      shiftB.start_date ? String(shiftB.start_date).split('T')[0] : '',
-      shiftA.one_off_date ? String(shiftA.one_off_date).split('T')[0] : '',
-      shiftB.one_off_date ? String(shiftB.one_off_date).split('T')[0] : ''
-    ].filter(Boolean);
-    const candidateEnds = [
-      baseEndStr,
-      shiftA.end_date ? String(shiftA.end_date).split('T')[0] : '',
-      shiftB.end_date ? String(shiftB.end_date).split('T')[0] : '',
-      shiftA.one_off_date ? String(shiftA.one_off_date).split('T')[0] : '',
-      shiftB.one_off_date ? String(shiftB.one_off_date).split('T')[0] : ''
-    ].filter(Boolean);
-
-    const evalStart = candidateStarts.length > 0 ? candidateStarts.reduce((a, b) => (a < b ? a : b)) : baseStartStr;
-    const evalEnd = candidateEnds.length > 0 ? candidateEnds.reduce((a, b) => (a > b ? a : b)) : baseEndStr;
+    // Scope clash evaluation strictly to the active quarter / build window [baseStartStr, baseEndStr]
+    const evalStart = baseStartStr;
+    const evalEnd = baseEndStr;
 
     const freqA = shiftA.frequency || getShiftFrequency(shiftA);
     const freqB = shiftB.frequency || getShiftFrequency(shiftB);
@@ -915,11 +913,21 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
 
     const normalizedA = {
       ...shiftA,
-      start_date: sTypeA === 'ONGOING' ? (rawStartA && rawStartA > baseStartStr ? rawStartA : baseStartStr) : (rawStartA || baseStartStr)
+      start_date:
+        sTypeA === 'ONGOING'
+          ? rawStartA && rawStartA > baseStartStr && rawStartA <= baseEndStr
+            ? rawStartA
+            : baseStartStr
+          : rawStartA || baseStartStr
     };
     const normalizedB = {
       ...shiftB,
-      start_date: sTypeB === 'ONGOING' ? (rawStartB && rawStartB > baseStartStr ? rawStartB : baseStartStr) : (rawStartB || baseStartStr)
+      start_date:
+        sTypeB === 'ONGOING'
+          ? rawStartB && rawStartB > baseStartStr && rawStartB <= baseEndStr
+            ? rawStartB
+            : baseStartStr
+          : rawStartB || baseStartStr
     };
 
     const datesA = getShiftOccurrenceDatesInRange(normalizedA, evalStart, evalEnd, freqA);
@@ -1864,7 +1872,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     servicesList
   ]);
 
-  // Helper to compute all intra-template shift clashes for a list of template shift cards
+  // Helper to compute all intra-template shift clashes for a list of template shift cards strictly within [baseStartStr, baseEndStr]
   const computeTemplateClashesForList = (
     shiftList: any[],
     baseStartStr: string,
@@ -1884,10 +1892,29 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       overlappingDates: string[];
     }> = [];
 
-    for (let i = 0; i < shiftList.length; i++) {
-      for (let j = i + 1; j < shiftList.length; j++) {
-        const sA = shiftList[i];
-        const sB = shiftList[j];
+    if (!baseStartStr || !baseEndStr || baseStartStr > baseEndStr) {
+      return { byShiftId, pairs };
+    }
+
+    const activeWindowShifts = shiftList.filter(t => {
+      if (isNonClashingBillingCard(t)) return false;
+      const sType: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
+      if (sType === 'ONE_OFF' && t.one_off_date) {
+        const oneOffYmd = String(t.one_off_date).split('T')[0];
+        if (oneOffYmd < baseStartStr || oneOffYmd > baseEndStr) return false;
+      } else if (sType === 'FIXED') {
+        const rawStart = t.start_date ? String(t.start_date).split('T')[0] : '';
+        const rawEnd = t.end_date ? String(t.end_date).split('T')[0] : '';
+        if (rawEnd && rawEnd < baseStartStr) return false;
+        if (rawStart && rawStart > baseEndStr) return false;
+      }
+      return true;
+    });
+
+    for (let i = 0; i < activeWindowShifts.length; i++) {
+      for (let j = i + 1; j < activeWindowShifts.length; j++) {
+        const sA = activeWindowShifts[i];
+        const sB = activeWindowShifts[j];
         const overlappingDates = getOverlappingDatesBetweenTemplateShifts(sA, sB, baseStartStr, baseEndStr);
         if (overlappingDates.length > 0) {
           if (!byShiftId[sA.id]) byShiftId[sA.id] = [];
@@ -1923,6 +1950,28 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     activeQuarter.endDateStr
   ]);
 
+  // Live clash check scoped specifically to the Run Builder modal's selected build window [generateStartDate, generateEndDate]
+  const runBuilderTemplateClashes = useMemo(() => {
+    const bStart = generateStartDate || resolvedEffectiveStartDateStr;
+    const bEnd =
+      generateEndDate ||
+      homeCareQuarterlySummary?.templateEffectiveEndStr ||
+      viewedTemplateObj?.effective_end_date ||
+      activeQuarter.endDateStr;
+    if (!bStart || !bEnd || bStart > bEnd) {
+      return { byShiftId: {}, pairs: [] };
+    }
+    return computeTemplateClashesForList(currentTemplateList, bStart, bEnd);
+  }, [
+    currentTemplateList,
+    generateStartDate,
+    generateEndDate,
+    resolvedEffectiveStartDateStr,
+    homeCareQuarterlySummary,
+    viewedTemplateObj,
+    activeQuarter.endDateStr
+  ]);
+
   // Live clash check inside the + Add Shift / Edit Shift modal
   const modalTemplateClashes = useMemo(() => {
     if (!showAddTemplateModal || !startTime || !endTime) return [];
@@ -1937,6 +1986,19 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       homeCareQuarterlySummary?.templateEffectiveEndStr ||
       viewedTemplateObj?.effective_end_date ||
       activeQuarter.endDateStr;
+
+    const modalEvalStart =
+      scheduleType === 'ONE_OFF' && shiftOneOffDate
+        ? shiftOneOffDate
+        : scheduleType === 'FIXED' && shiftStartDate
+        ? shiftStartDate
+        : qStart;
+    const modalEvalEnd =
+      scheduleType === 'ONE_OFF' && shiftOneOffDate
+        ? shiftOneOffDate
+        : scheduleType === 'FIXED' && shiftEndDate
+        ? shiftEndDate
+        : qEnd;
 
     const clashes: Array<{
       dayOfWeek: number;
@@ -1958,15 +2020,18 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       };
 
       const existingSameDayShifts = currentTemplateList.filter(
-        t => Number(t.day_of_week) === Number(dayIdx) && (!editingTemplateId || Number(t.id) !== Number(editingTemplateId))
+        t =>
+          !isNonClashingBillingCard(t) &&
+          Number(t.day_of_week) === Number(dayIdx) &&
+          (!editingTemplateId || Number(t.id) !== Number(editingTemplateId))
       );
 
       for (const existing of existingSameDayShifts) {
         const overlappingDates = getOverlappingDatesBetweenTemplateShifts(
           candidateShift,
           existing,
-          qStart,
-          qEnd
+          modalEvalStart,
+          modalEvalEnd
         );
         if (overlappingDates.length > 0) {
           clashes.push({
@@ -4664,17 +4729,17 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                 </p>
               </div>
 
-              {currentTemplateClashes.pairs.length > 0 && (
+              {runBuilderTemplateClashes.pairs.length > 0 && (
                 <div className="bg-red-500/10 border border-red-500/40 rounded-lg p-3.5 space-y-2">
                   <div className="flex items-center gap-2 text-red-400 text-xs font-bold uppercase tracking-wider">
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>Template Shift Clashes Must Be Resolved First</span>
                   </div>
                   <p className="text-xs text-red-200/90 leading-relaxed">
-                    This template contains overlapping shift cards on the same day and date. Please edit or delete the clashing card on the template board before running the builder:
+                    This template contains overlapping shift cards on the same day and date within the selected build period. Please edit or delete the clashing card on the template board before running the builder:
                   </p>
                   <ul className="space-y-1.5 max-h-28 overflow-y-auto custom-scrollbar pr-1">
-                    {currentTemplateClashes.pairs.map((pair, pIdx) => {
+                    {runBuilderTemplateClashes.pairs.map((pair, pIdx) => {
                       const sampleDates = pair.overlappingDates
                         .slice(0, 2)
                         .map(d => formatDisplayDate(d))
@@ -4736,10 +4801,10 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
               </button>
               <button
                 onClick={handleGenerateRoster}
-                disabled={generating || templates.length === 0 || currentTemplateClashes.pairs.length > 0}
+                disabled={generating || templates.length === 0 || runBuilderTemplateClashes.pairs.length > 0}
                 title={
-                  currentTemplateClashes.pairs.length > 0
-                    ? 'Resolve the overlapping shift cards in the template before building shifts'
+                  runBuilderTemplateClashes.pairs.length > 0
+                    ? 'Resolve the overlapping shift cards in the selected build period before building shifts'
                     : undefined
                 }
                 className="px-5 py-2 bg-brand-green/80 hover:bg-brand-green text-white disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-not-allowed rounded-md text-sm font-bold transition-all shadow-md flex items-center justify-center shrink-0 active:scale-[0.98]"
