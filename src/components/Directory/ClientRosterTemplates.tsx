@@ -330,6 +330,52 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       visualTemplatesList.length > 1
   );
 
+  // Compute 1 day before a YYYY-MM-DD date string
+  const getDayBeforeDateStr = (ymdStr?: string | null): string => {
+    if (!ymdStr) return '';
+    const clean = String(ymdStr).split('T')[0];
+    const parts = clean.split('-').map(Number);
+    if (parts.length !== 3 || parts.some(isNaN)) return '';
+    const prevD = new Date(parts[0], parts[1] - 1, parts[2] - 1, 12, 0, 0);
+    return `${prevD.getFullYear()}-${String(prevD.getMonth() + 1).padStart(2, '0')}-${String(prevD.getDate()).padStart(2, '0')}`;
+  };
+
+  // Resolve a template's effective end date within the active quarter:
+  // - For older/past templates that are followed by a next template in visualTemplatesList: 1 day before the next template's effective_start_date
+  // - For the current active / latest template: activeQuarter.endDateStr
+  const resolveTemplateEffectiveEndStr = (
+    tmpl: TemplateSettingItem | undefined | null,
+    tmplStartStr: string
+  ): string => {
+    if (!tmpl) return activeQuarter.endDateStr;
+    const idx = visualTemplatesList.findIndex(item => item.template_name === tmpl.template_name);
+    const isHistoricalTmpl =
+      Boolean(
+        liveActiveTemplateObj &&
+          tmpl.template_name !== liveActiveTemplateObj.template_name &&
+          visualTemplatesList.length > 1
+      );
+    const nextTmpl =
+      idx !== -1 && idx < visualTemplatesList.length - 1 ? visualTemplatesList[idx + 1] : null;
+
+    if (isHistoricalTmpl || nextTmpl) {
+      let candidateEnd = '';
+      if (nextTmpl?.effective_start_date) {
+        candidateEnd = getDayBeforeDateStr(nextTmpl.effective_start_date);
+      } else if (tmpl.effective_end_date) {
+        candidateEnd = String(tmpl.effective_end_date).split('T')[0];
+      }
+      if (
+        candidateEnd &&
+        candidateEnd >= tmplStartStr &&
+        candidateEnd < activeQuarter.endDateStr
+      ) {
+        return candidateEnd;
+      }
+    }
+    return activeQuarter.endDateStr;
+  };
+
   // Schedule Type, Frequency & Date Range State for Add/Edit Shift Modal
   const [scheduleType, setScheduleType] = useState<ScheduleType>('ONGOING');
   const [shiftFrequency, setShiftFrequency] = useState<string>('Weekly');
@@ -1198,7 +1244,10 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
         ? rawTemplateStartStr
         : actualStartDateStr;
 
-    const templateEffectiveEndStr = activeQuarter.endDateStr;
+    const templateEffectiveEndStr = resolveTemplateEffectiveEndStr(
+      targetBudgetTemplateObj,
+      templateEffectiveStartStr
+    );
 
     const hasMidQuarterCutover = templateEffectiveStartStr > actualStartDateStr;
 
@@ -2982,7 +3031,15 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                         activeQuarter.startDateStr
                     )}{' '}
                     –{' '}
-                    {formatDisplayDate(activeQuarter.endDateStr)}
+                    {formatDisplayDate(
+                      homeCareQuarterlySummary?.templateEffectiveEndStr ||
+                        resolveTemplateEffectiveEndStr(
+                          viewedTemplateObj,
+                          homeCareQuarterlySummary?.templateEffectiveStartStr ||
+                            viewedTemplateObj?.effective_start_date ||
+                            activeQuarter.startDateStr
+                        )
+                    )}
                   </span>
                 ) : (
                   <div className="w-[78px] h-6 flex items-center">
@@ -3076,8 +3133,9 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                         rawTmplStart <= activeQuarter.endDateStr
                           ? rawTmplStart
                           : baseQStart;
+                      const validTmplEnd = resolveTemplateEffectiveEndStr(tmpl, validTmplStart);
                       const startLabel = formatDisplayDate(validTmplStart);
-                      const endLabel = formatDisplayDate(activeQuarter.endDateStr);
+                      const endLabel = formatDisplayDate(validTmplEnd);
 
                        return (
                         <div
@@ -3257,7 +3315,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                     : slideIsHistorical
                     ? slideBaseStart
                     : resolvedEffectiveStartDateStr;
-                const slideQEnd = activeQuarter.endDateStr;
+                const slideQEnd = resolveTemplateEffectiveEndStr(slideTmpl, slideQStart);
 
                 const slideClashes = computeTemplateClashesForList(
                   slideTemplateList,
