@@ -10236,8 +10236,8 @@ app.get("/api/health", (req, res) => {
         safeEmail,
         hash,
         isExt ? "STAFF" : (role || "STAFF"),
-        firstName,
-        lastName,
+        String(firstName || "").replace(/\s+/g, " ").trim(),
+        String(lastName || "").replace(/\s+/g, " ").trim(),
         phone || "",
         address || "",
         dob || null,
@@ -15023,8 +15023,8 @@ app.get("/api/health", (req, res) => {
           "INSERT INTO clients (first_name, last_name, ndis_number, care_plan_details, contact_email, contact_phone, provider_id, dob, funding_type, my_aged_care_id, address, representative_name, representative_phone, representative_email, home_care_sub_type, home_care_level_or_class, joined_date, care_coordination_fee, management_fee, billing_tier, historical_monthly_cap, assessed_independence_pct, assessed_everyday_living_pct, ndis_agreement_start_date, ndis_agreement_end_date, ndis_agreement_budget, avatar_url, care_coordinator_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         );
         const info = stmt.run(
-          firstName,
-          lastName,
+          String(firstName || "").replace(/\s+/g, " ").trim(),
+          String(lastName || "").replace(/\s+/g, " ").trim(),
           ndisNumber,
           carePlanDetails,
           contactEmail,
@@ -15145,8 +15145,8 @@ app.get("/api/health", (req, res) => {
           "UPDATE clients SET first_name = ?, last_name = ?, ndis_number = ?, care_plan_details = ?, contact_email = ?, contact_phone = ?, provider_id = ?, dob = ?, funding_type = ?, my_aged_care_id = ?, address = ?, representative_name = ?, representative_phone = ?, representative_email = ?, home_care_sub_type = ?, home_care_level_or_class = ?, joined_date = ?, care_coordination_fee = ?, management_fee = ?, billing_tier = ?, historical_monthly_cap = ?, assessed_independence_pct = ?, assessed_everyday_living_pct = ?, ndis_agreement_start_date = ?, ndis_agreement_end_date = ?, ndis_agreement_budget = ?, avatar_url = ?, care_coordinator_id = ? WHERE id = ?",
         );
         stmt.run(
-          firstName,
-          lastName,
+          String(firstName || "").replace(/\s+/g, " ").trim(),
+          String(lastName || "").replace(/\s+/g, " ").trim(),
           ndisNumber,
           carePlanDetails,
           contactEmail,
@@ -27138,9 +27138,9 @@ app.get("/api/health", (req, res) => {
              COALESCE(s.start_time, rb.start_time) as start_time, 
              COALESCE(s.end_time, rb.end_time) as end_time, 
              COALESCE(s.notes, rb.notes) as shift_notes,
-             c.first_name as client_first_name, c.last_name as client_last_name,
-             COALESCE(i.custom_staff_name, s.custom_staff_name, u.first_name, ui.first_name) as staff_first_name, 
-             CASE WHEN i.custom_staff_name IS NOT NULL OR s.custom_staff_name IS NOT NULL THEN '' ELSE COALESCE(u.last_name, ui.last_name, '') END as staff_last_name,
+             TRIM(c.first_name) as client_first_name, TRIM(c.last_name) as client_last_name,
+             TRIM(COALESCE(i.custom_staff_name, s.custom_staff_name, u.first_name, ui.first_name)) as staff_first_name, 
+             CASE WHEN i.custom_staff_name IS NOT NULL OR s.custom_staff_name IS NOT NULL THEN '' ELSE TRIM(COALESCE(u.last_name, ui.last_name, '')) END as staff_last_name,
              (((SELECT COUNT(*) FROM invoices sub WHERE sub.merged_into_shift_id = s.id OR sub.merged_into_invoice_id = i.id) > 0) OR i.services_json IS NOT NULL) as is_merged,
              p.submission_method,
              p.is_test_mode_enabled

@@ -898,19 +898,26 @@ export default function InvoicingView() {
     }
   }, [token]);
 
+  const formatPersonName = (first?: string | null, last?: string | null) =>
+    `${(first || '').trim()} ${(last || '').trim()}`.replace(/\s+/g, ' ').trim();
+
+  const normalizePersonKey = (name?: string | null) =>
+    String(name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+
   const clientsList = React.useMemo(() => {
     const suspendedSet = new Set(
-      suspendedClientNames.map(n => n.trim().toLowerCase()).filter(Boolean)
+      suspendedClientNames.map(n => normalizePersonKey(n)).filter(Boolean)
     );
     const entriesMap = new Map<string, { fullName: string; firstName: string; lastName: string }>();
 
     for (const c of allDbClients) {
       if ((c.status || 'ACTIVE').toUpperCase() === 'SUSPENDED') continue;
-      const firstName = (c.first_name || c.firstName || '').trim();
-      const lastName = (c.last_name || c.lastName || '').trim();
-      const fullName = `${firstName} ${lastName}`.trim();
-      if (!fullName || suspendedSet.has(fullName.toLowerCase())) continue;
-      entriesMap.set(fullName.toLowerCase(), {
+      const firstName = String(c.first_name || c.firstName || '').replace(/\s+/g, ' ').trim();
+      const lastName = String(c.last_name || c.lastName || '').replace(/\s+/g, ' ').trim();
+      const fullName = formatPersonName(firstName, lastName);
+      const key = normalizePersonKey(fullName);
+      if (!fullName || suspendedSet.has(key)) continue;
+      entriesMap.set(key, {
         fullName,
         firstName,
         lastName: lastName || firstName,
@@ -918,13 +925,14 @@ export default function InvoicingView() {
     }
 
     for (const i of invoices) {
-      const firstName = (i.client_first_name || '').trim();
-      const lastName = (i.client_last_name || '').trim();
-      const fullName = `${firstName} ${lastName}`.trim();
-      if (!fullName || suspendedSet.has(fullName.toLowerCase())) continue;
-      if (!entriesMap.has(fullName.toLowerCase())) {
+      const firstName = String(i.client_first_name || '').replace(/\s+/g, ' ').trim();
+      const lastName = String(i.client_last_name || '').replace(/\s+/g, ' ').trim();
+      const fullName = formatPersonName(firstName, lastName);
+      const key = normalizePersonKey(fullName);
+      if (!fullName || suspendedSet.has(key)) continue;
+      if (!entriesMap.has(key)) {
         const parts = fullName.split(/\s+/);
-        entriesMap.set(fullName.toLowerCase(), {
+        entriesMap.set(key, {
           fullName,
           firstName: lastName ? firstName : parts.slice(0, -1).join(' '),
           lastName: lastName || parts[parts.length - 1] || fullName,
@@ -943,17 +951,18 @@ export default function InvoicingView() {
 
   const staffList = React.useMemo(() => {
     const suspendedSet = new Set(
-      suspendedStaffNames.map(n => n.trim().toLowerCase()).filter(Boolean)
+      suspendedStaffNames.map(n => normalizePersonKey(n)).filter(Boolean)
     );
     const entriesMap = new Map<string, { fullName: string; firstName: string; lastName: string }>();
 
     for (const s of allDbStaff) {
       if ((s.status || 'ACTIVE').toUpperCase() === 'SUSPENDED') continue;
-      const firstName = (s.first_name || s.firstName || '').trim();
-      const lastName = (s.last_name || s.lastName || '').trim();
-      const fullName = `${firstName} ${lastName}`.trim();
-      if (!fullName || suspendedSet.has(fullName.toLowerCase())) continue;
-      entriesMap.set(fullName.toLowerCase(), {
+      const firstName = String(s.first_name || s.firstName || '').replace(/\s+/g, ' ').trim();
+      const lastName = String(s.last_name || s.lastName || '').replace(/\s+/g, ' ').trim();
+      const fullName = formatPersonName(firstName, lastName);
+      const key = normalizePersonKey(fullName);
+      if (!fullName || suspendedSet.has(key)) continue;
+      entriesMap.set(key, {
         fullName,
         firstName,
         lastName: lastName || firstName,
@@ -962,15 +971,15 @@ export default function InvoicingView() {
 
     // Extract singular custom or other staff names from invoices (splitting any comma-separated lists)
     for (const i of invoices) {
-      const rawCombined = `${i.staff_first_name || ''} ${i.staff_last_name || ''}`.trim();
+      const rawCombined = formatPersonName(i.staff_first_name, i.staff_last_name);
       if (!rawCombined) continue;
       const individualNames = rawCombined
         .split(',')
-        .map((part: string) => part.trim())
+        .map((part: string) => part.replace(/\s+/g, ' ').trim())
         .filter(Boolean);
 
       for (const singleName of individualNames) {
-        const key = singleName.toLowerCase();
+        const key = normalizePersonKey(singleName);
         if (suspendedSet.has(key)) continue;
         if (!entriesMap.has(key)) {
           const parts = singleName.split(/\s+/);
@@ -1003,14 +1012,27 @@ export default function InvoicingView() {
 
   useEffect(() => {
     if (!loading && allDbClients.length > 0) {
-      if (filterClient && !clientsList.includes(filterClient)) {
+      if (filterClient && !clientsList.some(c => normalizePersonKey(c) === normalizePersonKey(filterClient))) {
         setFilterClient('');
       }
-      if (filterStaff && !staffList.includes(filterStaff)) {
+      if (filterStaff && !staffList.some(s => normalizePersonKey(s) === normalizePersonKey(filterStaff))) {
         setFilterStaff('');
       }
     }
   }, [loading, allDbClients, allDbStaff, filterClient, filterStaff, clientsList, staffList, setFilterClient, setFilterStaff]);
+
+  const selectedClientIds = React.useMemo(() => {
+    if (!filterClient) return new Set<number>();
+    const targetKey = normalizePersonKey(filterClient);
+    const ids = new Set<number>();
+    for (const c of allDbClients) {
+      const cName = formatPersonName(c.first_name || c.firstName, c.last_name || c.lastName);
+      if (normalizePersonKey(cName) === targetKey && c.id !== undefined && c.id !== null) {
+        ids.add(Number(c.id));
+      }
+    }
+    return ids;
+  }, [filterClient, allDbClients]);
 
   const currentTabInvoices = invoices.filter(i => {
     if (subTab === 'paid') return i.status === 'PAID';
@@ -1019,16 +1041,21 @@ export default function InvoicingView() {
   });
 
   const filteredInvoices = currentTabInvoices.filter(i => {
-    const clientName = `${i.client_first_name} ${i.client_last_name}`.trim();
-    const staffName = `${i.staff_first_name || ''} ${i.staff_last_name || ''}`.trim();
-    
-    if (filterClient && clientName !== filterClient) return false;
+    const clientName = formatPersonName(i.client_first_name, i.client_last_name);
+    const staffName = formatPersonName(i.staff_first_name, i.staff_last_name);
+
+    if (filterClient) {
+      const matchesById = i.client_id !== undefined && i.client_id !== null && selectedClientIds.has(Number(i.client_id));
+      const matchesByName = normalizePersonKey(clientName) === normalizePersonKey(filterClient);
+      if (!matchesById && !matchesByName) return false;
+    }
     if (filterStaff) {
+      const targetStaffKey = normalizePersonKey(filterStaff);
       const invoiceStaffList = staffName
         .split(',')
-        .map((n: string) => n.trim().toLowerCase())
+        .map((n: string) => normalizePersonKey(n))
         .filter(Boolean);
-      if (!invoiceStaffList.includes(filterStaff.trim().toLowerCase())) return false;
+      if (!invoiceStaffList.includes(targetStaffKey)) return false;
     }
 
     if (filterStartDate || filterEndDate) {
@@ -1052,7 +1079,7 @@ export default function InvoicingView() {
     }
 
     if (searchTerm.trim()) {
-      const s = searchTerm.trim().toLowerCase();
+      const s = searchTerm.replace(/\s+/g, ' ').trim().toLowerCase();
       const cleanAmount = s.replace(/[\$,]/g, '');
       const invoiceNumber = getFallbackInvoiceNumber(i).toLowerCase();
       const rawInvoiceNum = (i.invoice_number || '').toLowerCase();
@@ -1084,14 +1111,14 @@ export default function InvoicingView() {
       valA = new Date(a.start_time || a.created_at).getTime();
       valB = new Date(b.start_time || b.created_at).getTime();
     } else if (sortField === 'client') {
-      valA = `${a.client_first_name} ${a.client_last_name}`.toLowerCase();
-      valB = `${b.client_first_name} ${b.client_last_name}`.toLowerCase();
+      valA = normalizePersonKey(formatPersonName(a.client_first_name, a.client_last_name));
+      valB = normalizePersonKey(formatPersonName(b.client_first_name, b.client_last_name));
     } else if (sortField === 'id') {
       valA = getFallbackInvoiceNumber(a).toLowerCase();
       valB = getFallbackInvoiceNumber(b).toLowerCase();
     } else if (sortField === 'staff') {
-      valA = a.staff_first_name ? `${a.staff_first_name} ${a.staff_last_name}`.toLowerCase() : '';
-      valB = b.staff_first_name ? `${b.staff_first_name} ${b.staff_last_name}`.toLowerCase() : '';
+      valA = normalizePersonKey(formatPersonName(a.staff_first_name, a.staff_last_name));
+      valB = normalizePersonKey(formatPersonName(b.staff_first_name, b.staff_last_name));
     } else if (sortField === 'amount') {
       valA = Number(a.amount || 0);
       valB = Number(b.amount || 0);
@@ -2128,9 +2155,9 @@ const totalAmount = filteredInvoices.reduce((acc, curr) => acc + Number(curr.amo
                     </td>
                     <td className="px-3 py-1.5 text-[#E6EDF3]">
                       <div className="flex items-center space-x-2 group/copy">
-                        <span>{i.client_first_name} {i.client_last_name}</span>
-                        <button onClick={(e) => { e.stopPropagation(); handleCopy(`${i.client_first_name || ''} ${i.client_last_name || ''}`.trim()); }} className="opacity-0 group-hover/copy:opacity-100 text-[#8B949E] hover:text-[#E6EDF3] transition-all">
-                          {copiedText === `${i.client_first_name || ''} ${i.client_last_name || ''}`.trim() ? <CheckCircle className="w-3.5 h-3.5 text-brand-green" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{formatPersonName(i.client_first_name, i.client_last_name)}</span>
+                        <button onClick={(e) => { e.stopPropagation(); handleCopy(formatPersonName(i.client_first_name, i.client_last_name)); }} className="opacity-0 group-hover/copy:opacity-100 text-[#8B949E] hover:text-[#E6EDF3] transition-all">
+                          {copiedText === formatPersonName(i.client_first_name, i.client_last_name) ? <CheckCircle className="w-3.5 h-3.5 text-brand-green" /> : <Copy className="w-3.5 h-3.5" />}
                         </button>
                       </div>
                     </td>
@@ -2145,9 +2172,9 @@ const totalAmount = filteredInvoices.reduce((acc, curr) => acc + Number(curr.amo
                     <td className="px-3 py-1.5 text-[#E6EDF3]">
                       {i.staff_first_name ? (
                         <div className="flex items-center space-x-2 group/copy">
-                          <span>{i.staff_first_name} {i.staff_last_name}</span>
-                          <button onClick={(e) => { e.stopPropagation(); handleCopy(`${i.staff_first_name || ''} ${i.staff_last_name || ''}`.trim()); }} className="opacity-0 group-hover/copy:opacity-100 text-[#8B949E] hover:text-[#E6EDF3] transition-all">
-                            {copiedText === `${i.staff_first_name || ''} ${i.staff_last_name || ''}`.trim() ? <CheckCircle className="w-3.5 h-3.5 text-brand-green" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{formatPersonName(i.staff_first_name, i.staff_last_name)}</span>
+                          <button onClick={(e) => { e.stopPropagation(); handleCopy(formatPersonName(i.staff_first_name, i.staff_last_name)); }} className="opacity-0 group-hover/copy:opacity-100 text-[#8B949E] hover:text-[#E6EDF3] transition-all">
+                            {copiedText === formatPersonName(i.staff_first_name, i.staff_last_name) ? <CheckCircle className="w-3.5 h-3.5 text-brand-green" /> : <Copy className="w-3.5 h-3.5" />}
                           </button>
                         </div>
                       ) : <span className="text-[#8B949E]">N/A</span>}
