@@ -20259,10 +20259,7 @@ app.get("/api/health", (req, res) => {
           }
         }
 
-        // Compute previous template's effective_end_date = 1 day before resolvedStartStr
-        const [sy, sm, sd] = resolvedStartStr.split("-").map(Number);
-        const prevEndObj = new Date(sy, sm - 1, sd - 1, 12, 0, 0);
-        const previousEndDateStr = `${prevEndObj.getFullYear()}-${String(prevEndObj.getMonth() + 1).padStart(2, "0")}-${String(prevEndObj.getDate()).padStart(2, "0")}`;
+        const previousEndDateStr: string | null = qEndClean || null;
 
         // 3. Archive previous active template & create new active template
         const allSettings = db
@@ -20298,12 +20295,11 @@ app.get("/api/health", (req, res) => {
           if (!currentActive) {
             db.prepare(
               `INSERT OR IGNORE INTO client_template_settings (client_id, template_name, frequency, is_active, effective_start_date, effective_end_date, sort_order, created_at)
-               VALUES (?, ?, 'Weekly', 0, ?, ?, 1, ?)`,
+               VALUES (?, ?, 'Weekly', 0, ?, NULL, 1, ?)`,
             ).run(
               clientId,
               prevTemplateName,
               previousStartDate || null,
-              previousEndDateStr,
               new Date().toISOString(),
             );
           } else {
@@ -20311,11 +20307,10 @@ app.get("/api/health", (req, res) => {
               `UPDATE client_template_settings
                SET is_active = 0,
                    effective_start_date = COALESCE(effective_start_date, ?),
-                   effective_end_date = ?
+                   effective_end_date = NULL
                WHERE client_id = ? AND template_name = ?`,
             ).run(
               previousStartDate || null,
-              previousEndDateStr,
               clientId,
               prevTemplateName,
             );

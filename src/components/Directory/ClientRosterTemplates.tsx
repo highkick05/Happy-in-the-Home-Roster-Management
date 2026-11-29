@@ -414,7 +414,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       activeQuarter.startDateStr;
     if (val === 'Current Quarter') {
       setGenerateStartDate(effectiveBaseStart);
-      setGenerateEndDate(viewedTemplateObj?.effective_end_date || activeQuarter.endDateStr);
+      setGenerateEndDate(activeQuarter.endDateStr);
       return;
     }
     const startCandidate = baseStartOverride || generateStartDate || effectiveBaseStart;
@@ -1198,13 +1198,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
         ? rawTemplateStartStr
         : actualStartDateStr;
 
-    const rawTemplateEndStr = targetBudgetTemplateObj?.effective_end_date
-      ? String(targetBudgetTemplateObj.effective_end_date).split('T')[0]
-      : '';
-    const templateEffectiveEndStr =
-      rawTemplateEndStr && rawTemplateEndStr >= templateEffectiveStartStr && rawTemplateEndStr < activeQuarter.endDateStr
-        ? rawTemplateEndStr
-        : activeQuarter.endDateStr;
+    const templateEffectiveEndStr = activeQuarter.endDateStr;
 
     const hasMidQuarterCutover = templateEffectiveStartStr > actualStartDateStr;
 
@@ -1939,14 +1933,12 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     const qStart = resolvedEffectiveStartDateStr;
     const qEnd =
       homeCareQuarterlySummary?.templateEffectiveEndStr ||
-      viewedTemplateObj?.effective_end_date ||
       activeQuarter.endDateStr;
     return computeTemplateClashesForList(currentTemplateList, qStart, qEnd);
   }, [
     currentTemplateList,
     resolvedEffectiveStartDateStr,
     homeCareQuarterlySummary,
-    viewedTemplateObj,
     activeQuarter.endDateStr
   ]);
 
@@ -1956,7 +1948,6 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     const bEnd =
       generateEndDate ||
       homeCareQuarterlySummary?.templateEffectiveEndStr ||
-      viewedTemplateObj?.effective_end_date ||
       activeQuarter.endDateStr;
     if (!bStart || !bEnd || bStart > bEnd) {
       return { byShiftId: {}, pairs: [] };
@@ -1968,7 +1959,6 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     generateEndDate,
     resolvedEffectiveStartDateStr,
     homeCareQuarterlySummary,
-    viewedTemplateObj,
     activeQuarter.endDateStr
   ]);
 
@@ -1984,7 +1974,6 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     const qStart = resolvedEffectiveStartDateStr;
     const qEnd =
       homeCareQuarterlySummary?.templateEffectiveEndStr ||
-      viewedTemplateObj?.effective_end_date ||
       activeQuarter.endDateStr;
 
     const modalEvalStart =
@@ -2987,12 +2976,13 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                 {isViewingHistorical ? (
                   <span className="text-xs font-mono font-semibold text-amber-300 leading-none">
                     {formatDisplayDate(
-                      viewedTemplateObj?.effective_start_date ||
+                      homeCareQuarterlySummary?.templateEffectiveStartStr ||
+                        viewedTemplateObj?.effective_start_date ||
                         homeCareQuarterlySummary?.actualStartDateStr ||
                         activeQuarter.startDateStr
                     )}{' '}
                     –{' '}
-                    {formatDisplayDate(viewedTemplateObj?.effective_end_date || activeQuarter.endDateStr)}
+                    {formatDisplayDate(activeQuarter.endDateStr)}
                   </span>
                 ) : (
                   <div className="w-[78px] h-6 flex items-center">
@@ -3075,14 +3065,19 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                       const shiftCount = templates.filter(
                         t => (t.template_name || 'Default Template') === tmpl.template_name
                       ).length;
-                      const startLabel = formatDisplayDate(
-                        tmpl.effective_start_date ||
-                          homeCareQuarterlySummary?.actualStartDateStr ||
-                          activeQuarter.startDateStr
-                      );
-                      const endLabel = tmpl.effective_end_date
-                        ? formatDisplayDate(tmpl.effective_end_date)
-                        : 'Ongoing';
+                      const rawTmplStart = tmpl.effective_start_date
+                        ? String(tmpl.effective_start_date).split('T')[0]
+                        : '';
+                      const baseQStart =
+                        homeCareQuarterlySummary?.actualStartDateStr || activeQuarter.startDateStr;
+                      const validTmplStart =
+                        rawTmplStart &&
+                        rawTmplStart >= baseQStart &&
+                        rawTmplStart <= activeQuarter.endDateStr
+                          ? rawTmplStart
+                          : baseQStart;
+                      const startLabel = formatDisplayDate(validTmplStart);
+                      const endLabel = formatDisplayDate(activeQuarter.endDateStr);
 
                        return (
                         <div
@@ -3262,15 +3257,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                     : slideIsHistorical
                     ? slideBaseStart
                     : resolvedEffectiveStartDateStr;
-                const rawSlideEnd = slideTmpl.effective_end_date
-                  ? String(slideTmpl.effective_end_date).split('T')[0]
-                  : '';
-                const slideQEnd =
-                  rawSlideEnd &&
-                  rawSlideEnd >= slideQStart &&
-                  rawSlideEnd < activeQuarter.endDateStr
-                    ? rawSlideEnd
-                    : activeQuarter.endDateStr;
+                const slideQEnd = activeQuarter.endDateStr;
 
                 const slideClashes = computeTemplateClashesForList(
                   slideTemplateList,
@@ -3462,8 +3449,8 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                                       <span className="text-[9.5px] font-semibold uppercase px-1.5 py-[3px] rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 leading-none">
                                         {shiftFreq}
                                         {effectiveCardStart
-                                          ? slideIsHistorical && slideTmpl.effective_end_date
-                                            ? ` • ${formatShortDate(effectiveCardStart)}–${formatShortDate(slideTmpl.effective_end_date)}`
+                                          ? slideIsHistorical
+                                            ? ` • ${formatShortDate(effectiveCardStart)}–${formatShortDate(slideQEnd)}`
                                             : ` • From ${formatShortDate(effectiveCardStart)}`
                                           : ''}
                                       </span>
@@ -4047,7 +4034,6 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                         const startForBuild = resolvedEffectiveStartDateStr;
                         const endForBuild =
                           homeCareQuarterlySummary?.templateEffectiveEndStr ||
-                          viewedTemplateObj?.effective_end_date ||
                           activeQuarter.endDateStr;
                         if (isClientHomeCare) {
                           setGenerateDuration('Current Quarter');
