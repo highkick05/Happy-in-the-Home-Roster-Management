@@ -463,6 +463,11 @@ export default function RosterCalendar() {
         }
 
         setEvents(allEvents);
+        setSelectedShift((prev) => {
+          if (!prev) return prev;
+          const updated = allEvents.find((e) => String(e.id) === String(prev.id));
+          return updated ? { ...prev, ...updated } : prev;
+        });
       }
       
       if (staffRes.ok) {

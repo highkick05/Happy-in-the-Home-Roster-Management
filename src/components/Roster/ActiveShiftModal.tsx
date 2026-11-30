@@ -83,6 +83,11 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
   const [odometerPhoto, setOdometerPhoto] = useState('');
   const [editStartOdometer, setEditStartOdometer] = useState('');
   const [editEndOdometer, setEditEndOdometer] = useState('');
+  const [savedStartOdometer, setSavedStartOdometer] = useState<string>('');
+  const [savedEndOdometer, setSavedEndOdometer] = useState<string>('');
+  const [savedAbtKm, setSavedAbtKm] = useState<number | null>(null);
+  const [savedTransportRouteLog, setSavedTransportRouteLog] = useState<string | null>(null);
+  const [savingTravelSection, setSavingTravelSection] = useState(false);
   const [previewOdometerPhoto, setPreviewOdometerPhoto] = useState<{ url: string; label: string } | null>(null);
 
   const [vehicles, setVehicles] = useState<any[]>([]);
@@ -189,16 +194,21 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
       setStaffAttended(false);
       setOdometerReading('');
       setOdometerPhoto('');
-      setEditStartOdometer(
+      const initialStartOdo =
         shift.startOdometer !== null && shift.startOdometer !== undefined && String(shift.startOdometer).trim() !== ''
           ? String(Math.round(Number(shift.startOdometer)))
-          : ''
-      );
-      setEditEndOdometer(
+          : '';
+      const initialEndOdo =
         shift.endOdometer !== null && shift.endOdometer !== undefined && String(shift.endOdometer).trim() !== ''
           ? String(Math.round(Number(shift.endOdometer)))
-          : ''
-      );
+          : '';
+      setEditStartOdometer(initialStartOdo);
+      setEditEndOdometer(initialEndOdo);
+      setSavedStartOdometer(initialStartOdo);
+      setSavedEndOdometer(initialEndOdo);
+      setSavedAbtKm(shift.abtKm ?? null);
+      setSavedTransportRouteLog(shift.transportRouteLog ?? null);
+      setSavingTravelSection(false);
       setPreviewOdometerPhoto(null);
 
       // Pre-populate saved ABT destinations if shift is already COMPLETED
@@ -261,7 +271,7 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
       }
       
     }
-  }, [isOpen, shift]);
+  }, [isOpen, shift?.id]);
 
   useEffect(() => {
     if (!isOpen || !shift || !token) return;
@@ -622,6 +632,79 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
       if (!offlineHandled) {
         setLoading(false);
       }
+    }
+  };
+
+  const handleSaveTravelSection = async () => {
+    if (!shift || shift.status !== 'COMPLETED' || shift.invoiceLocked) return;
+
+    const isInvoiceLocked = Boolean(shift.invoiceLocked);
+    const shouldPreserveAbt = isInvoiceLocked || !hasABTService || !hasModifiedTransport;
+    const resolvedWaypoints = (!shouldPreserveAbt && hasABTService && didTransport)
+      ? ['CLIENT_HOME', ...waypoints.map(wp => ({ placeId: wp.placeId, coords: wp.coords, address: wp.name })), ...(returnedHome ? ['CLIENT_HOME'] : [])]
+      : null;
+
+    if (!shouldPreserveAbt && hasABTService && didTransport && waypoints.length === 0) {
+      alert("Please add at least 1 destination if you transported the client.");
+      return;
+    }
+
+    const cleanStartOdo = editStartOdometer.trim() !== '' ? Math.round(Number(editStartOdometer)).toString() : '';
+    const cleanEndOdo = editEndOdometer.trim() !== '' ? Math.round(Number(editEndOdometer)).toString() : '';
+
+    setSavingTravelSection(true);
+    try {
+      const actualStart = shift.actualStartTime ? new Date(shift.actualStartTime) : new Date(shift.start);
+      const actualFinish = shift.actualFinishTime ? new Date(shift.actualFinishTime) : new Date();
+
+      const payload = {
+        actual_start_time: actualStart.toISOString(),
+        actual_finish_time: actualFinish.toISOString(),
+        notes: notes,
+        abtCoordinates: resolvedWaypoints,
+        preserveAbt: shouldPreserveAbt,
+        odometer_start_reading: cleanStartOdo !== '' ? cleanStartOdo : null,
+        odometer_end_reading: cleanEndOdo !== '' ? cleanEndOdo : null,
+        odometer_end_photo: odometerPhoto,
+        is_incident: isIncident,
+      };
+
+      const res = await fetch(`/api/shifts/${shift.id}/complete`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setSavedStartOdometer(cleanStartOdo);
+        setSavedEndOdometer(cleanEndOdo);
+        setEditStartOdometer(cleanStartOdo);
+        setEditEndOdometer(cleanEndOdo);
+        shift.startOdometer = cleanStartOdo !== '' ? cleanStartOdo : null;
+        shift.endOdometer = cleanEndOdo !== '' ? cleanEndOdo : null;
+        if (!shouldPreserveAbt && data.abt_km !== undefined) {
+          setSavedAbtKm(Number(data.abt_km) || 0);
+          shift.abtKm = Number(data.abt_km) || 0;
+        }
+        if (!shouldPreserveAbt && data.transport_route_log !== undefined) {
+          setSavedTransportRouteLog(data.transport_route_log || null);
+          shift.transportRouteLog = data.transport_route_log || undefined;
+        }
+        setHasModifiedTransport(false);
+        setIsEditingTransport(false);
+        onSave();
+      } else {
+        alert('Failed to save travel and odometer changes.');
+      }
+    } catch (err) {
+      console.error('Error saving travel section:', err);
+      alert('Error saving travel and odometer changes.');
+    } finally {
+      setSavingTravelSection(false);
     }
   };
 
@@ -1343,33 +1426,57 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                                 <span>Invoice {shift.invoiceStatus === 'PAID' ? 'Paid' : 'Sent'} — Locked</span>
                               </span>
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextEditing = !isEditingTransport;
-                                  setIsEditingTransport(nextEditing);
-                                  if (routeLogDetailsRef.current) {
-                                    routeLogDetailsRef.current.open = false;
-                                  }
-                                }}
-                                className={`px-3 py-1.5 rounded-lg font-bold text-xs flex items-center gap-1.5 shrink-0 border transition-all shadow-sm ${
-                                  isEditingTransport
-                                    ? 'bg-brand-teal text-zinc-950 border-brand-teal ring-2 ring-brand-teal/30'
-                                    : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border-white/[0.12]'
-                                }`}
-                                title="Edit Travel & Odometer"
-                              >
-                                <Edit className="w-3.5 h-3.5" />
-                                <span>{isEditingTransport ? 'Editing' : 'Edit'}</span>
-                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {isEditingTransport && (
+                                  <button
+                                    type="button"
+                                    disabled={savingTravelSection}
+                                    onClick={handleSaveTravelSection}
+                                    className="px-3 py-1.5 rounded-lg font-bold text-xs flex items-center gap-1.5 shrink-0 border transition-all shadow-sm bg-brand-green hover:bg-brand-green/90 text-zinc-950 border-brand-green cursor-pointer disabled:opacity-60"
+                                    title="Save Odometer & Travel Changes"
+                                  >
+                                    {savingTravelSection ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <CheckSquare className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{savingTravelSection ? 'Saving...' : 'Save'}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={savingTravelSection}
+                                  onClick={() => {
+                                    const nextEditing = !isEditingTransport;
+                                    if (!nextEditing) {
+                                      setEditStartOdometer(savedStartOdometer);
+                                      setEditEndOdometer(savedEndOdometer);
+                                    }
+                                    setIsEditingTransport(nextEditing);
+                                    if (routeLogDetailsRef.current) {
+                                      routeLogDetailsRef.current.open = false;
+                                    }
+                                  }}
+                                  className={`px-3 py-1.5 rounded-lg font-bold text-xs flex items-center gap-1.5 shrink-0 border transition-all shadow-sm cursor-pointer ${
+                                    isEditingTransport
+                                      ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border-white/[0.15]'
+                                      : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border-white/[0.12]'
+                                  }`}
+                                  title={isEditingTransport ? 'Cancel Editing' : 'Edit Travel & Odometer'}
+                                >
+                                  <Edit className="w-3.5 h-3.5" />
+                                  <span>{isEditingTransport ? 'Cancel' : 'Edit'}</span>
+                                </button>
+                              </div>
                             )
                           )}
                         </div>
 
                         {shift.status === 'COMPLETED' && (() => {
                           let log: any = null;
-                          if (shift.transportRouteLog) {
-                            try { log = JSON.parse(shift.transportRouteLog); } catch(e) {}
+                          const activeRouteLogStr = savedTransportRouteLog !== null ? savedTransportRouteLog : shift.transportRouteLog;
+                          if (activeRouteLogStr) {
+                            try { log = JSON.parse(activeRouteLogStr); } catch(e) {}
                           }
                           let breakdownArr: string[] = [];
                           if (shift.travelBreakdown) {
@@ -1386,7 +1493,7 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
 
                           const providerMins = Number(shift.providerTravelMinutes) || (isHCP ? Number(log?.homeCareTravel?.minutes) : Number(log?.providerTravel?.minutes)) || providerLegMins || 0;
 
-                          const abtKmVal = shift.abtKm ?? log?.abt?.distance ?? 0;
+                          const abtKmVal = savedAbtKm ?? shift.abtKm ?? log?.abt?.distance ?? 0;
 
                           const hasProviderLegs = hasProviderTravelService && log?.providerTravel?.legs && log.providerTravel.legs.length > 0 && !isHCP;
                           const hasHomeCareLegs = hasProviderTravelService && log?.homeCareTravel?.legs && log.homeCareTravel.legs.length > 0;
@@ -1431,8 +1538,8 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
 
                               {/* Odometer Reading (Start - Finish) & Odometer Photos Dropdown */}
                               {(() => {
-                                const effectiveStartSource = isEditingTransport ? editStartOdometer : shift.startOdometer;
-                                const effectiveEndSource = isEditingTransport ? editEndOdometer : shift.endOdometer;
+                                const effectiveStartSource = isEditingTransport ? editStartOdometer : savedStartOdometer;
+                                const effectiveEndSource = isEditingTransport ? editEndOdometer : savedEndOdometer;
                                 const rawStartOdo = effectiveStartSource !== null && effectiveStartSource !== undefined && String(effectiveStartSource).trim() !== ''
                                   ? Number(effectiveStartSource)
                                   : null;

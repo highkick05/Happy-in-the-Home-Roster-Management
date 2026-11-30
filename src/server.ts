@@ -24882,6 +24882,9 @@ app.get("/api/health", (req, res) => {
             success: true,
             abt_km: Number(shift.abt_km) || 0,
             pTravelDistance: Number(shift.provider_travel_km) || 0,
+            transport_route_log: shift.transport_route_log || null,
+            odometer_start_reading: nextStartOdometer,
+            odometer_end_reading: nextEndOdometer,
             invoiceLocked: invoiceLockInfo.isLocked,
           });
         }
@@ -25253,7 +25256,14 @@ app.get("/api/health", (req, res) => {
           generateInvoiceForShift(id);
         }
 
-        res.json({ success: true, abt_km, pTravelDistance: pTravel.distance });
+        res.json({
+          success: true,
+          abt_km,
+          pTravelDistance: pTravel.distance,
+          transport_route_log,
+          odometer_start_reading: resolvedStartOdometer,
+          odometer_end_reading: resolvedEndOdometer,
+        });
       } catch (e: any) {
         logger.error(`API Error: ${e}`, { error: "Internal Server Error" });
         res.status(500).json({ error: "Internal Server Error" });
