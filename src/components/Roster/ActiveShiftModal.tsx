@@ -81,6 +81,8 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
 
   const [odometerReading, setOdometerReading] = useState('');
   const [odometerPhoto, setOdometerPhoto] = useState('');
+  const [editStartOdometer, setEditStartOdometer] = useState('');
+  const [editEndOdometer, setEditEndOdometer] = useState('');
   const [previewOdometerPhoto, setPreviewOdometerPhoto] = useState<{ url: string; label: string } | null>(null);
 
   const [vehicles, setVehicles] = useState<any[]>([]);
@@ -187,6 +189,16 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
       setStaffAttended(false);
       setOdometerReading('');
       setOdometerPhoto('');
+      setEditStartOdometer(
+        shift.startOdometer !== null && shift.startOdometer !== undefined && String(shift.startOdometer).trim() !== ''
+          ? String(Math.round(Number(shift.startOdometer)))
+          : ''
+      );
+      setEditEndOdometer(
+        shift.endOdometer !== null && shift.endOdometer !== undefined && String(shift.endOdometer).trim() !== ''
+          ? String(Math.round(Number(shift.endOdometer)))
+          : ''
+      );
       setPreviewOdometerPhoto(null);
 
       // Pre-populate saved ABT destinations if shift is already COMPLETED
@@ -514,7 +526,7 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
       ? ['CLIENT_HOME', ...waypoints.map(wp => ({ placeId: wp.placeId, coords: wp.coords, address: wp.name })), ...(returnedHome ? ['CLIENT_HOME'] : [])] 
       : null;
 
-    const shouldPreserveAbt = isInvoiceLocked || (hasABTService && shift.status === 'COMPLETED' && !isEditingTransport && !hasModifiedTransport);
+    const shouldPreserveAbt = isInvoiceLocked || (hasABTService && shift.status === 'COMPLETED' && !hasModifiedTransport);
 
     if (
       !shouldPreserveAbt &&
@@ -552,16 +564,23 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
     const actualStart = shift.actualStartTime ? new Date(shift.actualStartTime) : new Date(shift.start);
     const actualFinish = new Date(); // Right now
 
-    const payload = {
+    const payload: any = {
       actual_start_time: actualStart.toISOString(),
       actual_finish_time: actualFinish.toISOString(),
       notes: notes,
       abtCoordinates: resolvedWaypoints,
       preserveAbt: shouldPreserveAbt,
-      odometer_end_reading: odometerReading ? Math.round(Number(odometerReading)).toString() : '',
+      odometer_end_reading:
+        shift.status === 'COMPLETED'
+          ? (editEndOdometer.trim() !== '' ? Math.round(Number(editEndOdometer)).toString() : null)
+          : (odometerReading ? Math.round(Number(odometerReading)).toString() : ''),
       odometer_end_photo: odometerPhoto,
       is_incident: isIncident
     };
+    if (shift.status === 'COMPLETED') {
+      payload.odometer_start_reading =
+        editStartOdometer.trim() !== '' ? Math.round(Number(editStartOdometer)).toString() : null;
+    }
 
     try {
       const res = await fetch(`/api/shifts/${shift.id}/complete`, {
@@ -1314,7 +1333,7 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                           <h4 className="text-xs md:text-sm font-bold text-indigo-100 uppercase tracking-wide flex items-center">
                             <Car className="w-4 h-4 mr-1.5 text-brand-teal shrink-0" /> TRAVEL ALLOWANCE
                           </h4>
-                          {shift.status === 'COMPLETED' && hasABTService && (
+                          {shift.status === 'COMPLETED' && (
                             shift.invoiceLocked ? (
                               <span
                                 className="px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center gap-1.5 shrink-0 bg-amber-500/15 text-amber-300 border border-amber-500/30"
@@ -1338,7 +1357,7 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                                     ? 'bg-brand-teal text-zinc-950 border-brand-teal ring-2 ring-brand-teal/30'
                                     : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border-white/[0.12]'
                                 }`}
-                                title="Edit Client Transport"
+                                title="Edit Travel & Odometer"
                               >
                                 <Edit className="w-3.5 h-3.5" />
                                 <span>{isEditingTransport ? 'Editing' : 'Edit'}</span>
@@ -1412,11 +1431,13 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
 
                               {/* Odometer Reading (Start - Finish) & Odometer Photos Dropdown */}
                               {(() => {
-                                const rawStartOdo = shift.startOdometer !== null && shift.startOdometer !== undefined && String(shift.startOdometer).trim() !== ''
-                                  ? Number(shift.startOdometer)
+                                const effectiveStartSource = isEditingTransport ? editStartOdometer : shift.startOdometer;
+                                const effectiveEndSource = isEditingTransport ? editEndOdometer : shift.endOdometer;
+                                const rawStartOdo = effectiveStartSource !== null && effectiveStartSource !== undefined && String(effectiveStartSource).trim() !== ''
+                                  ? Number(effectiveStartSource)
                                   : null;
-                                const rawEndOdo = shift.endOdometer !== null && shift.endOdometer !== undefined && String(shift.endOdometer).trim() !== ''
-                                  ? Number(shift.endOdometer)
+                                const rawEndOdo = effectiveEndSource !== null && effectiveEndSource !== undefined && String(effectiveEndSource).trim() !== ''
+                                  ? Number(effectiveEndSource)
                                   : null;
                                 const hasStartOdo = rawStartOdo !== null && !Number.isNaN(rawStartOdo);
                                 const hasEndOdo = rawEndOdo !== null && !Number.isNaN(rawEndOdo);
@@ -1427,8 +1448,8 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
 
                                 return (
                                   <>
-                                    <div className="p-3 rounded-xl border bg-zinc-900/70 border-white/[0.08] flex flex-col justify-center">
-                                      <div className="flex items-center justify-between gap-2 mb-1">
+                                    <div className={`p-3 rounded-xl border flex flex-col justify-center transition-colors ${isEditingTransport && !shift.invoiceLocked ? 'bg-zinc-900/90 border-brand-teal/40' : 'bg-zinc-900/70 border-white/[0.08]'}`}>
+                                      <div className="flex items-center justify-between gap-2 mb-1.5">
                                         <p className="text-[11px] font-bold text-indigo-300/90 uppercase tracking-wider">
                                           Odometer Reading (Start – Finish)
                                         </p>
@@ -1438,15 +1459,46 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                                           </span>
                                         )}
                                       </div>
-                                      <div className="flex items-baseline gap-2 flex-wrap">
-                                        <span className="text-base sm:text-lg font-extrabold text-white">
-                                          {hasStartOdo ? `${rawStartOdo.toLocaleString()} km` : 'Not entered'}
-                                        </span>
-                                        <span className="text-sm font-bold text-zinc-500">–</span>
-                                        <span className="text-base sm:text-lg font-extrabold text-white">
-                                          {hasEndOdo ? `${rawEndOdo.toLocaleString()} km` : 'Not entered'}
-                                        </span>
-                                      </div>
+                                      {isEditingTransport && !shift.invoiceLocked ? (
+                                        <div className="grid grid-cols-2 gap-2.5 mt-0.5">
+                                          <div>
+                                            <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">
+                                              Start Odometer (km)
+                                            </label>
+                                            <input
+                                              type="number"
+                                              inputMode="numeric"
+                                              value={editStartOdometer}
+                                              onChange={(e) => setEditStartOdometer(e.target.value)}
+                                              placeholder="e.g. 124500"
+                                              className="w-full bg-black/70 border border-white/15 focus:border-brand-teal focus:ring-1 focus:ring-brand-teal rounded-lg px-2.5 py-1.5 text-sm font-bold text-white placeholder:text-zinc-600 outline-none transition-colors"
+                                            />
+                                          </div>
+                                          <div>
+                                            <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">
+                                              Finish Odometer (km)
+                                            </label>
+                                            <input
+                                              type="number"
+                                              inputMode="numeric"
+                                              value={editEndOdometer}
+                                              onChange={(e) => setEditEndOdometer(e.target.value)}
+                                              placeholder="e.g. 124503"
+                                              className="w-full bg-black/70 border border-white/15 focus:border-brand-teal focus:ring-1 focus:ring-brand-teal rounded-lg px-2.5 py-1.5 text-sm font-bold text-white placeholder:text-zinc-600 outline-none transition-colors"
+                                            />
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <div className="flex items-baseline gap-2 flex-wrap">
+                                          <span className="text-base sm:text-lg font-extrabold text-white">
+                                            {hasStartOdo ? `${rawStartOdo.toLocaleString()} km` : 'Not entered'}
+                                          </span>
+                                          <span className="text-sm font-bold text-zinc-500">–</span>
+                                          <span className="text-base sm:text-lg font-extrabold text-white">
+                                            {hasEndOdo ? `${rawEndOdo.toLocaleString()} km` : 'Not entered'}
+                                          </span>
+                                        </div>
+                                      )}
                                     </div>
 
                                     {hasAnyOdoPhoto && (

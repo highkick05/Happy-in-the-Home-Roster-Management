@@ -24810,6 +24810,7 @@ app.get("/api/health", (req, res) => {
         notes,
         abtCoordinates,
         preserveAbt,
+        odometer_start_reading,
         odometer_end_reading,
         odometer_end_photo,
         is_incident,
@@ -24824,8 +24825,8 @@ app.get("/api/health", (req, res) => {
           return res.status(403).json({ error: "Forbidden" });
 
         const invoiceLockInfo = getShiftInvoiceLockStatus(id);
-        // If shift is already COMPLETED and its invoice has been SENT or PAID (or if staff is only updating progress notes without editing transport on an already-invoiced shift),
-        // always allow Progress Notes & Incident updates while locking transport/billing and preventing invoice regeneration.
+        // If shift is already COMPLETED and its invoice has been SENT or PAID (or if staff is only updating progress notes/odometer without editing transport on an already-invoiced shift),
+        // always allow Progress Notes, Odometer & Incident updates while locking transport/billing and preventing invoice regeneration.
         if (
           shift.status === "COMPLETED" &&
           (invoiceLockInfo.isLocked || (preserveAbt && invoiceLockInfo.status !== null))
@@ -24837,10 +24838,18 @@ app.get("/api/health", (req, res) => {
             finalNoteText && String(finalNoteText).trim().length > 0
               ? "COMPLETED"
               : shift.progress_note_status || null;
+          const nextStartOdometer =
+            !invoiceLockInfo.isLocked && odometer_start_reading !== undefined
+              ? (odometer_start_reading !== null && String(odometer_start_reading).trim() !== "" ? odometer_start_reading : null)
+              : shift.odometer_start_reading;
+          const nextEndOdometer =
+            !invoiceLockInfo.isLocked && odometer_end_reading !== undefined
+              ? (odometer_end_reading !== null && String(odometer_end_reading).trim() !== "" ? odometer_end_reading : null)
+              : shift.odometer_end_reading;
 
           db.prepare(
-            "UPDATE shifts SET notes = ?, tags = ?, progress_note_status = ? WHERE id = ?",
-          ).run(updatedNoteVal, updatedTags, updatedNoteStatus, id);
+            "UPDATE shifts SET notes = ?, tags = ?, progress_note_status = ?, odometer_start_reading = ?, odometer_end_reading = ? WHERE id = ?",
+          ).run(updatedNoteVal, updatedTags, updatedNoteStatus, nextStartOdometer, nextEndOdometer, id);
 
           if (is_incident) {
             const alertClient = db
@@ -25114,11 +25123,20 @@ app.get("/api/health", (req, res) => {
           abt_cost = ?,
           transport_route_log = ?,
           services_json = ?,
+          odometer_start_reading = ?,
           odometer_end_reading = ?,
           odometer_end_photo = ?,
           progress_note_status = ?
       `;
         const finalNoteText = notes || shift.notes || shift.progress_note;
+        const resolvedStartOdometer =
+          shift.status === "COMPLETED" && odometer_start_reading !== undefined
+            ? (odometer_start_reading !== null && String(odometer_start_reading).trim() !== "" ? odometer_start_reading : null)
+            : shift.odometer_start_reading;
+        const resolvedEndOdometer =
+          shift.status === "COMPLETED" && odometer_end_reading !== undefined
+            ? (odometer_end_reading !== null && String(odometer_end_reading).trim() !== "" ? odometer_end_reading : null)
+            : (odometer_end_reading || null);
         const updateParams = [
           actual_finish_time || new Date().toISOString(),
           notes || shift.notes,
@@ -25132,9 +25150,8 @@ app.get("/api/health", (req, res) => {
           abt_cost,
           transport_route_log,
           updatedServicesJson,
-          shift.status === "COMPLETED"
-            ? odometer_end_reading || shift.odometer_end_reading
-            : odometer_end_reading || null,
+          resolvedStartOdometer,
+          resolvedEndOdometer,
           shift.status === "COMPLETED"
             ? odometer_end_photo || shift.odometer_end_photo
             : odometer_end_photo || null,
