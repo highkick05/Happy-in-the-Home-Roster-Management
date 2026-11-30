@@ -81,6 +81,7 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
 
   const [odometerReading, setOdometerReading] = useState('');
   const [odometerPhoto, setOdometerPhoto] = useState('');
+  const [previewOdometerPhoto, setPreviewOdometerPhoto] = useState<{ url: string; label: string } | null>(null);
 
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
@@ -186,6 +187,7 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
       setStaffAttended(false);
       setOdometerReading('');
       setOdometerPhoto('');
+      setPreviewOdometerPhoto(null);
 
       // Pre-populate saved ABT destinations if shift is already COMPLETED
       let restoredWaypoints: {name: string, placeId?: string, coords?: number[] | string}[] = [];
@@ -1408,6 +1410,138 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                                 )}
                               </div>
 
+                              {/* Odometer Reading (Start - Finish) & Odometer Photos Dropdown */}
+                              {(() => {
+                                const rawStartOdo = shift.startOdometer !== null && shift.startOdometer !== undefined && String(shift.startOdometer).trim() !== ''
+                                  ? Number(shift.startOdometer)
+                                  : null;
+                                const rawEndOdo = shift.endOdometer !== null && shift.endOdometer !== undefined && String(shift.endOdometer).trim() !== ''
+                                  ? Number(shift.endOdometer)
+                                  : null;
+                                const hasStartOdo = rawStartOdo !== null && !Number.isNaN(rawStartOdo);
+                                const hasEndOdo = rawEndOdo !== null && !Number.isNaN(rawEndOdo);
+                                const odoDiff = hasStartOdo && hasEndOdo && rawEndOdo >= rawStartOdo ? rawEndOdo - rawStartOdo : null;
+                                const startPhotoUrl = shift.startOdometerPhoto || null;
+                                const endPhotoUrl = shift.endOdometerPhoto || null;
+                                const hasAnyOdoPhoto = Boolean(startPhotoUrl || endPhotoUrl);
+
+                                return (
+                                  <>
+                                    <div className="p-3 rounded-xl border bg-zinc-900/70 border-white/[0.08] flex flex-col justify-center">
+                                      <div className="flex items-center justify-between gap-2 mb-1">
+                                        <p className="text-[11px] font-bold text-indigo-300/90 uppercase tracking-wider">
+                                          Odometer Reading (Start – Finish)
+                                        </p>
+                                        {odoDiff !== null && (
+                                          <span className="text-[11px] font-bold text-brand-teal bg-brand-teal/15 px-2 py-0.5 rounded-md border border-brand-teal/30">
+                                            {odoDiff.toLocaleString()} km total
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-baseline gap-2 flex-wrap">
+                                        <span className="text-base sm:text-lg font-extrabold text-white">
+                                          {hasStartOdo ? `${rawStartOdo.toLocaleString()} km` : 'Not entered'}
+                                        </span>
+                                        <span className="text-sm font-bold text-zinc-500">–</span>
+                                        <span className="text-base sm:text-lg font-extrabold text-white">
+                                          {hasEndOdo ? `${rawEndOdo.toLocaleString()} km` : 'Not entered'}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    {hasAnyOdoPhoto && (
+                                      <div className="w-full bg-[#09090b]/90 px-3.5 py-2.5 rounded-xl border border-white/[0.1] shadow-inner">
+                                        <details className="group">
+                                          <summary className="text-xs sm:text-sm font-semibold text-zinc-200 cursor-pointer flex items-center hover:text-white transition-colors outline-none list-none py-0.5">
+                                            <span className="flex-1 flex items-center gap-2">
+                                              <Camera className="w-3.5 h-3.5 text-brand-teal shrink-0" />
+                                              <span>View Odometer Photos</span>
+                                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-brand-teal/15 text-brand-teal border border-brand-teal/30">
+                                                {(startPhotoUrl ? 1 : 0) + (endPhotoUrl ? 1 : 0)}
+                                              </span>
+                                            </span>
+                                            <div className="w-6 h-6 rounded-full bg-zinc-800 flex items-center justify-center shrink-0 group-open:rotate-180 transition-transform">
+                                              <ArrowDown className="w-3.5 h-3.5 text-zinc-400" />
+                                            </div>
+                                          </summary>
+                                          <div className="mt-3 pt-3 border-t border-white/[0.08] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                            <div className="bg-[#121214] p-2.5 rounded-xl border border-white/[0.08] flex flex-col">
+                                              <div className="flex items-center justify-between mb-2">
+                                                <span className="text-[11px] font-bold text-brand-teal uppercase tracking-wider">
+                                                  Start Odometer
+                                                </span>
+                                                {hasStartOdo && (
+                                                  <span className="text-[11px] font-semibold text-zinc-300">
+                                                    {rawStartOdo.toLocaleString()} km
+                                                  </span>
+                                                )}
+                                              </div>
+                                              {startPhotoUrl ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setPreviewOdometerPhoto({ url: startPhotoUrl, label: `Start Odometer${hasStartOdo ? ` (${rawStartOdo.toLocaleString()} km)` : ''}` })}
+                                                  className="relative group/img rounded-lg overflow-hidden border border-white/10 bg-black aspect-video w-full cursor-pointer focus:outline-none focus:ring-2 focus:ring-brand-teal"
+                                                >
+                                                  <img
+                                                    src={startPhotoUrl}
+                                                    alt="Start Odometer"
+                                                    className="w-full h-full object-cover group-hover/img:scale-105 transition-transform duration-200"
+                                                  />
+                                                  <div className="absolute inset-0 bg-black/40 opacity-0 group-hover/img:opacity-100 transition-opacity flex items-center justify-center">
+                                                    <span className="text-[11px] font-bold text-white bg-black/75 px-2.5 py-1 rounded-md border border-white/20">
+                                                      Click to Enlarge
+                                                    </span>
+                                                  </div>
+                                                </button>
+                                              ) : (
+                                                <div className="rounded-lg border border-dashed border-white/10 bg-zinc-900/40 aspect-video w-full flex items-center justify-center text-xs text-zinc-500 italic">
+                                                  No start photo taken
+                                                </div>
+                                              )}
+                                            </div>
+
+                                            <div className="bg-[#121214] p-2.5 rounded-xl border border-white/[0.08] flex flex-col">
+                                              <div className="flex items-center justify-between mb-2">
+                                                <span className="text-[11px] font-bold text-brand-green uppercase tracking-wider">
+                                                  Finish Odometer
+                                                </span>
+                                                {hasEndOdo && (
+                                                  <span className="text-[11px] font-semibold text-zinc-300">
+                                                    {rawEndOdo.toLocaleString()} km
+                                                  </span>
+                                                )}
+                                              </div>
+                                              {endPhotoUrl ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setPreviewOdometerPhoto({ url: endPhotoUrl, label: `Finish Odometer${hasEndOdo ? ` (${rawEndOdo.toLocaleString()} km)` : ''}` })}
+                                                  className="relative group/img rounded-lg overflow-hidden border border-white/10 bg-black aspect-video w-full cursor-pointer focus:outline-none focus:ring-2 focus:ring-brand-green"
+                                                >
+                                                  <img
+                                                    src={endPhotoUrl}
+                                                    alt="Finish Odometer"
+                                                    className="w-full h-full object-cover group-hover/img:scale-105 transition-transform duration-200"
+                                                  />
+                                                  <div className="absolute inset-0 bg-black/40 opacity-0 group-hover/img:opacity-100 transition-opacity flex items-center justify-center">
+                                                    <span className="text-[11px] font-bold text-white bg-black/75 px-2.5 py-1 rounded-md border border-white/20">
+                                                      Click to Enlarge
+                                                    </span>
+                                                  </div>
+                                                </button>
+                                              ) : (
+                                                <div className="rounded-lg border border-dashed border-white/10 bg-zinc-900/40 aspect-video w-full flex items-center justify-center text-xs text-zinc-500 italic">
+                                                  No finish photo taken
+                                                </div>
+                                              )}
+                                            </div>
+                                          </div>
+                                        </details>
+                                      </div>
+                                    )}
+                                  </>
+                                );
+                              })()}
+
                               {/* Full-Width Dropdown Log */}
                               <div className="w-full bg-[#09090b]/90 px-3.5 py-2.5 rounded-xl border border-white/[0.1] shadow-inner">
                                 <details ref={routeLogDetailsRef} className="group">
@@ -2109,6 +2243,42 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                 >
                   No Client Travel Performed — Submit Shift
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+        {/* Odometer Photo Lightbox Preview */}
+        {previewOdometerPhoto && (
+          <div
+            className="fixed inset-0 z-[130] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPreviewOdometerPhoto(null);
+            }}
+          >
+            <div
+              className="bg-[#121214] border border-white/15 rounded-2xl max-w-2xl w-full p-4 shadow-2xl space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                  <Camera className="w-4 h-4 text-brand-teal" />
+                  <span>{previewOdometerPhoto.label}</span>
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setPreviewOdometerPhoto(null)}
+                  className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="rounded-xl overflow-hidden bg-black border border-white/10 flex items-center justify-center max-h-[75vh]">
+                <img
+                  src={previewOdometerPhoto.url}
+                  alt={previewOdometerPhoto.label}
+                  className="max-w-full max-h-[75vh] object-contain"
+                />
               </div>
             </div>
           </div>

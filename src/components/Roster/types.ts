@@ -22,8 +22,10 @@ export interface ShiftEvent {
   isRespiteChild?: boolean;
   respiteBookingId?: number;
   progressNote?: string;
-  startOdometer?: string | number;
-  endOdometer?: string | number;
+  startOdometer?: string | number | null;
+  endOdometer?: string | number | null;
+  startOdometerPhoto?: string | null;
+  endOdometerPhoto?: string | null;
   isHistorical?: number;
   respiteData?: any;
   notes?: string;
