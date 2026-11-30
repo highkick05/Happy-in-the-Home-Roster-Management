@@ -856,6 +856,10 @@ it might be cut off if padding is not sufficient */
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
+.rbc-month-view .rbc-event {
+  position: relative !important;
+}
+
 .rbc-time-view .rbc-event:hover,
 .rbc-month-view .rbc-event:hover {
   z-index: 30 !important;
