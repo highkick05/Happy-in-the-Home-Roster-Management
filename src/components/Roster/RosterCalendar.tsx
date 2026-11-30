@@ -10,13 +10,14 @@ import { toZonedTime, fromZonedTime } from 'date-fns-tz';
 import { enUS } from 'date-fns/locale/en-US';
 import 'react-big-calendar/lib/css/react-big-calendar.css';
 import 'react-big-calendar/lib/addons/dragAndDrop/styles.css';
-import { Plus, Maximize, Minimize, Bed, Star, Copy, Printer, Clock, User, Briefcase, Pill, HeartHandshake, Compass, Car, Users, Utensils, Sparkles, ShoppingBag, ShoppingCart, Flower2, Activity, GraduationCap, Users2, Check, ChevronDown, X } from 'lucide-react';
+import { Plus, Maximize, Minimize, Bed, Star, Copy, Printer, Clock, User, Briefcase, Pill, HeartHandshake, Compass, Car, Users, Utensils, Sparkles, ShoppingBag, ShoppingCart, Flower2, Activity, GraduationCap, Users2, Check, ChevronDown, X, Calendar as CalendarIcon } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import AddShiftModal from './AddShiftModal';
 import ShiftDetailsModal from './ShiftDetailsModal';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import ActiveShiftModal from './ActiveShiftModal';
 import PrintRosterModal from './PrintRosterModal';
+import ClientRosterModal from '../Directory/ClientRosterModal';
 import { buildClientColorMap, getClientColor } from '../../utils/clientColors';
 import { getAvatarUrl } from '../../utils/avatar';
 import showerRunningImg from '../../assets/images/shower_running_card_1794192403171.jpg';
@@ -208,6 +209,7 @@ export default function RosterCalendar() {
   const [staffFilter, setStaffFilter] = useLocalStorage<string>('roster_staff_filter', '');
   const [groupBy, setGroupBy] = useLocalStorage<'STAFF' | 'CLIENT'>('roster_group_by', 'STAFF');
   const [isFullScreen, setIsFullScreen] = useState(false);
+  const [rosterBuilderClient, setRosterBuilderClient] = useState<any | null>(null);
 
   const [isClientDropdownOpen, setIsClientDropdownOpen] = useState(false);
   const [isStaffDropdownOpen, setIsStaffDropdownOpen] = useState(false);
@@ -1513,6 +1515,15 @@ export default function RosterCalendar() {
       const clientObj = clientList.find(
         (c: any) => c.id === event.clientId || String(c.id) === String(event.clientId)
       );
+      const resolvedRosterClient =
+        clientObj ||
+        (event.clientId
+          ? {
+              id: event.clientId,
+              first_name: (event.clientName || '').split(' ')[0] || 'Client',
+              last_name: (event.clientName || '').split(' ').slice(1).join(' ') || ''
+            }
+          : null);
       const clientAvatarUrl = clientObj?.avatar_url ? getAvatarUrl(clientObj.avatar_url) : '';
       const clientInitials = (() => {
         const first = clientObj?.first_name || (event.clientName || '').split(' ')[0] || '';
@@ -1558,6 +1569,24 @@ export default function RosterCalendar() {
               style={{ background: statusGradient }}
             />
           </div>
+
+          {/* Top-Right Shortcut Icon to Client's Current Roster Builder Template */}
+          {user?.role === 'ADMIN' && !multiSelectMode && resolvedRosterClient && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                setRosterBuilderClient(resolvedRosterClient);
+              }}
+              title={`Open Roster Builder Template — ${ `${resolvedRosterClient.first_name || ''} ${resolvedRosterClient.last_name || ''}`.trim() || 'Client' }`}
+              className="absolute top-[2px] right-[3px] z-10 w-[16px] h-[15px] rounded-[4px] bg-white/70 hover:bg-brand-teal hover:text-black text-slate-900 border border-white/60 hover:border-brand-teal backdrop-blur-[2px] flex items-center justify-center shadow-xs transition-all duration-150 cursor-pointer active:scale-95"
+            >
+              <CalendarIcon className="w-[10px] h-[10px] stroke-[2.5]" />
+            </button>
+          )}
 
           {event.isRespiteWrapper && (
             <div className="flex items-center gap-1 shrink-0 mr-1 relative z-2">
@@ -2247,7 +2276,7 @@ export default function RosterCalendar() {
         date: AgendaDate,
       }
     };
-  }, [multiSelectMode, holidays, servicesList, staffList, clientList, isMobileOrTablet]);
+  }, [multiSelectMode, holidays, servicesList, staffList, clientList, isMobileOrTablet, user?.role]);
 
   const customDayPropGetter = (date: Date) => {
     const dateStr = format(date, 'yyyy-MM-dd');
@@ -2915,6 +2944,15 @@ export default function RosterCalendar() {
         invoicingStartDay={settings?.invoicingStartDay}
         activeFilterDescription={activeFilterDescription}
         onPrint={handlePrintPdfWithOptions}
+      />
+
+      <ClientRosterModal
+        isOpen={Boolean(rosterBuilderClient)}
+        onClose={() => {
+          setRosterBuilderClient(null);
+          fetchData();
+        }}
+        client={rosterBuilderClient}
       />
     </div>
   );

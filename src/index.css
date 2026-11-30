@@ -866,7 +866,10 @@ it might be cut off if padding is not sufficient */
 .rbc-event-label {
   display: inline-block !important;
   width: fit-content !important;
-  max-width: calc(100% - 8px) !important;
+  max-width: calc(100% - 24px) !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
   margin: 2px 0 1px 4px !important;
   padding: 1px 5px !important;
   border-radius: 4px !important;
