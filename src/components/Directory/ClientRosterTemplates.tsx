@@ -3333,12 +3333,15 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                         .filter(t => {
                           if (t.day_of_week !== dayIdx) return false;
                           const sTypeCheck: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
-                          if (sTypeCheck === 'ONE_OFF' && t.one_off_date) {
-                            const oneOffYmd = String(t.one_off_date).split('T')[0];
-                            const windowStart = slideIsHistorical ? slideQStart : slideBaseStart;
-                            const windowEnd = slideQEnd;
-                            if (windowStart && oneOffYmd < windowStart) return false;
-                            if (windowEnd && oneOffYmd > windowEnd) return false;
+                          // Separate ONE_OFF shifts and expired FIXED date-range shifts into the condensed bottom-right panel
+                          if (sTypeCheck === 'ONE_OFF') {
+                            return false;
+                          }
+                          if (sTypeCheck === 'FIXED' && t.end_date) {
+                            const fixedEndYmd = String(t.end_date).split('T')[0];
+                            if (fixedEndYmd && fixedEndYmd < todayStr) {
+                              return false;
+                            }
                           }
                           return true;
                         })
@@ -3662,13 +3665,66 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
           </div>
         </div>
 
-        {/* Home Care Low-Profile Horizontal Bar-Graph Funding Stream Cards (ON Card -> HC Card -> Other Additional Stream Cards) */}
-        {isClientHomeCare && homeCareQuarterlySummary && (
-          <div className="px-3 py-[7px] bg-[#0d1117] border-t border-white/[0.08] shrink-0">
-            <div className="flex items-stretch gap-2.5 overflow-x-auto custom-scrollbar">
-              {/* Card 1: ON — Ongoing Funds Summary Card */}
-              {(() => {
-                const alloc = Math.max(0.01, homeCareQuarterlySummary.totalOnAllocation);
+        {/* Home Care Low-Profile Horizontal Bar-Graph Funding Stream Cards + Condensed One-Off & Expired Fixed Shifts Panel */}
+        {(() => {
+          const viewedRawStart = viewedTemplateObj?.effective_start_date
+            ? String(viewedTemplateObj.effective_start_date).split('T')[0]
+            : '';
+          const viewedBaseStart =
+            homeCareQuarterlySummary?.actualStartDateStr || activeQuarter.startDateStr;
+          const viewedQStart =
+            viewedRawStart &&
+            viewedRawStart >= viewedBaseStart &&
+            viewedRawStart <= activeQuarter.endDateStr
+              ? viewedRawStart
+              : isViewingHistorical
+              ? viewedBaseStart
+              : resolvedEffectiveStartDateStr;
+          const viewedQEnd = viewedTemplateObj
+            ? resolveTemplateEffectiveEndStr(viewedTemplateObj, viewedQStart)
+            : (homeCareQuarterlySummary?.templateEffectiveEndStr || activeQuarter.endDateStr);
+          const windowStart = isViewingHistorical ? viewedQStart : viewedBaseStart;
+          const windowEnd = viewedQEnd;
+
+          const condensedOneOffAndExpiredShifts = currentTemplateList
+            .filter(t => {
+              const sTypeCheck: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
+              if (sTypeCheck === 'ONE_OFF') {
+                if (t.one_off_date) {
+                  const oneOffYmd = String(t.one_off_date).split('T')[0];
+                  if (windowStart && oneOffYmd < windowStart) return false;
+                  if (windowEnd && oneOffYmd > windowEnd) return false;
+                }
+                return true;
+              }
+              if (sTypeCheck === 'FIXED' && t.end_date) {
+                const fixedEndYmd = String(t.end_date).split('T')[0];
+                const fixedStartYmd = t.start_date ? String(t.start_date).split('T')[0] : '';
+                if (fixedEndYmd && fixedEndYmd < todayStr) {
+                  if (windowStart && fixedEndYmd < windowStart) return false;
+                  if (windowEnd && fixedStartYmd && fixedStartYmd > windowEnd) return false;
+                  return true;
+                }
+              }
+              return false;
+            })
+            .sort((a, b) => {
+              const dateA = String(a.one_off_date || a.end_date || a.start_date || '').split('T')[0];
+              const dateB = String(b.one_off_date || b.end_date || b.start_date || '').split('T')[0];
+              if (dateA !== dateB) return dateA.localeCompare(dateB);
+              return String(a.start_time || '').localeCompare(String(b.start_time || ''));
+            });
+
+          if (!(isClientHomeCare && homeCareQuarterlySummary) && condensedOneOffAndExpiredShifts.length === 0) {
+            return null;
+          }
+
+          return (
+            <div className="px-3 py-[7px] bg-[#0d1117] border-t border-white/[0.08] shrink-0">
+              <div className="flex items-stretch gap-2.5 overflow-x-auto custom-scrollbar">
+                {/* Card 1: ON — Ongoing Funds Summary Card */}
+                {isClientHomeCare && homeCareQuarterlySummary && (() => {
+                  const alloc = Math.max(0.01, homeCareQuarterlySummary.totalOnAllocation);
                 const plannedVal = homeCareQuarterlySummary.fullQuarterPlannedOnDrawdown;
                 const spentVal = homeCareQuarterlySummary.actualOnSpentToDate;
                 // Remaining is strictly Allocated - Actual Spent (plus actual HC overflow only if actual Spent exceeds ON Alloc)
@@ -3876,7 +3932,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
               })()}
 
               {/* Card 2 (HC — Home Care Account) & Cards 3+ (Any Other Additional Funding Streams) */}
-              {homeCareQuarterlySummary.additionalStreamsSummary.map(s => {
+              {isClientHomeCare && homeCareQuarterlySummary && homeCareQuarterlySummary.additionalStreamsSummary.map(s => {
                 const isHc = s.code === 'HC';
                 const cleanTitle = s.name.replace(new RegExp(`^${s.code}\\s*[-—]?\\s*`, 'i'), '');
                 const alloc = Math.max(0.01, s.allocated);
@@ -4031,9 +4087,250 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                   </div>
                 );
               })}
+
+              {/* Bottom-Right Condensed One-Off & Expired Fixed Date Shifts Panel */}
+              {(() => {
+                const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+                let totalCondensedQtrDrawdown = 0;
+                const enrichedItems = condensedOneOffAndExpiredShifts.map(t => {
+                  const sType: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
+                  const shiftFreq = getShiftFrequency(t);
+                  const qOccurrences = countShiftOccurrencesInRange(t, viewedQStart, viewedQEnd, shiftFreq);
+                  const { baseTotal, drawdownTotal } = getTemplateShiftOccurrenceBreakdown(t);
+                  const qtrEst = drawdownTotal * qOccurrences;
+                  totalCondensedQtrDrawdown += qtrEst;
+                  return {
+                    t,
+                    sType,
+                    shiftFreq,
+                    qOccurrences,
+                    baseTotal,
+                    drawdownTotal,
+                    qtrEst
+                  };
+                });
+
+                return (
+                  <div className="ml-auto min-w-[440px] max-w-[640px] flex-1 bg-[#121214] border border-amber-500/30 rounded-lg px-2.5 py-[7px] flex flex-col justify-between">
+                    {/* Top Header Row */}
+                    <div className="flex items-center justify-between gap-2 mb-1 pb-0.5 border-b border-white/[0.06] shrink-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9.5px] font-mono font-bold shrink-0">
+                          1-OFF / ENDED
+                        </span>
+                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-200 truncate">
+                          One-Off &amp; Expired Fixed Shifts ({activeQuarter.shortLabel})
+                        </span>
+                        <span className="text-[9.5px] font-mono font-semibold px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                          {enrichedItems.length} {enrichedItems.length === 1 ? 'SHIFT' : 'SHIFTS'}
+                        </span>
+                      </div>
+                      {isClientHomeCare && (
+                        <div className="text-right shrink-0">
+                          <span className="text-[9.5px] uppercase tracking-wider text-zinc-500 mr-1">Qtr Est:</span>
+                          <span className="text-[11.5px] font-bold font-mono text-amber-300">
+                            {formatCurrency(totalCondensedQtrDrawdown)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Condensed Scrollable List */}
+                    {enrichedItems.length === 0 ? (
+                      <div className="flex-1 flex items-center justify-center text-[10.5px] text-zinc-500 italic py-2">
+                        No one-off or expired fixed-date shifts in {activeQuarter.shortLabel}.
+                      </div>
+                    ) : (
+                      <div className="max-h-[86px] overflow-y-auto custom-scrollbar space-y-1 pr-0.5">
+                        {enrichedItems.map(({ t, sType, shiftFreq, qOccurrences, baseTotal, qtrEst }) => {
+                          const linkedStatus =
+                            sType === 'ONE_OFF' && t.linked_shift_status
+                              ? String(t.linked_shift_status).toUpperCase()
+                              : '';
+                          const isOneOffLocked =
+                            sType === 'ONE_OFF' &&
+                            (linkedStatus === 'COMPLETED' || linkedStatus === 'IN_PROGRESS');
+                          const isTimelessManualInvoice =
+                            Boolean(t.is_manual_invoice) && t.start_time === '00:00' && t.end_time === '00:00';
+                          const staffDisplayName =
+                            `${t.staff_first_name || ''} ${t.staff_last_name || ''}`.trim() ||
+                            t.custom_staff_name ||
+                            (t.is_manual_invoice ? 'Manual Invoice' : 'Unassigned');
+                          const dayLabel = SHORT_DAYS[Number(t.day_of_week)] || '';
+
+                          // Service summary & funding stream badges
+                          const serviceNames: string[] = [];
+                          const streamCodesSet = new Set<string>();
+                          if (Array.isArray(t.servicesData) && t.servicesData.length > 0) {
+                            t.servicesData.forEach((sd: any) => {
+                              const { name, fundingStream } = getServiceDetails(
+                                String(sd.serviceId),
+                                t.day_of_week,
+                                t.start_time
+                              );
+                              serviceNames.push(sd.customName || name || 'Service');
+                              const resolvedStreamStr = resolveShiftServiceFundingStream(
+                                sd.fundingStream,
+                                fundingStream
+                              );
+                              parseFundingStreamCodes(resolvedStreamStr).forEach(c => streamCodesSet.add(c));
+                            });
+                          } else if (t.service_name) {
+                            serviceNames.push(t.service_name);
+                          }
+                          const serviceSummaryText = serviceNames.join(', ') || 'Service';
+                          const streamCodes = Array.from(streamCodesSet);
+
+                          return (
+                            <div
+                              key={t.id}
+                              className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#09090b] border border-white/[0.08] hover:border-amber-500/40 text-[10.5px] transition-colors"
+                            >
+                              {/* Left: Schedule Badge + Time + Staff + Service */}
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                {sType === 'ONE_OFF' ? (
+                                  <span className="text-[9px] font-semibold uppercase px-1.5 py-[2px] rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 leading-none shrink-0">
+                                    ONCE OFF {t.one_off_date ? `• ${dayLabel} ${formatShortDate(t.one_off_date)}` : `• ${dayLabel}`}
+                                  </span>
+                                ) : (
+                                  <span
+                                    className="text-[9px] font-semibold uppercase px-1.5 py-[2px] rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 leading-none shrink-0"
+                                    title={`Expired Fixed Shift (${shiftFreq} • ${qOccurrences} shifts in ${activeQuarter.shortLabel})`}
+                                  >
+                                    FIXED ENDED • {dayLabel}{' '}
+                                    {t.start_date && t.end_date
+                                      ? `${formatShortDate(t.start_date)}–${formatShortDate(t.end_date)}`
+                                      : ''}
+                                  </span>
+                                )}
+
+                                <span className="font-mono font-bold text-zinc-100 shrink-0">
+                                  {isTimelessManualInvoice ? 'INV' : `${t.start_time}–${t.end_time}`}
+                                </span>
+
+                                <span
+                                  className="px-1.5 py-[1px] rounded bg-zinc-800/80 border border-white/[0.08] text-[9.5px] text-zinc-300 truncate max-w-[95px] shrink-0"
+                                  title={`Staff / Provider: ${staffDisplayName}`}
+                                >
+                                  {staffDisplayName}
+                                </span>
+
+                                <span
+                                  className="text-zinc-300 font-medium truncate min-w-0 flex-1"
+                                  title={serviceSummaryText}
+                                >
+                                  {serviceSummaryText}
+                                </span>
+                              </div>
+
+                              {/* Right: Stream Codes + Status + Cost + Actions */}
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {isClientHomeCare && streamCodes.length > 0 && (
+                                  <div className="flex items-center gap-0.5">
+                                    {streamCodes.map(code => (
+                                      <span
+                                        key={code}
+                                        className={`text-[8px] font-mono font-semibold px-1 py-0.2 rounded border ${
+                                          code === 'ON'
+                                            ? 'bg-brand-teal/15 text-brand-teal border-brand-teal/30'
+                                            : code === 'HC'
+                                            ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                            : code === 'AT' || code === 'AS'
+                                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                            : code === 'HM'
+                                            ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+                                            : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                                        }`}
+                                      >
+                                        {code}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {t.is_manual_invoice && (
+                                  <span
+                                    className="text-[8.5px] font-mono font-semibold uppercase px-1 py-[2px] rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 leading-none"
+                                    title={t.invoice_number ? `Manual Invoice ${t.invoice_number}` : 'Manual Invoice'}
+                                  >
+                                    {t.invoice_number ? `INV ${t.invoice_number}` : 'INVOICE'}
+                                  </span>
+                                )}
+
+                                {linkedStatus && (
+                                  <span
+                                    className={`text-[8.5px] font-mono font-semibold uppercase px-1 py-[2px] rounded border leading-none ${
+                                      linkedStatus === 'COMPLETED' || linkedStatus === 'IN_PROGRESS'
+                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                        : linkedStatus === 'PUBLISHED'
+                                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                        : linkedStatus === 'CANCELLED'
+                                        ? 'bg-red-500/15 text-red-300 border-red-500/30'
+                                        : 'bg-zinc-700/40 text-zinc-300 border-white/[0.12]'
+                                    }`}
+                                    title={`Calendar Shift Status: ${linkedStatus}`}
+                                  >
+                                    {linkedStatus === 'IN_PROGRESS' ? 'IN PROG' : linkedStatus}
+                                    {isOneOffLocked ? ' 🔒' : ''}
+                                  </span>
+                                )}
+
+                                <span
+                                  className="font-mono font-semibold text-brand-teal text-[10px] shrink-0"
+                                  title={
+                                    isClientHomeCare
+                                      ? `Base: ${formatCurrency(baseTotal)} • ${qOccurrences} shift${qOccurrences === 1 ? '' : 's'} in ${activeQuarter.shortLabel} • Qtr Est (incl. fees): ${formatCurrency(qtrEst)}`
+                                      : `Shift Value: ${formatCurrency(baseTotal)}`
+                                  }
+                                >
+                                  {formatCurrency(isClientHomeCare ? qtrEst : baseTotal)}
+                                </span>
+
+                                {!isViewingHistorical && user?.role === 'ADMIN' && (
+                                  <div className="flex items-center gap-0.5 pl-0.5 border-l border-white/[0.08]">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDuplicateTemplate(t)}
+                                      title="Duplicate shift"
+                                      className="p-0.5 text-zinc-400 hover:text-indigo-300 transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
+                                    >
+                                      <Copy className="w-[11.5px] h-[11.5px]" />
+                                    </button>
+                                    {!isOneOffLocked && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleEditTemplate(t)}
+                                          title="Edit shift"
+                                          className="p-0.5 text-zinc-400 hover:text-brand-teal transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
+                                        >
+                                          <Edit2 className="w-[11.5px] h-[11.5px]" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteTemplate(t.id)}
+                                          title="Delete shift"
+                                          className="p-0.5 text-zinc-400 hover:text-red-400 transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
+                                        >
+                                          <Trash2 className="w-[11.5px] h-[11.5px]" />
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* Weekly & Quarterly Total Footer */}
         <div className="px-3 py-2 border-t border-white/[0.08] bg-[#09090b] flex flex-wrap justify-between items-center gap-2 shrink-0">
