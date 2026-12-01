@@ -3667,53 +3667,62 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
 
         {/* Home Care Low-Profile Horizontal Bar-Graph Funding Stream Cards + Condensed One-Off & Expired Fixed Shifts Panel */}
         {(() => {
-          const viewedRawStart = viewedTemplateObj?.effective_start_date
-            ? String(viewedTemplateObj.effective_start_date).split('T')[0]
-            : '';
-          const viewedBaseStart =
+          const quarterWindowStart =
             homeCareQuarterlySummary?.actualStartDateStr || activeQuarter.startDateStr;
-          const viewedQStart =
-            viewedRawStart &&
-            viewedRawStart >= viewedBaseStart &&
-            viewedRawStart <= activeQuarter.endDateStr
-              ? viewedRawStart
-              : isViewingHistorical
-              ? viewedBaseStart
-              : resolvedEffectiveStartDateStr;
-          const viewedQEnd = viewedTemplateObj
-            ? resolveTemplateEffectiveEndStr(viewedTemplateObj, viewedQStart)
-            : (homeCareQuarterlySummary?.templateEffectiveEndStr || activeQuarter.endDateStr);
-          const windowStart = isViewingHistorical ? viewedQStart : viewedBaseStart;
-          const windowEnd = viewedQEnd;
+          const quarterWindowEnd = activeQuarter.endDateStr;
+          const viewedTemplateName =
+            viewedTemplateObj?.template_name || activeTemplateName || 'Default Template';
 
-          const condensedOneOffAndExpiredShifts = currentTemplateList
-            .filter(t => {
-              const sTypeCheck: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
-              if (sTypeCheck === 'ONE_OFF') {
-                if (t.one_off_date) {
-                  const oneOffYmd = String(t.one_off_date).split('T')[0];
-                  if (windowStart && oneOffYmd < windowStart) return false;
-                  if (windowEnd && oneOffYmd > windowEnd) return false;
-                }
+          const matchingQuarterShifts = templates.filter(t => {
+            const sTypeCheck: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
+            if (sTypeCheck === 'ONE_OFF') {
+              if (t.one_off_date) {
+                const oneOffYmd = String(t.one_off_date).split('T')[0];
+                if (quarterWindowStart && oneOffYmd < quarterWindowStart) return false;
+                if (quarterWindowEnd && oneOffYmd > quarterWindowEnd) return false;
                 return true;
               }
-              if (sTypeCheck === 'FIXED' && t.end_date) {
-                const fixedEndYmd = String(t.end_date).split('T')[0];
-                const fixedStartYmd = t.start_date ? String(t.start_date).split('T')[0] : '';
-                if (fixedEndYmd && fixedEndYmd < todayStr) {
-                  if (windowStart && fixedEndYmd < windowStart) return false;
-                  if (windowEnd && fixedStartYmd && fixedStartYmd > windowEnd) return false;
-                  return true;
-                }
+              return (t.template_name || 'Default Template') === viewedTemplateName;
+            }
+            if (sTypeCheck === 'FIXED' && t.end_date) {
+              const fixedEndYmd = String(t.end_date).split('T')[0];
+              const fixedStartYmd = t.start_date ? String(t.start_date).split('T')[0] : '';
+              if (fixedEndYmd && fixedEndYmd < todayStr) {
+                if (quarterWindowStart && fixedEndYmd < quarterWindowStart) return false;
+                if (quarterWindowEnd && fixedStartYmd && fixedStartYmd > quarterWindowEnd) return false;
+                return true;
               }
-              return false;
-            })
-            .sort((a, b) => {
-              const dateA = String(a.one_off_date || a.end_date || a.start_date || '').split('T')[0];
-              const dateB = String(b.one_off_date || b.end_date || b.start_date || '').split('T')[0];
-              if (dateA !== dateB) return dateA.localeCompare(dateB);
-              return String(a.start_time || '').localeCompare(String(b.start_time || ''));
-            });
+            }
+            return false;
+          });
+
+          // Deduplicate across templates in the same quarter (preferring the currently viewed or active template row)
+          const dedupedByKey = new Map<string, any>();
+          matchingQuarterShifts.forEach(t => {
+            const sTypeCheck: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
+            const dedupeKey =
+              sTypeCheck === 'ONE_OFF'
+                ? t.source_shift_id
+                  ? `ONE_OFF_SRC_${t.source_shift_id}`
+                  : `ONE_OFF_${String(t.one_off_date || '').split('T')[0]}_${t.start_time}_${t.end_time}_${t.staff_id || ''}`
+                : `FIXED_${t.day_of_week}_${String(t.start_date || '').split('T')[0]}_${String(t.end_date || '').split('T')[0]}_${t.start_time}_${t.end_time}_${t.staff_id || ''}`;
+            const existing = dedupedByKey.get(dedupeKey);
+            if (!existing) {
+              dedupedByKey.set(dedupeKey, t);
+            } else {
+              const tName = t.template_name || 'Default Template';
+              if (tName === viewedTemplateName || tName === activeTemplateName) {
+                dedupedByKey.set(dedupeKey, t);
+              }
+            }
+          });
+
+          const condensedOneOffAndExpiredShifts = Array.from(dedupedByKey.values()).sort((a, b) => {
+            const dateA = String(a.one_off_date || a.end_date || a.start_date || '').split('T')[0];
+            const dateB = String(b.one_off_date || b.end_date || b.start_date || '').split('T')[0];
+            if (dateA !== dateB) return dateA.localeCompare(dateB);
+            return String(a.start_time || '').localeCompare(String(b.start_time || ''));
+          });
 
           if (!(isClientHomeCare && homeCareQuarterlySummary) && condensedOneOffAndExpiredShifts.length === 0) {
             return null;
@@ -4095,7 +4104,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                 const enrichedItems = condensedOneOffAndExpiredShifts.map(t => {
                   const sType: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
                   const shiftFreq = getShiftFrequency(t);
-                  const qOccurrences = countShiftOccurrencesInRange(t, viewedQStart, viewedQEnd, shiftFreq);
+                  const qOccurrences = countShiftOccurrencesInRange(t, quarterWindowStart, quarterWindowEnd, shiftFreq);
                   const { baseTotal, drawdownTotal } = getTemplateShiftOccurrenceBreakdown(t);
                   const qtrEst = drawdownTotal * qOccurrences;
                   totalCondensedQtrDrawdown += qtrEst;
@@ -4115,11 +4124,8 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                     {/* Top Header Row */}
                     <div className="flex items-center justify-between gap-2 mb-1 pb-0.5 border-b border-white/[0.06] shrink-0">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9.5px] font-mono font-bold shrink-0">
-                          1-OFF / ENDED
-                        </span>
                         <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-200 truncate">
-                          One-Off &amp; Expired Fixed Shifts ({activeQuarter.shortLabel})
+                          ONE-OFF &amp; EXPIRED FIXED SHIFTS ({activeQuarter.shortLabel})
                         </span>
                         <span className="text-[9.5px] font-mono font-semibold px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
                           {enrichedItems.length} {enrichedItems.length === 1 ? 'SHIFT' : 'SHIFTS'}
