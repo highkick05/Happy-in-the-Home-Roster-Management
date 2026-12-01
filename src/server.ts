@@ -18215,6 +18215,8 @@ app.get("/api/health", (req, res) => {
           return res.status(404).json({ error: "Client not found" });
         }
 
+        syncExistingCalendarOneOffShiftsForClient(clientId);
+
         const allClientTemplates = db
           .prepare(
             `
@@ -19200,6 +19202,116 @@ app.get("/api/health", (req, res) => {
     return [];
   };
 
+  const syncExistingCalendarOneOffShiftsForClient = (
+    clientId: number | string,
+    timezone?: string,
+  ) => {
+    try {
+      const tz = timezone || resolveServerTimezoneForTemplates();
+
+      const existingTemplates = db
+        .prepare("SELECT * FROM client_roster_templates WHERE client_id = ?")
+        .all(clientId) as any[];
+
+      const recurringSlots = new Set<string>();
+      const existingOneOffShiftIds = new Set<number>();
+      const existingOneOffDateSlots = new Set<string>();
+
+      for (const t of existingTemplates) {
+        const sType = String(t.schedule_type || "ONGOING").toUpperCase();
+        if (sType === "ONE_OFF") {
+          if (t.source_shift_id) {
+            existingOneOffShiftIds.add(Number(t.source_shift_id));
+          }
+          const d = String(t.one_off_date || t.start_date || "").split("T")[0];
+          if (d && t.start_time && t.end_time) {
+            existingOneOffDateSlots.add(`${d}|${t.start_time}|${t.end_time}`);
+          }
+        } else {
+          recurringSlots.add(`${Number(t.day_of_week)}|${t.start_time}|${t.end_time}`);
+        }
+      }
+
+      const settingsRowsDB = db
+        .prepare("SELECT * FROM client_template_settings WHERE client_id = ? ORDER BY sort_order ASC, rowid ASC")
+        .all(clientId) as any[];
+      const activeSetting =
+        settingsRowsDB.find((s: any) => Number(s.is_active) === 1) ||
+        settingsRowsDB[settingsRowsDB.length - 1];
+      let targetTemplateName = activeSetting?.template_name || "";
+      if (!targetTemplateName) {
+        const existingTmpl = existingTemplates[existingTemplates.length - 1];
+        targetTemplateName = existingTmpl?.template_name || "Default Template";
+      }
+
+      const calShifts = db
+        .prepare(
+          `SELECT id, client_id, staff_id, start_time, end_time, status, batch_id, notes, services_json
+           FROM shifts
+           WHERE client_id = ?
+             AND UPPER(COALESCE(status, '')) != 'CANCELLED'
+           ORDER BY start_time ASC`,
+        )
+        .all(clientId) as any[];
+
+      const insertStmt = db.prepare(
+        `INSERT INTO client_roster_templates
+         (client_id, day_of_week, start_time, end_time, staff_id, services_json, template_name, schedule_type, start_date, end_date, one_off_date, frequency, source_shift_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'ONE_OFF', ?, ?, ?, 'One-Off', ?)`,
+      );
+
+      for (const s of calShifts) {
+        if (!s.start_time || !s.end_time) continue;
+        if (existingOneOffShiftIds.has(Number(s.id))) continue;
+
+        try {
+          const startDt = new Date(s.start_time);
+          const endDt = new Date(s.end_time);
+          const shiftDateStr = formatInTimeZone(startDt, tz, "yyyy-MM-dd");
+          const localStartTime = formatInTimeZone(startDt, tz, "HH:mm");
+          const localEndTime = formatInTimeZone(endDt, tz, "HH:mm");
+          const dayOfWeek = new Date(`${shiftDateStr}T12:00:00Z`).getUTCDay();
+          const shiftHours = Math.max(0, (endDt.getTime() - startDt.getTime()) / (1000 * 60 * 60));
+
+          const dateSlotKey = `${shiftDateStr}|${localStartTime}|${localEndTime}`;
+          if (existingOneOffDateSlots.has(dateSlotKey)) continue;
+
+          const isManualInvoice = s.notes === "Manually generated invoice";
+          const slotKey = `${dayOfWeek}|${localStartTime}|${localEndTime}`;
+          const isNonTemplateShift =
+            isManualInvoice ||
+            (recurringSlots.size > 0 ? !recurringSlots.has(slotKey) : !s.batch_id);
+
+          if (!isNonTemplateShift) continue;
+
+          const cleanServicesJson = buildCleanTemplateServicesJsonFromShift(
+            s.services_json || "[]",
+            shiftHours,
+          );
+
+          insertStmt.run(
+            clientId,
+            dayOfWeek,
+            localStartTime,
+            localEndTime,
+            s.staff_id || null,
+            cleanServicesJson,
+            targetTemplateName,
+            shiftDateStr,
+            shiftDateStr,
+            shiftDateStr,
+            s.id,
+          );
+
+          existingOneOffShiftIds.add(Number(s.id));
+          existingOneOffDateSlots.add(dateSlotKey);
+        } catch {}
+      }
+    } catch (err) {
+      console.error("[ROSTER TEMPLATE ONE-OFF BACKFILL ERROR]:", err);
+    }
+  };
+
   const resolveEffectiveExcludedDatesForClientTemplates = (
     clientId: number | string,
     templates: any[],
@@ -19352,6 +19464,7 @@ app.get("/api/health", (req, res) => {
     (req: any, res: any) => {
       try {
         const timezone = resolveServerTimezoneForTemplates();
+        syncExistingCalendarOneOffShiftsForClient(req.params.id, timezone);
         const templates = db
           .prepare(
             `
@@ -20771,6 +20884,8 @@ app.get("/api/health", (req, res) => {
             .status(400)
             .json({ error: "Date range cannot exceed 12 months." });
         }
+
+        syncExistingCalendarOneOffShiftsForClient(clientId);
 
         const allTemplates = db
           .prepare("SELECT * FROM client_roster_templates WHERE client_id = ?")
@@ -22612,7 +22727,7 @@ app.get("/api/health", (req, res) => {
     try {
       const { action, shiftId, clientId, staffId, startTime, endTime, servicesJson, isHistorical, oldShift } = params;
       if (action === "create") {
-        if (!clientId || isHistorical || !startTime || !endTime) return;
+        if (!clientId || !startTime || !endTime) return;
         const { shiftDateStr, localStartTime, localEndTime, dayOfWeek, shiftHours } =
           resolveShiftLocalDateAndTimeForTemplate(startTime, endTime);
 
