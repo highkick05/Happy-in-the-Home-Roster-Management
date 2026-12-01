@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Trash2, Calendar, AlertCircle, X, History, Download, Edit2, Layers, CheckCircle2, Flame, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, RotateCcw, Copy, Sparkles } from 'lucide-react';
+import { Plus, Trash2, Calendar, AlertCircle, X, History, Download, Edit2, Layers, CheckCircle2, Flame, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, RotateCcw, Copy, Sparkles, Maximize2, Minimize2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import CustomDatePicker from '../ui/CustomDatePicker';
 import CustomTimePicker from '../ui/CustomTimePicker';
@@ -14,6 +14,9 @@ import {
 
 interface ClientRosterTemplatesProps {
   client: any;
+  isMaximized?: boolean;
+  onToggleMaximize?: () => void;
+  onClose?: () => void;
 }
 
 interface ServiceFormEntry {
@@ -141,7 +144,12 @@ const resolveShiftServiceFundingStream = (
   return savedStream;
 };
 
-export default function ClientRosterTemplates({ client }: ClientRosterTemplatesProps) {
+export default function ClientRosterTemplates({
+  client,
+  isMaximized = false,
+  onToggleMaximize,
+  onClose
+}: ClientRosterTemplatesProps) {
   const clientId = client?.id;
   const { token, user, settings } = useAuth();
   const [templates, setTemplates] = useState<any[]>([]);
@@ -2856,17 +2864,15 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     }
   };
 
-  if (loading) return <div className="p-4 text-zinc-400">Loading templates...</div>;
-
   return (
     <div className="flex flex-col h-full overflow-hidden">
       <div className="flex-1 flex flex-col bg-[#09090b] overflow-hidden">
-        {/* Header Bar */}
-        <div className="px-3 py-1.5 border-b border-white/[0.08] bg-[#121214] flex flex-wrap justify-between items-center gap-2 shrink-0">
-          <div className="flex items-center flex-wrap gap-2.5">
-            <h3 className="text-base font-semibold text-white leading-none">
-              Roster Template
-            </h3>
+        {/* Unified Top Header Bar: ROSTER BUILDER - CLIENT NAME + Quarter Date Toggles + Modal Controls */}
+        <div className="px-4 py-2.5 border-b border-white/[0.08] bg-[#09090b] flex flex-wrap justify-between items-center gap-3 shrink-0">
+          <div className="flex items-center flex-wrap gap-3">
+            <h2 className="text-[20px] md:text-[22px] text-white magazine-day-header tracking-[0.06em]">
+              ROSTER BUILDER - {activeClient?.first_name || client?.first_name || ''} {activeClient?.last_name || client?.last_name || ''}
+            </h2>
             {isClientHomeCare && (
               <div className="relative inline-flex items-center gap-1.5">
                 <div className="inline-flex items-center rounded-lg bg-white text-black border border-white shadow-md h-8 p-0.5">
@@ -2882,20 +2888,20 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                     type="button"
                     onClick={() => setShowQuarterDropdown(prev => !prev)}
                     title="Click to select Quarter & Financial Year"
-                    className="h-7 px-2.5 rounded-md hover:bg-black/10 text-black text-xs font-mono font-bold tracking-tight inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    className="h-7 px-2.5 rounded-md hover:bg-black/10 text-black inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <span>
+                    <span className="magazine-day-header text-black text-[13.5px] tracking-[0.06em]">
                       {activeQuarter.shortLabel} ({activeQuarter.displayRange})
                     </span>
                     {!isCurrentRealTimeQuarter && (
                       <span
-                        className={`text-[9.5px] font-sans font-bold px-1.5 py-0.2 rounded uppercase tracking-wider ${
+                        className={`text-[10px] magazine-day-header tracking-[0.06em] px-1.5 py-0.5 rounded uppercase ${
                           isPastQuarter
                             ? 'bg-black text-white'
                             : 'bg-amber-400 text-black border border-black/20'
                         }`}
                       >
-                        {isPastQuarter ? 'Past' : 'Upcoming'}
+                        {isPastQuarter ? 'PAST' : 'UPCOMING'}
                       </span>
                     )}
                     <ChevronDown className="w-3.5 h-3.5 text-black stroke-[2.5]" />
@@ -3051,19 +3057,36 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
             )}
           </div>
 
-          <div className="flex items-center gap-2 relative">
-            {currentTemplateList.length > 0 && (
+          <div className="flex items-center gap-4">
+            {onToggleMaximize && (
               <button
-                onClick={handleClearTemplate}
-                className="h-8 px-3 bg-red-500/10 text-red-400 hover:bg-red-500/20 rounded-lg text-xs font-medium border border-red-500/20 transition-colors inline-flex items-center cursor-pointer"
+                type="button"
+                onClick={onToggleMaximize}
+                className="text-zinc-500 hover:text-white transition-colors cursor-pointer"
+                title={isMaximized ? 'Restore' : 'Maximize'}
               >
-                Clear All
+                {isMaximized ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
+              </button>
+            )}
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-zinc-500 hover:text-white transition-colors cursor-pointer"
+                title="Close"
+              >
+                <X className="w-5 h-5" />
               </button>
             )}
           </div>
         </div>
 
         {/* 7-Day Columns Grid (Full Width) */}
+        {loading ? (
+          <div className="flex-1 flex items-center justify-center p-4 text-zinc-400">
+            Loading templates...
+          </div>
+        ) : (
         <div className="flex-1 flex items-stretch overflow-hidden bg-[#121214]/10 h-full relative">
 
           {/* Animated Horizontal Template Slider Viewport (Full Width) */}
@@ -3420,6 +3443,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
             </div>
           </div>
         </div>
+        )}
 
         {/* Home Care Low-Profile Horizontal Bar-Graph Funding Stream Cards + Condensed One-Off & Expired Fixed Shifts Panel */}
         {(() => {
@@ -4215,10 +4239,21 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                       <Calendar className="w-3.5 h-3.5 mr-1" />
                       Run Builder
                     </button>
+
+                    {/* 3. Clear All (between Run Builder and Revert Build) */}
+                    {currentTemplateList.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearTemplate}
+                        className="px-3 py-1 bg-red-500/10 text-red-400 hover:bg-red-500/20 rounded-md text-xs font-medium border border-red-500/20 transition-colors flex items-center cursor-pointer"
+                      >
+                        Clear All
+                      </button>
+                    )}
                   </>
                 )}
 
-                {/* 3. Revert Build (Safety Measure: Clears all client calendar shifts except COMPLETED, IN_PROGRESS, and CANCELLED) */}
+                {/* 4. Revert Build (Safety Measure: Clears all client calendar shifts except COMPLETED, IN_PROGRESS, and CANCELLED) */}
                 <button
                   type="button"
                   onClick={() => setShowRevertBuildModal(true)}
