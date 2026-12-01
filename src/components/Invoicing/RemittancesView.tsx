@@ -9,6 +9,33 @@ import { useLocalStorage } from '../../hooks/useLocalStorage';
 
 function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { token: string | null, onGenerated: () => void, onClose: () => void, editData?: any }) {
   const { settings } = useAuth();
+  const initialServices = React.useMemo(() => {
+    if (editData && editData.services_json) {
+      try {
+        const parsed = typeof editData.services_json === 'string'
+          ? JSON.parse(editData.services_json)
+          : editData.services_json;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((s: any) => ({
+            ...s,
+            serviceId: s.serviceId || (s.isCustom ? `custom-${Date.now()}-${Math.random()}` : ''),
+            qtyOverride: s.qtyOverride !== undefined ? String(s.qtyOverride) : (s.qty !== undefined ? String(s.qty) : '1'),
+            rateOverride: s.rateOverride !== undefined ? String(s.rateOverride) : (s.rate !== undefined ? String(s.rate) : ''),
+            customRate: s.customRate !== undefined ? String(s.customRate) : (s.rateOverride !== undefined ? String(s.rateOverride) : (s.rate !== undefined ? String(s.rate) : '0.00')),
+            gstType: s.gstType || 'GST Free'
+          }));
+        }
+      } catch (e) {}
+    }
+    return [{ serviceId: '', qtyOverride: '', rateOverride: '', gstType: 'GST Free' }];
+  }, [editData]);
+
+  const initialTopGstType = React.useMemo(() => {
+    const types = initialServices.map((s: any) => s.gstType || 'GST Free');
+    const first = types[0] || 'GST Free';
+    return types.every((t: string) => t === first) ? first : 'Mixed';
+  }, [initialServices]);
+
   const [formData, setFormData] = useState({
     clientId: editData
       ? editData.custom_business_name && !editData.client_id
@@ -27,7 +54,7 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
     date: editData ? (editData.created_at ? editData.created_at.split(' ')[0] : new Date().toISOString().split('T')[0]) : new Date().toISOString().split('T')[0],
     startTime: '09:00',
     endTime: '10:00',
-    gstType: 'GST Free',
+    gstType: initialTopGstType,
     invoiceReference: editData ? (editData.invoice_reference || '') : '',
     transactionReference: editData ? (editData.transaction_reference || '') : ''
   });
@@ -40,11 +67,8 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
     customName?: string;
     customUnit?: string;
     customRate?: string;
-  }[]>(
-    editData && editData.services_json 
-      ? JSON.parse(editData.services_json)
-      : [{ serviceId: '', qtyOverride: '', rateOverride: '' }]
-  );
+    gstType?: string;
+  }[]>(initialServices);
   
   const [options, setOptions] = useState<{
     clients: any[];
@@ -70,9 +94,6 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
     return options.services.filter(s => selectedClient.service_ids.includes(s.id) || selectedServiceIds.includes(s.id));
   }, [selectedClient, options.services, selectedServices]);
 
-
-;
-
   useEffect(() => {
     fetchOptions();
   }, []);
@@ -90,8 +111,25 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
     }
   };
 
+  const defaultNewItemGst = () => {
+    if (formData.gstType === '10%' || formData.gstType === '10% Incl') {
+      return formData.gstType;
+    }
+    return 'GST Free';
+  };
+
+  const handleTopGstChange = (newGst: string) => {
+    setFormData(prev => ({ ...prev, gstType: newGst }));
+    if (newGst === 'GST Free' || newGst === '10%' || newGst === '10% Incl') {
+      setSelectedServices(prev => prev.map(s => ({ ...s, gstType: newGst })));
+    }
+  };
+
   const addService = () => {
-    setSelectedServices([...selectedServices, { serviceId: '', qtyOverride: '', rateOverride: '' }]);
+    setSelectedServices([
+      ...selectedServices,
+      { serviceId: '', qtyOverride: '', rateOverride: '', gstType: defaultNewItemGst() }
+    ]);
   };
 
   const addCustomService = () => {
@@ -105,7 +143,8 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
         isCustom: true,
         customName: '',
         customUnit: 'Hour',
-        customRate: '0.00'
+        customRate: '0.00',
+        gstType: defaultNewItemGst()
       }
     ]);
   };
@@ -191,21 +230,40 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
     return Math.max(0, diff / (1000 * 60 * 60));
   }, [formData.startTime, formData.endTime]);
 
+  const syncTopGstFromServices = (servicesList: typeof selectedServices) => {
+    const types = servicesList.map(s => s.gstType || 'GST Free');
+    const first = types[0] || 'GST Free';
+    if (types.every(t => t === first)) {
+      setFormData(prev => ({ ...prev, gstType: first }));
+    } else {
+      setFormData(prev => ({ ...prev, gstType: 'Mixed' }));
+    }
+  };
+
   const removeService = (index: number) => {
     if (selectedServices.length === 1) return;
-    setSelectedServices(selectedServices.filter((_, i) => i !== index));
+    const fresh = selectedServices.filter((_, i) => i !== index);
+    setSelectedServices(fresh);
+    syncTopGstFromServices(fresh);
   };
 
   const updateService = (index: number, field: string, value: string) => {
     const fresh = [...selectedServices];
     (fresh[index] as any)[field] = value;
     setSelectedServices(fresh);
+
+    if (field === 'gstType') {
+      syncTopGstFromServices(fresh);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
-    const validServices = selectedServices.filter(s => s.serviceId);
+    const validServices = selectedServices.filter(s => s.serviceId).map(s => ({
+      ...s,
+      gstType: s.gstType || defaultNewItemGst()
+    }));
     if (validServices.length === 0) {
       alert("Please select or create at least one service item.");
       return;
@@ -247,7 +305,8 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
         return {
           ...s,
           name: resolvedName,
-          serviceName: resolvedName
+          serviceName: resolvedName,
+          gstType: s.gstType || defaultNewItemGst()
         };
       });
       submitData.append('services', JSON.stringify(enrichedValidServices));
@@ -312,7 +371,7 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
                   customBusinessName: nextVal === 'business' ? '' : ''
                 });
               }
-              setSelectedServices([{ serviceId: '', qtyOverride: '', rateOverride: '' }]);
+              setSelectedServices([{ serviceId: '', qtyOverride: '', rateOverride: '', gstType: defaultNewItemGst() }]);
             }}
           >
             <option value="">Select Client or Business</option>
@@ -494,10 +553,14 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
           <select
             className="w-full bg-[#121214] border border-white/[0.08] rounded-md py-2 px-3 text-white focus:ring-1 focus:ring-brand-teal outline-none font-mono text-sm"
             value={formData.gstType}
-            onChange={e => setFormData({ ...formData, gstType: e.target.value })}
+            onChange={e => handleTopGstChange(e.target.value)}
           >
             <option value="GST Free">GST Free</option>
-            <option value="10%">GST (10%)</option>
+            <option value="10% Incl">10% GST (Incl.)</option>
+            <option value="10%">+10% GST (Excl.)</option>
+            {formData.gstType === 'Mixed' && (
+              <option value="Mixed">Mixed (Per-Item GST)</option>
+            )}
           </select>
         </div>
         
@@ -567,7 +630,18 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
             } else {
               effectiveQty = isTravelOrTransport ? 0 : (unit === 'Hour' ? shiftHours : 1);
             }
-            const subtotal = effectiveQty * rate;
+            const rawLineAmount = Math.round(effectiveQty * rate * 100) / 100;
+            const itemGstType = row.gstType || defaultNewItemGst();
+            const itemGst =
+              itemGstType === '10% Incl'
+                ? Math.round((rawLineAmount / 11) * 100) / 100
+                : itemGstType === '10%'
+                  ? Math.round(rawLineAmount * 0.1 * 100) / 100
+                  : 0;
+            const subtotal =
+              itemGstType === '10% Incl'
+                ? Math.round((rawLineAmount - itemGst) * 100) / 100
+                : rawLineAmount;
 
             const isCustom = row.isCustom;
             return (
@@ -600,7 +674,7 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
                           className="w-full bg-[#09090b] border border-white/[0.08] rounded py-1 px-2 text-white text-xs focus:ring-1 focus:ring-brand-teal outline-none"
                         />
                       </div>
-                      <div className="grid grid-cols-3 gap-2">
+                      <div className="grid grid-cols-4 gap-2">
                         <div className="space-y-1">
                           <span className="text-[11px] text-zinc-500 font-medium font-sans">Unit</span>
                           <select
@@ -646,15 +720,37 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
                             className="w-full bg-[#09090b] border border-white/[0.08] rounded py-1 px-2 text-white text-xs focus:ring-1 focus:ring-brand-teal outline-none font-mono"
                           />
                         </div>
+                        <div className="space-y-1">
+                          <span className="text-[11px] text-zinc-500 font-medium">GST</span>
+                          <select
+                            value={itemGstType}
+                            onChange={e => updateService(idx, 'gstType', e.target.value)}
+                            className="w-full bg-[#09090b] border border-white/[0.08] rounded py-1 px-1.5 text-white text-xs focus:ring-1 focus:ring-brand-teal outline-none font-sans"
+                          >
+                            <option value="GST Free">GST Free</option>
+                            <option value="10% Incl">10% GST (Incl.)</option>
+                            <option value="10%">+10% GST (Excl.)</option>
+                          </select>
+                        </div>
                       </div>
                     </div>
                     
                     <div className="flex justify-end pt-1">
-                      <div className="text-right flex items-center bg-brand-teal/5 px-2 py-1 rounded border border-brand-teal/20 text-xs text-zinc-300">
-                        <span className="text-zinc-500 text-[10px] font-medium mr-2">SUBTOTAL</span>
+                      <div className="text-right flex items-center bg-brand-teal/5 px-2 py-1 rounded border border-brand-teal/20 text-xs text-zinc-300 gap-2">
+                        <span className="text-zinc-500 text-[10px] font-medium mr-1">SUBTOTAL</span>
                         <span className="text-brand-teal font-bold font-mono">
-                          ${(Number(row.customRate || 0) * Number(row.qtyOverride || 1)).toFixed(2)}
+                          ${subtotal.toFixed(2)}
                         </span>
+                        {itemGstType === '10%' && (
+                          <span className="text-[10px] font-semibold text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20 font-mono">
+                            + ${itemGst.toFixed(2)} GST
+                          </span>
+                        )}
+                        {itemGstType === '10% Incl' && (
+                          <span className="text-[10px] font-semibold text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20 font-mono">
+                            + ${itemGst.toFixed(2)} GST (Incl. ${rawLineAmount.toFixed(2)})
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -678,8 +774,8 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
                     </div>
 
                     {row.serviceId && (
-                      <div className="flex md:items-center justify-between text-[11px] bg-[#09090b]/50 p-1.5 rounded border border-white/[0.08]/50 mt-1">
-                        <div className="flex items-center space-x-4">
+                      <div className="flex md:items-center justify-between text-[11px] bg-[#09090b]/50 p-1.5 rounded border border-white/[0.08]/50 mt-1 flex-wrap gap-2">
+                        <div className="flex items-center space-x-4 flex-wrap gap-y-1">
                           <div>
                             <span className="text-zinc-500 font-medium mr-1.5">Unit</span>
                             <span className="text-zinc-300">{unit}</span>
@@ -713,11 +809,33 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
                               />
                             )}
                           </div>
+                          <div className="flex items-center">
+                            <span className="text-zinc-500 font-medium mr-1.5">GST</span>
+                            <select
+                              value={itemGstType}
+                              onChange={e => updateService(idx, 'gstType', e.target.value)}
+                              className="bg-[#09090b] border border-white/[0.12] rounded px-1.5 py-0.5 text-zinc-300 focus:border-brand-teal outline-none font-sans text-[11px]"
+                            >
+                              <option value="GST Free">GST Free</option>
+                              <option value="10% Incl">10% GST (Incl.)</option>
+                              <option value="10%">+10% GST (Excl.)</option>
+                            </select>
+                          </div>
                         </div>
                         
-                        <div className="text-right flex items-center bg-indigo-500/10 px-2 py-0.5 rounded border border-brand-teal/20">
-                          <span className="text-zinc-400 font-medium mr-2">SUBTOTAL</span>
+                        <div className="text-right flex items-center bg-indigo-500/10 px-2 py-0.5 rounded border border-brand-teal/20 gap-2">
+                          <span className="text-zinc-400 font-medium">SUBTOTAL</span>
                           <span className="text-brand-teal font-bold">${subtotal.toFixed(2)}</span>
+                          {itemGstType === '10%' && (
+                            <span className="text-[10px] font-semibold text-amber-400 bg-amber-500/10 px-1 py-0.2 rounded border border-amber-500/20 font-mono">
+                              + ${itemGst.toFixed(2)} GST
+                            </span>
+                          )}
+                          {itemGstType === '10% Incl' && (
+                            <span className="text-[10px] font-semibold text-amber-400 bg-amber-500/10 px-1 py-0.2 rounded border border-amber-500/20 font-mono">
+                              + ${itemGst.toFixed(2)} GST (Incl. ${rawLineAmount.toFixed(2)})
+                            </span>
+                          )}
                         </div>
                       </div>
                     )}
@@ -731,40 +849,43 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
 
       <div className="pt-4 border-t border-white/[0.08] flex flex-col md:flex-row md:items-end justify-between gap-4 mt-4">
         {(() => {
-          const computedSubtotal = selectedServices.reduce((acc, s) => {
-             let { rate, unit, name } = getServiceDetails(s.serviceId);
-             if (s.rateOverride !== undefined && s.rateOverride !== null && s.rateOverride !== '') {
-                rate = Number(s.rateOverride);
-             }
-             const isProviderTravel = name?.toLowerCase().includes('provider travel') || false;
-             const isABT = name?.toLowerCase().includes('activity based transport') || false;
-             const isTravelOrTransport = isProviderTravel || isABT;
-             let effectiveQty = 0;
-             if (s.qtyOverride !== undefined && s.qtyOverride !== '') {
-               effectiveQty = Number(s.qtyOverride);
-             } else {
-               effectiveQty = isTravelOrTransport ? 0 : (unit === 'Hour' ? shiftHours : 1);
-             }
-             return acc + (effectiveQty * rate);
-          }, 0);
-          
-          const computedGst = formData.gstType === '10%' ? selectedServices.reduce((acc, s) => {
-             let { rate, unit, name } = getServiceDetails(s.serviceId);
-             if (s.rateOverride !== undefined && s.rateOverride !== null && s.rateOverride !== '') {
-                rate = Number(s.rateOverride);
-             }
-             const isProviderTravel = name?.toLowerCase().includes('provider travel') || false;
-             const isABT = name?.toLowerCase().includes('activity based transport') || false;
-             const isTravelOrTransport = isProviderTravel || isABT;
-             let effectiveQty = 0;
-             if (s.qtyOverride !== undefined && s.qtyOverride !== '') {
-               effectiveQty = Number(s.qtyOverride);
-             } else {
-               effectiveQty = isTravelOrTransport ? 0 : (unit === 'Hour' ? shiftHours : 1);
-             }
-             return acc + (Math.round((effectiveQty * rate) * 0.1 * 100) / 100);
-          }, 0) : 0;
-          const computedTotal = computedSubtotal + computedGst;
+          let computedSubtotal = 0;
+          let computedGst = 0;
+
+          selectedServices.forEach(s => {
+            let { rate, unit, name } = getServiceDetails(s.serviceId);
+            if (s.rateOverride !== undefined && s.rateOverride !== null && s.rateOverride !== '') {
+              rate = Number(s.rateOverride);
+            }
+            const isProviderTravel = name?.toLowerCase().includes('provider travel') || false;
+            const isABT = name?.toLowerCase().includes('activity based transport') || false;
+            const isTravelOrTransport = isProviderTravel || isABT;
+            let effectiveQty = 0;
+            if (s.qtyOverride !== undefined && s.qtyOverride !== '') {
+              effectiveQty = Number(s.qtyOverride);
+            } else {
+              effectiveQty = isTravelOrTransport ? 0 : (unit === 'Hour' ? shiftHours : 1);
+            }
+            const rawAmt = Math.round(effectiveQty * rate * 100) / 100;
+            const itemGstSetting = s.gstType || defaultNewItemGst();
+
+            if (itemGstSetting === '10% Incl') {
+              const itemGstVal = Math.round((rawAmt / 11) * 100) / 100;
+              const itemNetVal = Math.round((rawAmt - itemGstVal) * 100) / 100;
+              computedSubtotal += itemNetVal;
+              computedGst += itemGstVal;
+            } else if (itemGstSetting === '10%' || itemGstSetting === 'GST 10%') {
+              const itemGstVal = Math.round(rawAmt * 0.1 * 100) / 100;
+              computedSubtotal += rawAmt;
+              computedGst += itemGstVal;
+            } else {
+              computedSubtotal += rawAmt;
+            }
+          });
+
+          computedSubtotal = Math.round(computedSubtotal * 100) / 100;
+          computedGst = Math.round(computedGst * 100) / 100;
+          const computedTotal = Math.round((computedSubtotal + computedGst) * 100) / 100;
 
           return (
             <div className="flex flex-col text-white text-sm font-medium shrink-0">
@@ -774,11 +895,13 @@ function GenerateRemittanceForm({ token, onGenerated, onClose, editData }: { tok
               </div>
               <div className="flex items-center justify-between text-xs text-zinc-400 mb-1 w-48">
                 <span>GST:</span>
-                <span className="font-mono">${computedGst.toFixed(2)}</span>
+                <span className={`font-mono ${computedGst > 0 ? 'text-amber-400 font-semibold' : ''}`}>
+                  ${computedGst.toFixed(2)}
+                </span>
               </div>
               <div className="flex items-center justify-between w-48 pt-1 border-t border-white/[0.08]">
                 <span>Total:</span>
-                <span className="text-brand-teal font-mono">${computedTotal.toFixed(2)}</span>
+                <span className="text-brand-teal font-mono font-bold">${computedTotal.toFixed(2)}</span>
               </div>
             </div>
           );

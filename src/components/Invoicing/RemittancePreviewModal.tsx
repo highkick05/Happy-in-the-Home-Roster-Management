@@ -493,7 +493,7 @@ export default function RemittancePreviewModal({ remittanceId, remittanceNumber,
                               </span>
                               {itemGst > 0 && (
                                 <span className="inline-flex items-center text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded font-sans">
-                                  10% GST
+                                  {item.gstType === '10% Incl' ? '10% GST (Incl.)' : '10% GST'}
                                 </span>
                               )}
                             </div>

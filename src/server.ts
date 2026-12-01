@@ -28117,13 +28117,24 @@ app.get("/api/health", (req, res) => {
         }
       }
 
-      const amount = Math.round(rate * qty * 100) / 100;
-      const itemGst = sd.gst !== undefined
-        ? Number(sd.gst)
-        : (sd.gstType === "10%" ? Math.round(amount * 0.1 * 100) / 100 : 0);
+      const rawAmount = Math.round(rate * qty * 100) / 100;
+      const itemGstType = sd.gstType || "GST Free";
+      let itemGst = 0;
+      let amount = rawAmount;
 
-      subtotal += amount;
-      gstAmount += itemGst;
+      if (itemGstType === "10% Incl") {
+        itemGst = sd.gst !== undefined ? Number(sd.gst) : Math.round((rawAmount / 11) * 100) / 100;
+        amount = sd.amount !== undefined && sd.amount < rawAmount ? Number(sd.amount) : Math.round((rawAmount - itemGst) * 100) / 100;
+      } else if (itemGstType === "10%" || itemGstType === "GST 10%") {
+        itemGst = sd.gst !== undefined ? Number(sd.gst) : Math.round(rawAmount * 0.1 * 100) / 100;
+        amount = rawAmount;
+      } else {
+        itemGst = sd.gst !== undefined ? Number(sd.gst) : 0;
+        amount = rawAmount;
+      }
+
+      subtotal = Math.round((subtotal + amount) * 100) / 100;
+      gstAmount = Math.round((gstAmount + itemGst) * 100) / 100;
 
       if (
         /^(km|kilometre|kilometres|kilometer|kilometers)$/i.test(String(unit || "").trim()) ||
@@ -28141,6 +28152,7 @@ app.get("/api/health", (req, res) => {
         rate,
         qty,
         gst: itemGst,
+        gstType: itemGstType,
         hasGst: itemGst > 0,
         amount,
       };
@@ -28158,6 +28170,7 @@ app.get("/api/health", (req, res) => {
         rate: fallbackAmt,
         qty: 1,
         gst: 0,
+        gstType: "GST Free",
         hasGst: false,
         amount: fallbackAmt,
       });
@@ -28359,92 +28372,13 @@ app.post(
         });
         
         let calculatedAmount = 0;
+        let calculatedGst = 0;
         
         const parsedDate = new Date(date);
         const timezone = settingsMap.timezone ? settingsMap.timezone.replace(/['"]+/g, "") : "Australia/Perth";
         const dayOfWeek = parsedDate.getDay();
 
-        services.forEach((sd: any) => {
-           let qty = sd.qtyOverride ? Number(sd.qtyOverride) : 1;
-           let finalRate = 0;
-
-           if (sd.isCustom) {
-               finalRate = sd.rateOverride ? Number(sd.rateOverride) : 0;
-           } else {
-               const srv = db.prepare("SELECT * FROM services WHERE id = ?").get(sd.serviceId) as any;
-               if (srv) {
-                   finalRate = Number(srv.rate || 0);
-                   if (srv.type === "HOME_CARE" && srv.rates_json) {
-                       try {
-                           const rates = JSON.parse(srv.rates_json);
-                           if (dayOfWeek === 0 && rates["Sunday"]) finalRate = Number(rates["Sunday"]);
-                           else if (dayOfWeek === 6 && rates["Saturday"]) finalRate = Number(rates["Saturday"]);
-                           else if (rates["Weekday"]) finalRate = Number(rates["Weekday"]);
-                       } catch(e) {}
-                   } else if (srv.type === "NDIS" && srv.rates_json) {
-                       try {
-                           const rates = JSON.parse(srv.rates_json);
-                           const region = settingsMap.ndisRegion || "NSW";
-                           if (rates[region] !== undefined) finalRate = Number(rates[region]);
-                       } catch(e) {}
-                   }
-               }
-           }
-
-           if (sd.rateOverride !== undefined && sd.rateOverride !== null && sd.rateOverride !== "") {
-               finalRate = Number(sd.rateOverride);
-           }
-           calculatedAmount += qty * finalRate;
-        });
-
-        let calculatedGst = 0;
-        if (gstType === '10%') {
-           services.forEach((sd: any) => {
-               let qty = sd.qtyOverride ? Number(sd.qtyOverride) : 1;
-               let finalRate = 0;
-               let name = sd.customName || "";
-               
-               if (sd.isCustom) {
-                   finalRate = sd.rateOverride ? Number(sd.rateOverride) : 0;
-               } else {
-                   const srv = db.prepare("SELECT * FROM services WHERE id = ?").get(sd.serviceId) as any;
-                   if (srv) {
-                       finalRate = Number(srv.rate || 0);
-                       name = srv.name || "";
-                       if (srv.type === "HOME_CARE" && srv.rates_json) {
-                           try {
-                               const rates = JSON.parse(srv.rates_json);
-                               if (dayOfWeek === 0 && rates["Sunday"]) finalRate = Number(rates["Sunday"]);
-                               else if (dayOfWeek === 6 && rates["Saturday"]) finalRate = Number(rates["Saturday"]);
-                               else if (rates["Weekday"]) finalRate = Number(rates["Weekday"]);
-                           } catch(e) {}
-                       } else if (srv.type === "NDIS" && srv.rates_json) {
-                           try {
-                               const rates = JSON.parse(srv.rates_json);
-                               const region = settingsMap.ndisRegion || "NSW";
-                               if (rates[region] !== undefined) finalRate = Number(rates[region]);
-                           } catch(e) {}
-                       }
-                   }
-               }
-               if (sd.rateOverride !== undefined && sd.rateOverride !== null && sd.rateOverride !== "") {
-                   finalRate = Number(sd.rateOverride);
-               }
-               
-               const isProviderTravel = name?.toLowerCase().includes('provider travel') || false;
-               const isABT = name?.toLowerCase().includes('activity based transport') || false;
-               const isTravelOrTransport = isProviderTravel || isABT;
-               let effectiveQty = 0;
-               if (sd.qtyOverride !== undefined && sd.qtyOverride !== '') {
-                   effectiveQty = Number(sd.qtyOverride);
-               } else {
-                   effectiveQty = isTravelOrTransport ? 0 : 1;
-               }
-               
-               calculatedGst += (Math.round((effectiveQty * finalRate) * 0.1 * 100) / 100);
-           });
-        }
-        const totalAmount = calculatedAmount + calculatedGst;
+        const fallbackTopGst = gstType && gstType !== "Mixed" ? gstType : "GST Free";
 
         const finalClientId = isBusiness ? null : clientId;
         const finalBusinessName = isBusiness ? String(customBusinessName || "").trim() : null;
@@ -28492,8 +28426,10 @@ app.post(
 
         let lineItems = services.map((sd: any) => {
             let unit = sd.customUnit || "Hour";
-            let rate = sd.rateOverride ? Number(sd.rateOverride) : 0;
-            let qty = sd.qtyOverride ? Number(sd.qtyOverride) : 1;
+            let rate = sd.rateOverride !== undefined && sd.rateOverride !== null && sd.rateOverride !== ""
+              ? Number(sd.rateOverride)
+              : (sd.customRate ? Number(sd.customRate) : 0);
+            let qty = sd.qtyOverride !== undefined && sd.qtyOverride !== "" ? Number(sd.qtyOverride) : 1;
             let name = sd.customName || "Service Item";
             let code = "N/A";
             
@@ -28510,7 +28446,7 @@ app.post(
                        name = srv.name || name;
                        if (srv.unit && !sd.customUnit) unit = srv.unit;
                        if (srv.code) code = srv.code;
-                       if (!sd.rateOverride) {
+                       if (sd.rateOverride === undefined || sd.rateOverride === null || sd.rateOverride === "") {
                            let finalRate = Number(srv.rate || 0);
                            if (srv.type === "HOME_CARE" && srv.rates_json) {
                                try {
@@ -28532,8 +28468,22 @@ app.post(
                }
             }
             
-            let amount = rate * qty;
-            let itemGst = gstType === '10%' ? (Math.round(amount * 0.1 * 100) / 100) : 0;
+            const rawAmount = Math.round(rate * qty * 100) / 100;
+            const itemGstType = sd.gstType || fallbackTopGst;
+            let itemGst = 0;
+            let amount = rawAmount;
+
+            if (itemGstType === '10% Incl') {
+                itemGst = Math.round((rawAmount / 11) * 100) / 100;
+                amount = Math.round((rawAmount - itemGst) * 100) / 100;
+            } else if (itemGstType === '10%' || itemGstType === 'GST 10%') {
+                itemGst = Math.round(rawAmount * 0.1 * 100) / 100;
+                amount = rawAmount;
+            }
+
+            calculatedAmount = Math.round((calculatedAmount + amount) * 100) / 100;
+            calculatedGst = Math.round((calculatedGst + itemGst) * 100) / 100;
+
             return {
                 date: date,
                 name: name,
@@ -28543,16 +28493,19 @@ app.post(
                 rate: rate,
                 qty: qty,
                 gst: itemGst,
+                gstType: itemGstType,
                 hasGst: itemGst > 0,
                 amount: amount
             };
         });
 
+        const totalAmount = Math.round((calculatedAmount + calculatedGst) * 100) / 100;
+
         const activityDescription = lineItems.map((li: any) => li.name).filter(Boolean).join(", ") || "Service Item";
         const enrichedServices = services.map((sd: any, idx: number) => ({
           ...sd,
           date: date,
-          gstType: gstType || sd.gstType || "GST Free",
+          gstType: lineItems[idx]?.gstType || sd.gstType || fallbackTopGst,
           name: lineItems[idx]?.name || sd.customName || "Service Item",
           serviceName: lineItems[idx]?.serviceName || lineItems[idx]?.name || sd.customName || "Service Item",
           code: lineItems[idx]?.code || "N/A",
@@ -28572,7 +28525,7 @@ app.post(
             finalBusinessName,
             finalStaffId,
             finalCustomStaffName,
-            calculatedAmount,
+            totalAmount,
             JSON.stringify(enrichedServices),
             invoiceReference || null,
             transactionReference || null,
@@ -28593,7 +28546,7 @@ app.post(
             finalBusinessName,
             finalStaffId,
             finalCustomStaffName,
-            calculatedAmount,
+            totalAmount,
             JSON.stringify(enrichedServices),
             JSON.stringify(attachments),
             invoiceReference || null,
@@ -30147,7 +30100,7 @@ app.post(
       badgeX += typeW + 4;
 
       if (lineGst > 0) {
-        const gstBadgeText = "10% GST";
+        const gstBadgeText = item.gstType === "10% Incl" ? "10% GST (Incl.)" : "10% GST";
         doc.font("Helvetica-Bold").fontSize(7);
         const gstW = doc.widthOfString(gstBadgeText) + 8;
         doc
