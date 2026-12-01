@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Trash2, Calendar, AlertCircle, X, History, Download, Edit2, Layers, CheckCircle2, Flame, ChevronLeft, ChevronRight, ChevronDown, RotateCcw, Copy, Sparkles } from 'lucide-react';
+import { Plus, Trash2, Calendar, AlertCircle, X, History, Download, Edit2, Layers, CheckCircle2, Flame, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, RotateCcw, Copy, Sparkles } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import CustomDatePicker from '../ui/CustomDatePicker';
 import CustomTimePicker from '../ui/CustomTimePicker';
@@ -171,6 +171,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
   const [selectedFyYear, setSelectedFyYear] = useState<number>(() => getCurrentFinancialYearAndQuarter(timezone).currentFyStartYear);
   const [selectedQuarterId, setSelectedQuarterId] = useState<number>(() => getCurrentFinancialYearAndQuarter(timezone).currentQuarterId);
   const [showQuarterDropdown, setShowQuarterDropdown] = useState(false);
+  const [isBottomSummaryExpanded, setIsBottomSummaryExpanded] = useState(false);
 
   const availableFyYears = useMemo(
     () => [
@@ -3729,7 +3730,25 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
           }
 
           return (
-            <div className="px-3 py-[7px] bg-[#0d1117] border-t border-white/[0.08] shrink-0">
+            <div
+              className={`relative px-3 bg-[#0d1117] border-t border-white/[0.08] shrink-0 transition-all duration-200 ${
+                isBottomSummaryExpanded ? 'pt-3.5 pb-2.5' : 'py-[7px]'
+              }`}
+            >
+              {/* Top-Center Expand / Collapse Arrow Toggle Button */}
+              <button
+                type="button"
+                onClick={() => setIsBottomSummaryExpanded(prev => !prev)}
+                title={isBottomSummaryExpanded ? 'Collapse bottom summary section' : 'Expand bottom summary section'}
+                className="absolute -top-3 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center px-3.5 h-5 rounded-full bg-[#161b22] hover:bg-[#1f2630] border border-white/[0.15] hover:border-brand-teal/60 text-zinc-300 hover:text-brand-teal shadow-lg transition-all cursor-pointer group"
+              >
+                {isBottomSummaryExpanded ? (
+                  <ChevronDown className="w-3.5 h-3.5 transition-transform group-hover:translate-y-0.2" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 transition-transform group-hover:-translate-y-0.2" />
+                )}
+              </button>
+
               <div className="flex items-stretch gap-2.5 overflow-x-auto custom-scrollbar">
                 {/* Card 1: ON — Ongoing Funds Summary Card */}
                 {isClientHomeCare && homeCareQuarterlySummary && (() => {
@@ -3763,7 +3782,9 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
 
                 return (
                   <div
-                    className={`w-[360px] shrink-0 bg-[#121214] border rounded-lg px-2.5 py-[7px] flex flex-col justify-between ${
+                    className={`${
+                      isBottomSummaryExpanded ? 'w-[420px] px-3.5 py-2.5' : 'w-[360px] px-2.5 py-[7px]'
+                    } shrink-0 bg-[#121214] border rounded-lg flex flex-col justify-between transition-all duration-200 ${
                       homeCareQuarterlySummary.actualUnfundedOnDeficit > 0 || hasPlannedUnfundedOverrun
                         ? 'border-red-500/40'
                         : hasPlannedOverflowToHc || homeCareQuarterlySummary.actualHcOverflowUsed > 0
@@ -3772,12 +3793,24 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                     }`}
                   >
                     {/* Top Row: Stream Title on Left, Total Allocated on Top-Right */}
-                    <div className="flex items-center justify-between gap-2 mb-1 pb-0.5 border-b border-white/[0.06]">
+                    <div
+                      className={`flex items-center justify-between gap-2 border-b border-white/[0.06] ${
+                        isBottomSummaryExpanded ? 'mb-2 pb-1.5' : 'mb-1 pb-0.5'
+                      }`}
+                    >
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="px-1.5 py-0.2 rounded bg-brand-teal/15 text-brand-teal border border-brand-teal/30 text-[9.5px] font-mono font-bold shrink-0">
+                        <span
+                          className={`px-1.5 py-0.2 rounded bg-brand-teal/15 text-brand-teal border border-brand-teal/30 font-mono font-bold shrink-0 ${
+                            isBottomSummaryExpanded ? 'text-[11px]' : 'text-[9.5px]'
+                          }`}
+                        >
                           ON
                         </span>
-                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-200 truncate">
+                        <span
+                          className={`font-semibold uppercase tracking-wider text-zinc-200 truncate ${
+                            isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
+                          }`}
+                        >
                           Ongoing Funds ({activeQuarter.shortLabel})
                         </span>
                         {homeCareQuarterlySummary.actualUnfundedOnDeficit > 0 ? (
@@ -3805,33 +3838,53 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                         ) : null}
                       </div>
                       <div className="text-right shrink-0">
-                        <span className="text-[9.5px] uppercase tracking-wider text-zinc-500 mr-1">Alloc:</span>
-                        <span className="text-[11.5px] font-bold font-mono text-white">
+                        <span
+                          className={`uppercase tracking-wider text-zinc-500 mr-1 ${
+                            isBottomSummaryExpanded ? 'text-[10.5px]' : 'text-[9.5px]'
+                          }`}
+                        >
+                          Alloc:
+                        </span>
+                        <span
+                          className={`font-bold font-mono text-white ${
+                            isBottomSummaryExpanded ? 'text-[13px]' : 'text-[11.5px]'
+                          }`}
+                        >
                           {formatCurrency(homeCareQuarterlySummary.totalOnAllocation)}
                         </span>
                       </div>
                     </div>
 
                     {/* 4 Horizontal Bar Graph Lines: Planned, Spent, Remaining, Projected */}
-                    <div className="space-y-0.5">
+                    <div className={isBottomSummaryExpanded ? 'space-y-1.5' : 'space-y-0.5'}>
                       {/* Line 1: Planned (shows planning overflow warning when Planned > ON Alloc) */}
                       <div
-                        className="flex items-center gap-2 text-[10.5px] leading-tight"
+                        className={`flex items-center gap-2 leading-tight ${
+                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
+                        }`}
                         title={
                           homeCareQuarterlySummary.plannedOnOverrun > 0
                             ? `Planned exceeds ON allocation by ${formatCurrency(homeCareQuarterlySummary.plannedOnOverrun)} (${formatCurrency(homeCareQuarterlySummary.plannedHcOverflowUsed)} overflows to HC)`
                             : undefined
                         }
                       >
-                        <span className="w-14 text-zinc-400 font-medium shrink-0">Planned</span>
-                        <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
+                          Planned
+                        </span>
+                        <div
+                          className={`flex-1 ${
+                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
+                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
+                        >
                           <div
                             className={`h-full rounded-full transition-all ${plannedBarColor}`}
                             style={{ width: `${plannedPct}%` }}
                           />
                         </div>
                         <span
-                          className={`w-20 text-right font-mono font-semibold shrink-0 ${
+                          className={`${
+                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
+                          } text-right font-mono font-semibold shrink-0 ${
                             hasPlannedUnfundedOverrun
                               ? 'text-red-400'
                               : hasPlannedOverflowToHc
@@ -3844,33 +3897,57 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                       </div>
 
                       {/* Line 2: Spent */}
-                      <div className="flex items-center gap-2 text-[10.5px] leading-tight">
-                        <span className="w-14 text-zinc-400 font-medium shrink-0">Spent</span>
-                        <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                      <div
+                        className={`flex items-center gap-2 leading-tight ${
+                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
+                        }`}
+                      >
+                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
+                          Spent
+                        </span>
+                        <div
+                          className={`flex-1 ${
+                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
+                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
+                        >
                           <div
                             className="h-full bg-sky-400 rounded-full transition-all"
                             style={{ width: `${spentPct}%` }}
                           />
                         </div>
-                        <span className="w-20 text-right font-mono font-semibold text-zinc-200 shrink-0">
+                        <span
+                          className={`${
+                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
+                          } text-right font-mono font-semibold text-zinc-200 shrink-0`}
+                        >
                           {formatCurrency(spentVal)}
                         </span>
                       </div>
 
                       {/* Line 3: Remaining (strictly Alloc - Spent) */}
                       <div
-                        className="flex items-center gap-2 text-[10.5px] leading-tight"
+                        className={`flex items-center gap-2 leading-tight ${
+                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
+                        }`}
                         title={`Allocated (${formatCurrency(homeCareQuarterlySummary.totalOnAllocation)}) − Spent (${formatCurrency(spentVal)}) = ${formatCurrency(remVal)}`}
                       >
-                        <span className="w-14 text-zinc-400 font-medium shrink-0">Remaining</span>
-                        <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
+                          Remaining
+                        </span>
+                        <div
+                          className={`flex-1 ${
+                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
+                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
+                        >
                           <div
                             className={`h-full rounded-full transition-all ${remVal < 0 ? 'bg-red-400' : 'bg-brand-teal'}`}
                             style={{ width: `${remPct}%` }}
                           />
                         </div>
                         <span
-                          className={`w-20 text-right font-mono font-semibold shrink-0 ${
+                          className={`${
+                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
+                          } text-right font-mono font-semibold shrink-0 ${
                             remVal < 0 ? 'text-red-400' : 'text-brand-teal'
                           }`}
                         >
@@ -3879,16 +3956,28 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                       </div>
 
                       {/* Line 4: Projected */}
-                      <div className="flex items-center gap-2 text-[10.5px] leading-tight">
-                        <span className="w-14 text-zinc-400 font-medium shrink-0">Projected</span>
-                        <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                      <div
+                        className={`flex items-center gap-2 leading-tight ${
+                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
+                        }`}
+                      >
+                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
+                          Projected
+                        </span>
+                        <div
+                          className={`flex-1 ${
+                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
+                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
+                        >
                           <div
                             className={`h-full rounded-full transition-all ${projBarColor}`}
                             style={{ width: `${projPct}%` }}
                           />
                         </div>
                         <span
-                          className={`w-20 text-right font-mono font-semibold shrink-0 ${
+                          className={`${
+                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
+                          } text-right font-mono font-semibold shrink-0 ${
                             homeCareQuarterlySummary.projectedUnfundedDeficit > 0
                               ? 'text-red-400'
                               : homeCareQuarterlySummary.projectedHcOverflowUsed > 0
@@ -3923,7 +4012,9 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
 
                         return (
                           <div
-                            className="pt-0.5 mt-0.5 border-t border-white/[0.06] flex items-center justify-between text-[9.5px] font-mono leading-tight"
+                            className={`border-t border-white/[0.06] flex items-center justify-between font-mono leading-tight ${
+                              isBottomSummaryExpanded ? 'pt-1.5 mt-1 text-[11px]' : 'pt-0.5 mt-0.5 text-[9.5px]'
+                            }`}
                             title={`Estimated additional unplanned weekday hours available in ${activeQuarter.shortLabel} before exceeding ON allocation at $${refWeekdayBaseRate.toFixed(2)}/hr base (${formatCurrency(hourlyDrawdown)}/hr incl. fees)`}
                           >
                             <span className="text-zinc-400">Spare Capacity (@ ${refWeekdayBaseRate.toFixed(0)}/hr):</span>
@@ -3959,7 +4050,9 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                 return (
                   <div
                     key={s.code}
-                    className={`w-[340px] shrink-0 bg-[#121214] border rounded-lg px-2.5 py-[7px] flex flex-col justify-between ${
+                    className={`${
+                      isBottomSummaryExpanded ? 'w-[390px] px-3.5 py-2.5' : 'w-[340px] px-2.5 py-[7px]'
+                    } shrink-0 bg-[#121214] border rounded-lg flex flex-col justify-between transition-all duration-200 ${
                       remVal < 0
                         ? 'border-red-500/40'
                         : plannedOverflowVal > 0 || actualOverflowVal > 0
@@ -3970,10 +4063,16 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                     }`}
                   >
                     {/* Top Row: Stream Title on Left, Total Allocated on Top-Right */}
-                    <div className="flex items-center justify-between gap-2 mb-1 pb-0.5 border-b border-white/[0.06]">
+                    <div
+                      className={`flex items-center justify-between gap-2 border-b border-white/[0.06] ${
+                        isBottomSummaryExpanded ? 'mb-2 pb-1.5' : 'mb-1 pb-0.5'
+                      }`}
+                    >
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span
-                          className={`px-1.5 py-0.2 rounded text-[9.5px] font-mono font-bold shrink-0 border ${
+                          className={`px-1.5 py-0.2 rounded font-mono font-bold shrink-0 border ${
+                            isBottomSummaryExpanded ? 'text-[11px]' : 'text-[9.5px]'
+                          } ${
                             isHc
                               ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
                               : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
@@ -3981,7 +4080,12 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                         >
                           {s.code}
                         </span>
-                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-200 truncate" title={cleanTitle}>
+                        <span
+                          className={`font-semibold uppercase tracking-wider text-zinc-200 truncate ${
+                            isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
+                          }`}
+                          title={cleanTitle}
+                        >
                           {cleanTitle}
                         </span>
                         {isHc && (
@@ -4020,26 +4124,44 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                         )}
                       </div>
                       <div className="text-right shrink-0">
-                        <span className="text-[9.5px] uppercase tracking-wider text-zinc-500 mr-1">Alloc:</span>
-                        <span className="text-[11.5px] font-bold font-mono text-white">
+                        <span
+                          className={`uppercase tracking-wider text-zinc-500 mr-1 ${
+                            isBottomSummaryExpanded ? 'text-[10.5px]' : 'text-[9.5px]'
+                          }`}
+                        >
+                          Alloc:
+                        </span>
+                        <span
+                          className={`font-bold font-mono text-white ${
+                            isBottomSummaryExpanded ? 'text-[13px]' : 'text-[11.5px]'
+                          }`}
+                        >
                           {formatCurrency(s.allocated)}
                         </span>
                       </div>
                     </div>
 
                     {/* 3 Horizontal Bar Graph Lines: Planned, Spent, Remaining */}
-                    <div className="space-y-1 my-auto">
+                    <div className={`${isBottomSummaryExpanded ? 'space-y-2' : 'space-y-1'} my-auto`}>
                       {/* Line 1: Planned (always labeled "Planned", includes any planned ON overflow draw for HC with amber warning) */}
                       <div
-                        className="flex items-center gap-2 text-[10.5px] leading-tight"
+                        className={`flex items-center gap-2 leading-tight ${
+                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
+                        }`}
                         title={
                           isHc && plannedOverflowVal > 0
                             ? `Includes ${formatCurrency(plannedOverflowVal)} planned overflow from ON Ongoing Funds`
                             : undefined
                         }
                       >
-                        <span className="w-14 text-zinc-400 font-medium shrink-0">Planned</span>
-                        <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
+                          Planned
+                        </span>
+                        <div
+                          className={`flex-1 ${
+                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
+                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
+                        >
                           <div
                             className={`h-full rounded-full transition-all ${
                               plannedOverflowVal > 0 ? 'bg-amber-400' : 'bg-indigo-400'
@@ -4048,7 +4170,9 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                           />
                         </div>
                         <span
-                          className={`w-20 text-right font-mono font-semibold shrink-0 ${
+                          className={`${
+                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
+                          } text-right font-mono font-semibold shrink-0 ${
                             plannedOverflowVal > 0 ? 'text-amber-300' : 'text-zinc-200'
                           }`}
                         >
@@ -4057,26 +4181,48 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                       </div>
 
                       {/* Line 2: Spent */}
-                      <div className="flex items-center gap-2 text-[10.5px] leading-tight">
-                        <span className="w-14 text-zinc-400 font-medium shrink-0">Spent</span>
-                        <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                      <div
+                        className={`flex items-center gap-2 leading-tight ${
+                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
+                        }`}
+                      >
+                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
+                          Spent
+                        </span>
+                        <div
+                          className={`flex-1 ${
+                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
+                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
+                        >
                           <div
                             className="h-full bg-sky-400 rounded-full transition-all"
                             style={{ width: `${spentPct}%` }}
                           />
                         </div>
-                        <span className="w-20 text-right font-mono font-semibold text-zinc-200 shrink-0">
+                        <span
+                          className={`${
+                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
+                          } text-right font-mono font-semibold text-zinc-200 shrink-0`}
+                        >
                           {formatCurrency(spentVal)}
                         </span>
                       </div>
 
                       {/* Line 3: Remaining (strictly Alloc - Actual Spent) */}
                       <div
-                        className="flex items-center gap-2 text-[10.5px] leading-tight"
+                        className={`flex items-center gap-2 leading-tight ${
+                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
+                        }`}
                         title={`Allocated (${formatCurrency(s.allocated)}) − Spent (${formatCurrency(spentVal)}) = ${formatCurrency(remVal)}`}
                       >
-                        <span className="w-14 text-zinc-400 font-medium shrink-0">Remaining</span>
-                        <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
+                          Remaining
+                        </span>
+                        <div
+                          className={`flex-1 ${
+                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
+                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
+                        >
                           <div
                             className={`h-full rounded-full transition-all ${
                               remVal < 0 ? 'bg-red-400' : isHc ? 'bg-sky-300' : 'bg-brand-teal'
@@ -4085,7 +4231,9 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                           />
                         </div>
                         <span
-                          className={`w-20 text-right font-mono font-semibold shrink-0 ${
+                          className={`${
+                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
+                          } text-right font-mono font-semibold shrink-0 ${
                             remVal < 0 ? 'text-red-400' : isHc ? 'text-sky-300' : 'text-brand-teal'
                           }`}
                         >
@@ -4120,34 +4268,66 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                 });
 
                 return (
-                  <div className="ml-auto min-w-[440px] max-w-[640px] flex-1 bg-[#121214] border border-amber-500/30 rounded-lg px-2.5 py-[7px] flex flex-col justify-between">
+                  <div
+                    className={`ml-auto flex-1 bg-[#121214] border border-amber-500/30 rounded-lg flex flex-col justify-between transition-all duration-200 ${
+                      isBottomSummaryExpanded
+                        ? 'min-w-[540px] max-w-none px-3.5 py-2.5'
+                        : 'min-w-[440px] max-w-[640px] px-2.5 py-[7px]'
+                    }`}
+                  >
                     {/* Top Header Row */}
-                    <div className="flex items-center justify-between gap-2 mb-1 pb-0.5 border-b border-white/[0.06] shrink-0">
+                    <div
+                      className={`flex items-center justify-between gap-2 border-b border-white/[0.06] shrink-0 ${
+                        isBottomSummaryExpanded ? 'mb-2 pb-1.5' : 'mb-1 pb-0.5'
+                      }`}
+                    >
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-200 truncate">
+                        <span
+                          className={`font-semibold uppercase tracking-wider text-zinc-200 truncate ${
+                            isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
+                          }`}
+                        >
                           ONE-OFF &amp; EXPIRED FIXED SHIFTS ({activeQuarter.shortLabel})
                         </span>
-                        <span className="text-[9.5px] font-mono font-semibold px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                        <span
+                          className={`font-mono font-semibold px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0 ${
+                            isBottomSummaryExpanded ? 'text-[10.5px]' : 'text-[9.5px]'
+                          }`}
+                        >
                           {enrichedItems.length} {enrichedItems.length === 1 ? 'SHIFT' : 'SHIFTS'}
                         </span>
                       </div>
                       {isClientHomeCare && (
                         <div className="text-right shrink-0">
-                          <span className="text-[9.5px] uppercase tracking-wider text-zinc-500 mr-1">Qtr Est:</span>
-                          <span className="text-[11.5px] font-bold font-mono text-amber-300">
+                          <span
+                            className={`uppercase tracking-wider text-zinc-500 mr-1 ${
+                              isBottomSummaryExpanded ? 'text-[10.5px]' : 'text-[9.5px]'
+                            }`}
+                          >
+                            Qtr Est:
+                          </span>
+                          <span
+                            className={`font-bold font-mono text-amber-300 ${
+                              isBottomSummaryExpanded ? 'text-[13px]' : 'text-[11.5px]'
+                            }`}
+                          >
                             {formatCurrency(totalCondensedQtrDrawdown)}
                           </span>
                         </div>
                       )}
                     </div>
 
-                    {/* Condensed Scrollable List */}
+                    {/* Condensed / Expanded Scrollable List */}
                     {enrichedItems.length === 0 ? (
                       <div className="flex-1 flex items-center justify-center text-[10.5px] text-zinc-500 italic py-2">
                         No one-off or expired fixed-date shifts in {activeQuarter.shortLabel}.
                       </div>
                     ) : (
-                      <div className="max-h-[86px] overflow-y-auto custom-scrollbar space-y-1 pr-0.5">
+                      <div
+                        className={`overflow-y-auto custom-scrollbar pr-0.5 transition-all duration-200 ${
+                          isBottomSummaryExpanded ? 'max-h-[260px] space-y-1.5' : 'max-h-[86px] space-y-1'
+                        }`}
+                      >
                         {enrichedItems.map(({ t, sType, shiftFreq, qOccurrences, baseTotal, qtrEst }) => {
                           const linkedStatus =
                             sType === 'ONE_OFF' && t.linked_shift_status
@@ -4190,17 +4370,25 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                           return (
                             <div
                               key={t.id}
-                              className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#09090b] border border-white/[0.08] hover:border-amber-500/40 text-[10.5px] transition-colors"
+                              className={`flex items-center justify-between gap-2 rounded bg-[#09090b] border border-white/[0.08] hover:border-amber-500/40 transition-colors ${
+                                isBottomSummaryExpanded ? 'px-2.5 py-1.5 text-xs' : 'px-2 py-1 text-[10.5px]'
+                              }`}
                             >
                               {/* Left: Schedule Badge + Time + Staff + Service */}
-                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
                                 {sType === 'ONE_OFF' ? (
-                                  <span className="text-[9px] font-semibold uppercase px-1.5 py-[2px] rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 leading-none shrink-0">
+                                  <span
+                                    className={`font-semibold uppercase px-1.5 py-[2px] rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 leading-none shrink-0 ${
+                                      isBottomSummaryExpanded ? 'text-[10px]' : 'text-[9px]'
+                                    }`}
+                                  >
                                     ONCE OFF {t.one_off_date ? `• ${dayLabel} ${formatShortDate(t.one_off_date)}` : `• ${dayLabel}`}
                                   </span>
                                 ) : (
                                   <span
-                                    className="text-[9px] font-semibold uppercase px-1.5 py-[2px] rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 leading-none shrink-0"
+                                    className={`font-semibold uppercase px-1.5 py-[2px] rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 leading-none shrink-0 ${
+                                      isBottomSummaryExpanded ? 'text-[10px]' : 'text-[9px]'
+                                    }`}
                                     title={`Expired Fixed Shift (${shiftFreq} • ${qOccurrences} shifts in ${activeQuarter.shortLabel})`}
                                   >
                                     FIXED ENDED • {dayLabel}{' '}
@@ -4215,14 +4403,20 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                                 </span>
 
                                 <span
-                                  className="px-1.5 py-[1px] rounded bg-zinc-800/80 border border-white/[0.08] text-[9.5px] text-zinc-300 truncate max-w-[95px] shrink-0"
+                                  className={`px-1.5 py-[1px] rounded bg-zinc-800/80 border border-white/[0.08] text-zinc-300 truncate shrink-0 ${
+                                    isBottomSummaryExpanded
+                                      ? 'text-[10.5px] max-w-[180px]'
+                                      : 'text-[9.5px] max-w-[95px]'
+                                  }`}
                                   title={`Staff / Provider: ${staffDisplayName}`}
                                 >
                                   {staffDisplayName}
                                 </span>
 
                                 <span
-                                  className="text-zinc-300 font-medium truncate min-w-0 flex-1"
+                                  className={`text-zinc-200 font-medium min-w-0 flex-1 ${
+                                    isBottomSummaryExpanded ? 'whitespace-normal leading-snug' : 'truncate'
+                                  }`}
                                   title={serviceSummaryText}
                                 >
                                   {serviceSummaryText}
@@ -4236,7 +4430,9 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                                     {streamCodes.map(code => (
                                       <span
                                         key={code}
-                                        className={`text-[8px] font-mono font-semibold px-1 py-0.2 rounded border ${
+                                        className={`font-mono font-semibold px-1 py-0.2 rounded border ${
+                                          isBottomSummaryExpanded ? 'text-[9px]' : 'text-[8px]'
+                                        } ${
                                           code === 'ON'
                                             ? 'bg-brand-teal/15 text-brand-teal border-brand-teal/30'
                                             : code === 'HC'
@@ -4256,7 +4452,9 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
 
                                 {t.is_manual_invoice && (
                                   <span
-                                    className="text-[8.5px] font-mono font-semibold uppercase px-1 py-[2px] rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 leading-none"
+                                    className={`font-mono font-semibold uppercase px-1 py-[2px] rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 leading-none ${
+                                      isBottomSummaryExpanded ? 'text-[9.5px]' : 'text-[8.5px]'
+                                    }`}
                                     title={t.invoice_number ? `Manual Invoice ${t.invoice_number}` : 'Manual Invoice'}
                                   >
                                     {t.invoice_number ? `INV ${t.invoice_number}` : 'INVOICE'}
@@ -4265,7 +4463,9 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
 
                                 {linkedStatus && (
                                   <span
-                                    className={`text-[8.5px] font-mono font-semibold uppercase px-1 py-[2px] rounded border leading-none ${
+                                    className={`font-mono font-semibold uppercase px-1 py-[2px] rounded border leading-none ${
+                                      isBottomSummaryExpanded ? 'text-[9.5px]' : 'text-[8.5px]'
+                                    } ${
                                       linkedStatus === 'COMPLETED' || linkedStatus === 'IN_PROGRESS'
                                         ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                                         : linkedStatus === 'PUBLISHED'
@@ -4282,7 +4482,9 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                                 )}
 
                                 <span
-                                  className="font-mono font-semibold text-brand-teal text-[10px] shrink-0"
+                                  className={`font-mono font-semibold text-brand-teal shrink-0 ${
+                                    isBottomSummaryExpanded ? 'text-[11.5px]' : 'text-[10px]'
+                                  }`}
                                   title={
                                     isClientHomeCare
                                       ? `Base: ${formatCurrency(baseTotal)} • ${qOccurrences} shift${qOccurrences === 1 ? '' : 's'} in ${activeQuarter.shortLabel} • Qtr Est (incl. fees): ${formatCurrency(qtrEst)}`
@@ -4300,7 +4502,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                                       title="Duplicate shift"
                                       className="p-0.5 text-zinc-400 hover:text-indigo-300 transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
                                     >
-                                      <Copy className="w-[11.5px] h-[11.5px]" />
+                                      <Copy className={isBottomSummaryExpanded ? 'w-3.5 h-3.5' : 'w-[11.5px] h-[11.5px]'} />
                                     </button>
                                     {!isOneOffLocked && (
                                       <>
@@ -4310,7 +4512,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                                           title="Edit shift"
                                           className="p-0.5 text-zinc-400 hover:text-brand-teal transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
                                         >
-                                          <Edit2 className="w-[11.5px] h-[11.5px]" />
+                                          <Edit2 className={isBottomSummaryExpanded ? 'w-3.5 h-3.5' : 'w-[11.5px] h-[11.5px]'} />
                                         </button>
                                         <button
                                           type="button"
@@ -4318,7 +4520,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                                           title="Delete shift"
                                           className="p-0.5 text-zinc-400 hover:text-red-400 transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
                                         >
-                                          <Trash2 className="w-[11.5px] h-[11.5px]" />
+                                          <Trash2 className={isBottomSummaryExpanded ? 'w-3.5 h-3.5' : 'w-[11.5px] h-[11.5px]'} />
                                         </button>
                                       </>
                                     )}
