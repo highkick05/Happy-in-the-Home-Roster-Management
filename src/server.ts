@@ -19209,50 +19209,111 @@ app.get("/api/health", (req, res) => {
     try {
       const tz = timezone || resolveServerTimezoneForTemplates();
 
-      const existingTemplates = db
-        .prepare("SELECT * FROM client_roster_templates WHERE client_id = ?")
-        .all(clientId) as any[];
-
-      const recurringSlots = new Set<string>();
-      const existingOneOffShiftIds = new Set<number>();
-      const existingOneOffDateSlots = new Set<string>();
-
-      for (const t of existingTemplates) {
-        const sType = String(t.schedule_type || "ONGOING").toUpperCase();
-        if (sType === "ONE_OFF") {
-          if (t.source_shift_id) {
-            existingOneOffShiftIds.add(Number(t.source_shift_id));
-          }
-          const d = String(t.one_off_date || t.start_date || "").split("T")[0];
-          if (d && t.start_time && t.end_time) {
-            existingOneOffDateSlots.add(`${d}|${t.start_time}|${t.end_time}`);
-          }
-        } else {
-          recurringSlots.add(`${Number(t.day_of_week)}|${t.start_time}|${t.end_time}`);
-        }
-      }
-
       const settingsRowsDB = db
         .prepare("SELECT * FROM client_template_settings WHERE client_id = ? ORDER BY sort_order ASC, rowid ASC")
         .all(clientId) as any[];
       const activeSetting =
         settingsRowsDB.find((s: any) => Number(s.is_active) === 1) ||
         settingsRowsDB[settingsRowsDB.length - 1];
-      let targetTemplateName = activeSetting?.template_name || "";
-      if (!targetTemplateName) {
-        const existingTmpl = existingTemplates[existingTemplates.length - 1];
-        targetTemplateName = existingTmpl?.template_name || "Default Template";
+      let targetTemplateName = activeSetting?.template_name || "Default Template";
+
+      // Ensure single template mode: clear any mid-quarter effective_start_date on settings and auto-stamped start_date on ONGOING cards
+      db.prepare(
+        "UPDATE client_template_settings SET effective_start_date = NULL, effective_end_date = NULL WHERE client_id = ?",
+      ).run(clientId);
+      db.prepare(
+        `UPDATE client_roster_templates
+         SET start_date = NULL
+         WHERE client_id = ?
+           AND UPPER(COALESCE(schedule_type, 'ONGOING')) = 'ONGOING'
+           AND start_date IS NOT NULL`,
+      ).run(clientId);
+      // Ensure all ONE_OFF cards belong to the active template so none are hidden
+      db.prepare(
+        `UPDATE client_roster_templates
+         SET template_name = ?
+         WHERE client_id = ?
+           AND UPPER(COALESCE(schedule_type, '')) = 'ONE_OFF'
+           AND COALESCE(NULLIF(template_name, ''), 'Default Template') != ?`,
+      ).run(targetTemplateName, clientId, targetTemplateName);
+
+      const existingTemplates = db
+        .prepare("SELECT * FROM client_roster_templates WHERE client_id = ?")
+        .all(clientId) as any[];
+
+      if (!activeSetting && existingTemplates.length > 0) {
+        targetTemplateName = existingTemplates[existingTemplates.length - 1]?.template_name || "Default Template";
+      }
+
+      const recurringSlots = new Set<string>();
+      const existingOneOffByShiftId = new Map<number, any>();
+      const existingOneOffDateSlots = new Set<string>();
+
+      for (const t of existingTemplates) {
+        const sType = String(t.schedule_type || "ONGOING").toUpperCase();
+        const tName = t.template_name || "Default Template";
+        if (sType !== "ONE_OFF" && tName === targetTemplateName) {
+          recurringSlots.add(`${Number(t.day_of_week)}|${t.start_time}|${t.end_time}`);
+        }
       }
 
       const calShifts = db
         .prepare(
-          `SELECT id, client_id, staff_id, start_time, end_time, status, batch_id, notes, services_json
-           FROM shifts
-           WHERE client_id = ?
-             AND UPPER(COALESCE(status, '')) != 'CANCELLED'
-           ORDER BY start_time ASC`,
+          `SELECT s.id, s.client_id, s.staff_id, s.start_time, s.end_time, s.status, s.batch_id, s.notes, s.services_json,
+                  CASE WHEN EXISTS (SELECT 1 FROM invoices i WHERE i.shift_id = s.id OR i.merged_into_shift_id = s.id) THEN 1 ELSE 0 END AS has_invoice
+           FROM shifts s
+           WHERE s.client_id = ?
+             AND (
+               UPPER(COALESCE(s.status, '')) != 'CANCELLED'
+               OR EXISTS (SELECT 1 FROM invoices i WHERE i.shift_id = s.id OR i.merged_into_shift_id = s.id)
+             )
+           ORDER BY s.start_time ASC`,
         )
         .all(clientId) as any[];
+
+      const calShiftMap = new Map<number, any>();
+      for (const s of calShifts) {
+        calShiftMap.set(Number(s.id), s);
+      }
+
+      // Self-healing cleanup: remove any ONE_OFF template row that matches an active recurring slot OR whose linked calendar shift was cancelled with > 24hr notice (no invoice)
+      for (const t of existingTemplates) {
+        const sType = String(t.schedule_type || "ONGOING").toUpperCase();
+        if (sType !== "ONE_OFF") continue;
+        const d = String(t.one_off_date || t.start_date || "").split("T")[0];
+        const slotKey = `${Number(t.day_of_week)}|${t.start_time}|${t.end_time}`;
+        const rawLinkedShift = findLinkedCalendarShiftForOneOff(
+          clientId,
+          t.source_shift_id,
+          t.one_off_date,
+          t.start_time,
+          t.end_time,
+          tz,
+        );
+        if (
+          rawLinkedShift &&
+          String(rawLinkedShift.status || "").toUpperCase() === "CANCELLED" &&
+          !calShiftMap.has(Number(rawLinkedShift.id))
+        ) {
+          db.prepare("DELETE FROM client_roster_templates WHERE id = ?").run(t.id);
+          continue;
+        }
+
+        const linkedShift = t.source_shift_id ? calShiftMap.get(Number(t.source_shift_id)) : null;
+        const isManualInv = linkedShift?.notes === "Manually generated invoice" || (t.start_time === "00:00" && t.end_time === "00:00");
+
+        if (!isManualInv && recurringSlots.has(slotKey)) {
+          db.prepare("DELETE FROM client_roster_templates WHERE id = ?").run(t.id);
+          continue;
+        }
+
+        if (t.source_shift_id) {
+          existingOneOffByShiftId.set(Number(t.source_shift_id), t);
+        }
+        if (d && t.start_time && t.end_time) {
+          existingOneOffDateSlots.add(`${d}|${t.start_time}|${t.end_time}`);
+        }
+      }
 
       const insertStmt = db.prepare(
         `INSERT INTO client_roster_templates
@@ -19262,7 +19323,7 @@ app.get("/api/health", (req, res) => {
 
       for (const s of calShifts) {
         if (!s.start_time || !s.end_time) continue;
-        if (existingOneOffShiftIds.has(Number(s.id))) continue;
+        if (existingOneOffByShiftId.has(Number(s.id))) continue;
 
         try {
           const startDt = new Date(s.start_time);
@@ -19303,7 +19364,7 @@ app.get("/api/health", (req, res) => {
             s.id,
           );
 
-          existingOneOffShiftIds.add(Number(s.id));
+          existingOneOffByShiftId.set(Number(s.id), true);
           existingOneOffDateSlots.add(dateSlotKey);
         } catch {}
       }
@@ -19312,12 +19373,28 @@ app.get("/api/health", (req, res) => {
     }
   };
 
+  const getQuarterBoundsForDateYmd = (dStr: string): { qStart: string; qEnd: string } => {
+    const y = Number(dStr.slice(0, 4));
+    const m = Number(dStr.slice(5, 7));
+    if (m >= 1 && m <= 3) return { qStart: `${y}-01-01`, qEnd: `${y}-03-31` };
+    if (m >= 4 && m <= 6) return { qStart: `${y}-04-01`, qEnd: `${y}-06-30` };
+    if (m >= 7 && m <= 9) return { qStart: `${y}-07-01`, qEnd: `${y}-09-30` };
+    return { qStart: `${y}-10-01`, qEnd: `${y}-12-31` };
+  };
+
   const resolveEffectiveExcludedDatesForClientTemplates = (
     clientId: number | string,
     templates: any[],
     timezone?: string,
   ) => {
     const tz = timezone || resolveServerTimezoneForTemplates();
+
+    const clientRow = db
+      .prepare("SELECT joined_date FROM clients WHERE id = ?")
+      .get(clientId) as any;
+    const joinedDateClean = clientRow?.joined_date
+      ? String(clientRow.joined_date).split("T")[0]
+      : "";
 
     // Ensure ONE_OFF cards have their linked calendar shift resolved first
     const oneOffShiftIds = new Set<number>();
@@ -19346,19 +19423,26 @@ app.get("/api/health", (req, res) => {
       }
     });
 
-    // Inspect non-cancelled calendar shifts for this client
+    // Inspect non-cancelled (or billable < 24hr-notice cancelled) calendar shifts for this client
     const calShifts = db
       .prepare(
-        `SELECT id, start_time, end_time, status, batch_id, notes
-         FROM shifts
-         WHERE client_id = ?
-           AND UPPER(COALESCE(status, '')) != 'CANCELLED'`,
+        `SELECT s.id, s.start_time, s.end_time, s.status, s.batch_id, s.notes,
+                CASE WHEN EXISTS (SELECT 1 FROM invoices i WHERE i.shift_id = s.id OR i.merged_into_shift_id = s.id) THEN 1 ELSE 0 END AS has_invoice
+         FROM shifts s
+         WHERE s.client_id = ?
+           AND (
+             UPPER(COALESCE(s.status, '')) != 'CANCELLED'
+             OR EXISTS (SELECT 1 FROM invoices i WHERE i.shift_id = s.id OR i.merged_into_shift_id = s.id)
+           )`,
       )
       .all(clientId) as any[];
 
     const recurringShiftExactKeys = new Set<string>();
     const allClientShiftDates = new Set<string>();
-    const slotBuiltDatesMap = new Map<string, Set<string>>();
+    const quarterEvalMap = new Map<
+      string,
+      { qStart: string; qEnd: string; maxLockedDate: string; maxRecurringDate: string }
+    >();
 
     for (const s of calShifts) {
       if (!s.start_time || !s.end_time || s.notes === "Manually generated invoice") continue;
@@ -19369,17 +19453,35 @@ app.get("/api/health", (req, res) => {
         const localStartTime = formatInTimeZone(startDt, tz, "HH:mm");
         const localEndTime = formatInTimeZone(endDt, tz, "HH:mm");
         if (localStartTime === "00:00" && localEndTime === "00:00") continue;
-        const dayOfWeek = new Date(`${shiftDateStr}T12:00:00Z`).getUTCDay();
 
         allClientShiftDates.add(shiftDateStr);
 
+        const { qStart, qEnd } = getQuarterBoundsForDateYmd(shiftDateStr);
+        if (!quarterEvalMap.has(qStart)) {
+          quarterEvalMap.set(qStart, {
+            qStart,
+            qEnd,
+            maxLockedDate: "",
+            maxRecurringDate: "",
+          });
+        }
+        const qEntry = quarterEvalMap.get(qStart)!;
+        const stUpper = String(s.status || "").toUpperCase();
+        if (
+          stUpper === "COMPLETED" ||
+          stUpper === "IN_PROGRESS" ||
+          (stUpper === "CANCELLED" && Number(s.has_invoice) === 1)
+        ) {
+          if (shiftDateStr > qEntry.maxLockedDate) {
+            qEntry.maxLockedDate = shiftDateStr;
+          }
+        }
+
         if (!oneOffShiftIds.has(Number(s.id))) {
           recurringShiftExactKeys.add(`${shiftDateStr}|${localStartTime}|${localEndTime}`);
-          const slotKey = `${dayOfWeek}|${localStartTime}|${localEndTime}`;
-          if (!slotBuiltDatesMap.has(slotKey)) {
-            slotBuiltDatesMap.set(slotKey, new Set<string>());
+          if (shiftDateStr > qEntry.maxRecurringDate) {
+            qEntry.maxRecurringDate = shiftDateStr;
           }
-          slotBuiltDatesMap.get(slotKey)!.add(shiftDateStr);
         }
       } catch {}
     }
@@ -19389,6 +19491,10 @@ app.get("/api/health", (req, res) => {
       if (sType === "ONE_OFF") {
         t.excluded_dates = [];
         return;
+      }
+
+      if (sType === "ONGOING") {
+        t.start_date = null;
       }
 
       const excludedSet = new Set<string>(parseExcludedDatesJson(t.excluded_dates_json));
@@ -19415,27 +19521,37 @@ app.get("/api/health", (req, res) => {
         }
       });
 
-      // Step C: Within the already-built date span [minBuiltDate, maxBuiltDate] for this recurring slot, any missing expected occurrence date was deleted from the calendar
-      const slotKey = `${Number(t.day_of_week)}|${t.start_time}|${t.end_time}`;
-      const slotDates = Array.from(slotBuiltDatesMap.get(slotKey) || []).sort();
-      if (slotDates.length >= 2) {
-        const minBuiltDate = slotDates[0];
-        const maxBuiltDate = slotDates[slotDates.length - 1];
-        const shiftFreq = t.frequency || "Weekly";
-        const rawStart = t.start_date ? String(t.start_date).split("T")[0] : "";
-        const rawEnd = t.end_date ? String(t.end_date).split("T")[0] : "";
-        const anchorStr = rawStart || minBuiltDate;
+      // Step C: Within each quarter where the client has completed shifts or built recurring shifts,
+      // any expected occurrence date up to max(maxLockedDate, maxRecurringDate) where this recurring shift is NOT on the calendar is excluded
+      const shiftFreq = t.frequency || "Weekly";
+      const rawStart = sType === "FIXED" && t.start_date ? String(t.start_date).split("T")[0] : "";
+      const rawEnd = sType === "FIXED" && t.end_date ? String(t.end_date).split("T")[0] : "";
+
+      for (const qEntry of Array.from(quarterEvalMap.values())) {
+        const evalEnd =
+          qEntry.maxLockedDate > qEntry.maxRecurringDate
+            ? qEntry.maxLockedDate
+            : qEntry.maxRecurringDate;
+        if (!evalEnd) continue;
+
+        let evalStart = qEntry.qStart;
+        if (joinedDateClean && joinedDateClean > evalStart && joinedDateClean <= qEntry.qEnd) {
+          evalStart = joinedDateClean;
+        }
+        if (evalStart > evalEnd) continue;
+
+        const anchorStr = rawStart && rawStart > evalStart ? rawStart : evalStart;
         const anchorDt = new Date(`${anchorStr}T12:00:00Z`);
 
         for (
-          let dt = new Date(`${minBuiltDate}T12:00:00Z`);
-          dt <= new Date(`${maxBuiltDate}T12:00:00Z`);
+          let dt = new Date(`${evalStart}T12:00:00Z`);
+          dt <= new Date(`${evalEnd}T12:00:00Z`);
           dt.setUTCDate(dt.getUTCDate() + 1)
         ) {
           if (dt.getUTCDay() !== Number(t.day_of_week)) continue;
           const dStr = dt.toISOString().split("T")[0];
           if (rawStart && dStr < rawStart) continue;
-          if (sType === "FIXED" && rawEnd && dStr > rawEnd) continue;
+          if (rawEnd && dStr > rawEnd) continue;
 
           const diffDays = Math.max(0, Math.round((dt.getTime() - anchorDt.getTime()) / 86400000));
           const weekIndex = Math.floor(diffDays / 7);
@@ -19710,15 +19826,29 @@ app.get("/api/health", (req, res) => {
             )
           : null;
 
+        const oldLinkedStatusUpper = oldLinkedShift
+          ? String(oldLinkedShift.status || "").toUpperCase()
+          : "";
+        const oldLinkedHasInvoice =
+          oldLinkedShift && oldLinkedStatusUpper === "CANCELLED"
+            ? Boolean(
+                db
+                  .prepare(
+                    "SELECT 1 FROM invoices WHERE shift_id = ? OR merged_into_shift_id = ? LIMIT 1",
+                  )
+                  .get(oldLinkedShift.id, oldLinkedShift.id),
+              )
+            : false;
+
         if (
           oldLinkedShift &&
-          ["COMPLETED", "IN_PROGRESS"].includes(
-            String(oldLinkedShift.status || "").toUpperCase(),
-          )
+          (oldLinkedStatusUpper === "COMPLETED" ||
+            oldLinkedStatusUpper === "IN_PROGRESS" ||
+            (oldLinkedStatusUpper === "CANCELLED" && oldLinkedHasInvoice))
         ) {
           return res.status(400).json({
             error:
-              "This One-Off shift has already been COMPLETED on the roster calendar and cannot be modified.",
+              "This One-Off shift has already been COMPLETED or invoiced (< 24hr cancellation) on the roster calendar and cannot be modified.",
           });
         }
 
@@ -19985,10 +20115,24 @@ app.get("/api/health", (req, res) => {
 
           if (linkedShift) {
             const st = String(linkedShift.status || "").toUpperCase();
-            if (st === "COMPLETED" || st === "IN_PROGRESS") {
+            const linkedHasInvoice =
+              st === "CANCELLED"
+                ? Boolean(
+                    db
+                      .prepare(
+                        "SELECT 1 FROM invoices WHERE shift_id = ? OR merged_into_shift_id = ? LIMIT 1",
+                      )
+                      .get(linkedShift.id, linkedShift.id),
+                  )
+                : false;
+            if (
+              st === "COMPLETED" ||
+              st === "IN_PROGRESS" ||
+              (st === "CANCELLED" && linkedHasInvoice)
+            ) {
               return res.status(400).json({
                 error:
-                  "Cannot delete a One-Off shift that has already been COMPLETED on the roster calendar.",
+                  "Cannot delete a One-Off shift that has already been COMPLETED or invoiced (< 24hr cancellation) on the roster calendar.",
               });
             }
             db.transaction(() => {
@@ -20408,28 +20552,15 @@ app.get("/api/health", (req, res) => {
         const prevEffectiveStart = activeSetting?.effective_start_date || "";
 
         db.transaction(() => {
-          if (activeSetting) {
-            db.prepare(
-              `UPDATE client_template_settings
-               SET effective_start_date = ?
-               WHERE client_id = ? AND template_name = ?`,
-            ).run(resolvedStartStr, clientId, activeTemplateName);
-          } else {
-            db.prepare(
-              `INSERT OR IGNORE INTO client_template_settings (client_id, template_name, frequency, is_active, effective_start_date, effective_end_date, sort_order, created_at)
-               VALUES (?, ?, 'Weekly', 1, ?, NULL, 1, ?)`,
-            ).run(clientId, activeTemplateName, resolvedStartStr, new Date().toISOString());
-          }
-
-          const maxCutoffForSync = resolvedStartStr > todayLocalStr ? resolvedStartStr : todayLocalStr;
+          db.prepare(
+            "UPDATE client_template_settings SET effective_start_date = NULL, effective_end_date = NULL WHERE client_id = ?",
+          ).run(clientId);
           db.prepare(
             `UPDATE client_roster_templates
-             SET start_date = ?
+             SET start_date = NULL
              WHERE client_id = ?
-               AND COALESCE(NULLIF(template_name, ''), 'Default Template') = ?
-               AND COALESCE(schedule_type, 'ONGOING') = 'ONGOING'
-               AND (start_date IS NULL OR start_date = '' OR start_date <= ? OR start_date = ?)`,
-          ).run(resolvedStartStr, clientId, activeTemplateName, maxCutoffForSync, prevEffectiveStart);
+               AND UPPER(COALESCE(schedule_type, 'ONGOING')) = 'ONGOING'`,
+          ).run(clientId);
         })();
 
         res.json({

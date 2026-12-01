@@ -813,15 +813,17 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       return targetDate >= rangeStartStr && targetDate <= rangeEndStr ? 1 : 0;
     }
 
-    const effectiveStartStr = t.start_date && t.start_date > rangeStartStr ? t.start_date : rangeStartStr;
-    const effectiveEndStr = sType === 'FIXED' && t.end_date && t.end_date < rangeEndStr ? t.end_date : rangeEndStr;
+    const rawStart = sType === 'FIXED' && t.start_date ? String(t.start_date).split('T')[0] : '';
+    const rawEnd = sType === 'FIXED' && t.end_date ? String(t.end_date).split('T')[0] : '';
+    const effectiveStartStr = rawStart && rawStart > rangeStartStr ? rawStart : rangeStartStr;
+    const effectiveEndStr = rawEnd && rawEnd < rangeEndStr ? rawEnd : rangeEndStr;
     if (effectiveStartStr > effectiveEndStr) return 0;
 
     const excludedSet = getTemplateExcludedDatesSet(t);
 
     const [sy, sm, sd] = effectiveStartStr.split('-').map(Number);
     const [ey, em, ed] = effectiveEndStr.split('-').map(Number);
-    const anchorStr = t.start_date || rangeStartStr;
+    const anchorStr = rawStart || rangeStartStr;
     const [ay, am, ad] = anchorStr.split('-').map(Number);
 
     const startD = new Date(sy, sm - 1, sd, 12, 0, 0);
@@ -883,10 +885,10 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     }
 
     if (!rangeStartStr || !rangeEndStr || rangeStartStr > rangeEndStr) return [];
-    const rawStart = t.start_date ? String(t.start_date).split('T')[0] : '';
-    const rawEnd = t.end_date ? String(t.end_date).split('T')[0] : '';
+    const rawStart = sType === 'FIXED' && t.start_date ? String(t.start_date).split('T')[0] : '';
+    const rawEnd = sType === 'FIXED' && t.end_date ? String(t.end_date).split('T')[0] : '';
     const effectiveStartStr = rawStart && rawStart > rangeStartStr ? rawStart : rangeStartStr;
-    const effectiveEndStr = sType === 'FIXED' && rawEnd && rawEnd < rangeEndStr ? rawEnd : rangeEndStr;
+    const effectiveEndStr = rawEnd && rawEnd < rangeEndStr ? rawEnd : rangeEndStr;
     if (effectiveStartStr > effectiveEndStr) return [];
 
     const excludedSet = getTemplateExcludedDatesSet(t);
@@ -1271,28 +1273,13 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       }
     }
 
-    // 5. Determine the Active/Viewed Template's Effective Date Window inside the Active Quarter
-    // Always evaluate the budget summary against the currently viewed template (or liveActiveTemplateObj)
+    // 5. Single Master Template Window inside the Active Quarter (always full quarter from actualStartDateStr to activeQuarter.endDateStr)
     const targetBudgetTemplateObj = viewedTemplateObj || liveActiveTemplateObj;
     const targetBudgetShifts = currentTemplateList;
-
-    const rawTemplateStartStr = targetBudgetTemplateObj?.effective_start_date
-      ? String(targetBudgetTemplateObj.effective_start_date).split('T')[0]
-      : '';
-
-    // By default, a template starts at the Quarter Start Date (actualStartDateStr, e.g. 01/10/2026)
-    // unless an explicit mid-quarter effective_start_date was set on the template (or via + New Template).
-    const templateEffectiveStartStr =
-      rawTemplateStartStr && rawTemplateStartStr >= actualStartDateStr && rawTemplateStartStr <= activeQuarter.endDateStr
-        ? rawTemplateStartStr
-        : actualStartDateStr;
-
-    const templateEffectiveEndStr = resolveTemplateEffectiveEndStr(
-      targetBudgetTemplateObj,
-      templateEffectiveStartStr
-    );
-
-    const hasMidQuarterCutover = templateEffectiveStartStr > actualStartDateStr;
+    const rawTemplateStartStr = '';
+    const templateEffectiveStartStr = actualStartDateStr;
+    const templateEffectiveEndStr = activeQuarter.endDateStr;
+    const hasMidQuarterCutover = false;
 
     // 5a. Locked-in historical spend before templateEffectiveStartStr (plus any one-off external consumable purchases in the quarter when cutover is active)
     let lockedPriorOnDrawdown = 0;
@@ -1364,7 +1351,10 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
         sType === 'ONE_OFF' && t.linked_shift_status ? String(t.linked_shift_status).toUpperCase() : '';
       const isAlreadyCompletedOneOff =
         sType === 'ONE_OFF' &&
-        (linkedStatusUpper === 'COMPLETED' || linkedStatusUpper === 'IN_PROGRESS' || Boolean(t.is_manual_invoice));
+        (linkedStatusUpper === 'COMPLETED' ||
+          linkedStatusUpper === 'IN_PROGRESS' ||
+          linkedStatusUpper === 'CANCELLED' ||
+          Boolean(t.is_manual_invoice));
 
       const remOccurrences =
         isAlreadyCompletedOneOff || (isPastQuarter && actualOnSpentToDate > 0)
@@ -2873,50 +2863,50 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       <div className="flex-1 flex flex-col bg-[#09090b] overflow-hidden">
         {/* Header Bar */}
         <div className="px-3 py-1.5 border-b border-white/[0.08] bg-[#121214] flex flex-wrap justify-between items-center gap-2 shrink-0">
-          <div className="flex items-center flex-wrap gap-2">
+          <div className="flex items-center flex-wrap gap-2.5">
             <h3 className="text-base font-semibold text-white leading-none">
-              {isViewingHistorical ? 'Historical Roster Template' : 'Current Roster Templates'}
+              Roster Template
             </h3>
             {isClientHomeCare && (
-              <div className="relative inline-flex items-center gap-1">
-                <div className="inline-flex items-center rounded-lg bg-brand-teal/15 border border-brand-teal/30 h-8 p-0.5">
+              <div className="relative inline-flex items-center gap-1.5">
+                <div className="inline-flex items-center rounded-lg bg-white text-black border border-white shadow-md h-8 p-0.5">
                   <button
                     type="button"
                     onClick={() => handleStepQuarter(-1)}
                     title="Previous Quarter"
-                    className="h-6 w-6 rounded-md hover:bg-brand-teal/25 text-brand-teal flex items-center justify-center transition-colors cursor-pointer"
+                    className="h-7 w-7 rounded-md hover:bg-black/10 text-black flex items-center justify-center transition-colors cursor-pointer"
                   >
-                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <ChevronLeft className="w-4 h-4 stroke-[2.5]" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowQuarterDropdown(prev => !prev)}
                     title="Click to select Quarter & Financial Year"
-                    className="h-6 px-2 rounded-md hover:bg-brand-teal/20 text-brand-teal text-xs font-mono font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    className="h-7 px-2.5 rounded-md hover:bg-black/10 text-black text-xs font-mono font-bold tracking-tight inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <span>
                       {activeQuarter.shortLabel} ({activeQuarter.displayRange})
                     </span>
                     {!isCurrentRealTimeQuarter && (
                       <span
-                        className={`text-[9.5px] font-sans font-semibold px-1.5 py-0.2 rounded uppercase tracking-wider ${
+                        className={`text-[9.5px] font-sans font-bold px-1.5 py-0.2 rounded uppercase tracking-wider ${
                           isPastQuarter
-                            ? 'bg-zinc-500/25 text-zinc-300 border border-zinc-500/40'
-                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                            ? 'bg-black text-white'
+                            : 'bg-amber-400 text-black border border-black/20'
                         }`}
                       >
                         {isPastQuarter ? 'Past' : 'Upcoming'}
                       </span>
                     )}
-                    <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+                    <ChevronDown className="w-3.5 h-3.5 text-black stroke-[2.5]" />
                   </button>
                   <button
                     type="button"
                     onClick={() => handleStepQuarter(1)}
                     title="Next Quarter"
-                    className="h-6 w-6 rounded-md hover:bg-brand-teal/25 text-brand-teal flex items-center justify-center transition-colors cursor-pointer"
+                    className="h-7 w-7 rounded-md hover:bg-black/10 text-black flex items-center justify-center transition-colors cursor-pointer"
                   >
-                    <ChevronRight className="w-3.5 h-3.5" />
+                    <ChevronRight className="w-4 h-4 stroke-[2.5]" />
                   </button>
                 </div>
 
@@ -3059,241 +3049,10 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                 )}
               </div>
             )}
-            {/* Template Effective Start Date Pill / Quick Selector */}
-            {user?.role === 'ADMIN' && (
-              <div className="h-8 px-2.5 bg-[#09090b] border border-white/[0.12] rounded-lg inline-flex items-center gap-2">
-                <span className="text-[11px] uppercase tracking-wider text-zinc-400 font-semibold leading-none">
-                  {isViewingHistorical ? 'Template Period:' : 'Effective From:'}
-                </span>
-                {isViewingHistorical ? (
-                  <span className="text-xs font-mono font-semibold text-amber-300 leading-none">
-                    {formatDisplayDate(
-                      homeCareQuarterlySummary?.templateEffectiveStartStr ||
-                        viewedTemplateObj?.effective_start_date ||
-                        homeCareQuarterlySummary?.actualStartDateStr ||
-                        activeQuarter.startDateStr
-                    )}{' '}
-                    –{' '}
-                    {formatDisplayDate(
-                      homeCareQuarterlySummary?.templateEffectiveEndStr ||
-                        resolveTemplateEffectiveEndStr(
-                          viewedTemplateObj,
-                          homeCareQuarterlySummary?.templateEffectiveStartStr ||
-                            viewedTemplateObj?.effective_start_date ||
-                            activeQuarter.startDateStr
-                        )
-                    )}
-                  </span>
-                ) : (
-                  <div className="w-[78px] h-6 flex items-center">
-                    <CustomDatePicker
-                      position="bottom"
-                      hideClearButton
-                      value={
-                        homeCareQuarterlySummary?.templateEffectiveStartStr ||
-                        viewedTemplateObj?.effective_start_date ||
-                        activeQuarter.startDateStr
-                      }
-                      onChange={e => {
-                        if (e.target.value) {
-                          handleUpdateTemplateEffectiveDate(e.target.value);
-                        }
-                      }}
-                      className="w-full bg-transparent text-xs font-mono text-brand-teal font-semibold outline-none cursor-pointer leading-none"
-                    />
-                  </div>
-                )}
-                {homeCareQuarterlySummary?.hasMidQuarterCutover && !isViewingHistorical && (
-                  <span
-                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 leading-none"
-                    title={`Prior spend locked in (${formatCurrency(homeCareQuarterlySummary.lockedPriorOnDrawdown)}) + Active template forward (${formatCurrency(homeCareQuarterlySummary.templatePlannedOnDrawdown)})`}
-                  >
-                    Prior Spent Locked: {formatCurrency(homeCareQuarterlySummary.lockedPriorOnDrawdown)}
-                  </span>
-                )}
-              </div>
-            )}
           </div>
 
           <div className="flex items-center gap-2 relative">
-            {/* Visual Template History Dropdown Switcher */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowTemplateHistoryMenu(prev => !prev)}
-                className="h-8 px-3 rounded-lg text-xs font-medium bg-[#09090b] hover:bg-zinc-800 text-white border border-white/[0.12] transition-colors inline-flex items-center gap-2 cursor-pointer"
-                title="View and switch between past and current Monday–Sunday roster templates"
-              >
-                <Layers className="w-3.5 h-3.5 text-brand-teal shrink-0" />
-                <span className="font-semibold text-xs text-white leading-none">
-                  {viewedTemplateObj?.template_name || 'Default Template'}
-                </span>
-                <span
-                  className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded border leading-none ${
-                    isViewingHistorical
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                      : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                  }`}
-                >
-                  {isViewingHistorical ? 'Past' : 'Active'}
-                </span>
-                <span className="text-xs font-mono text-zinc-400 leading-none">
-                  ({viewedTemplateIndex + 1}/{visualTemplatesList.length})
-                </span>
-                <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              </button>
-
-              {showTemplateHistoryMenu && (
-                <div className="absolute right-0 mt-1.5 w-80 bg-[#09090b] border border-white/[0.12] rounded-xl shadow-2xl z-50 overflow-hidden">
-                  <div className="px-3.5 py-2.5 bg-[#121214] border-b border-white/[0.08] flex items-center justify-between">
-                    <span className="text-xs font-semibold text-white flex items-center gap-1.5">
-                      <History className="w-3.5 h-3.5 text-brand-teal" />
-                      Visual Template History ({visualTemplatesList.length})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowTemplateHistoryMenu(false)}
-                      className="text-zinc-500 hover:text-white"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <div className="max-h-64 overflow-y-auto custom-scrollbar divide-y divide-white/[0.06]">
-                    {visualTemplatesList.map((tmpl, idx) => {
-                      const isCurrentViewed = tmpl.template_name === viewedTemplateObj?.template_name;
-                      const isLiveActive = tmpl.is_active === 1;
-                      const shiftCount = templates.filter(
-                        t => (t.template_name || 'Default Template') === tmpl.template_name
-                      ).length;
-                      const rawTmplStart = tmpl.effective_start_date
-                        ? String(tmpl.effective_start_date).split('T')[0]
-                        : '';
-                      const baseQStart =
-                        homeCareQuarterlySummary?.actualStartDateStr || activeQuarter.startDateStr;
-                      const validTmplStart =
-                        rawTmplStart &&
-                        rawTmplStart >= baseQStart &&
-                        rawTmplStart <= activeQuarter.endDateStr
-                          ? rawTmplStart
-                          : baseQStart;
-                      const validTmplEnd = resolveTemplateEffectiveEndStr(tmpl, validTmplStart);
-                      const startLabel = formatDisplayDate(validTmplStart);
-                      const endLabel = formatDisplayDate(validTmplEnd);
-
-                       return (
-                        <div
-                          key={tmpl.template_name}
-                          className={`p-2.5 flex items-center justify-between gap-2 transition-colors ${
-                            isCurrentViewed ? 'bg-brand-teal/10' : 'hover:bg-white/[0.03]'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveTemplateName(tmpl.template_name);
-                              setShowTemplateHistoryMenu(false);
-                            }}
-                            className="flex-1 text-left min-w-0 cursor-pointer"
-                          >
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-semibold text-white truncate">
-                                #{idx + 1} • {tmpl.template_name}
-                              </span>
-                              <span
-                                className={`text-[9px] font-mono uppercase px-1.5 py-0.2 rounded border shrink-0 ${
-                                  isLiveActive
-                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                                }`}
-                              >
-                                {isLiveActive ? 'Active' : 'Past'}
-                              </span>
-                            </div>
-                            <div className="text-[10px] font-mono text-zinc-400 mt-0.5">
-                              {startLabel} – {endLabel} • {shiftCount} shift{shiftCount === 1 ? '' : 's'}
-                            </div>
-                          </button>
-
-                          {user?.role === 'ADMIN' && (
-                            <div className="flex items-center gap-1 shrink-0">
-                              {!isLiveActive && (
-                                <button
-                                  type="button"
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    handleActivateVisualTemplate(tmpl.template_name);
-                                  }}
-                                  title={`Restore "${tmpl.template_name}" as the Active Template`}
-                                  className="h-6 px-2 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
-                                >
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  <span>Set Active</span>
-                                </button>
-                              )}
-                              {visualTemplatesList.length > 1 && tmpl.template_name !== 'Default Template' && (
-                                <button
-                                  type="button"
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    handleDeleteVisualTemplate(tmpl.template_name);
-                                  }}
-                                  title={`Delete "${tmpl.template_name}" and return to Default/Previous Template`}
-                                  className="h-6 w-6 rounded bg-red-500/10 hover:bg-red-500/25 text-red-400 border border-red-500/25 flex items-center justify-center transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {user?.role === 'ADMIN' && isViewingHistorical && viewedTemplateObj && (
-              <button
-                type="button"
-                onClick={() => handleActivateVisualTemplate(viewedTemplateObj.template_name)}
-                title={`Restore "${viewedTemplateObj.template_name}" as the Active Template`}
-                className="h-8 px-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                Set Active
-              </button>
-            )}
-
-            {user?.role === 'ADMIN' &&
-              visualTemplatesList.length > 1 &&
-              (viewedTemplateObj?.template_name || activeTemplateName) !== 'Default Template' && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleDeleteVisualTemplate(viewedTemplateObj?.template_name || activeTemplateName)
-                  }
-                  title={`Delete "${viewedTemplateObj?.template_name || activeTemplateName}" and return to the previous template`}
-                  className="h-8 w-8 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/25 rounded-lg flex items-center justify-center transition-colors cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-
-            {/* + New Template Button (Automatically reverts uncompleted calendar shifts & starts fresh template) */}
-            {user?.role === 'ADMIN' && (
-              <button
-                type="button"
-                onClick={handleOpenNewTemplateModal}
-                className="h-8 px-3 bg-brand-teal/15 hover:bg-brand-teal/25 text-brand-teal border border-brand-teal/30 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                title="Create a new template, automatically reverting uncompleted calendar shifts while locking in Completed/In-Progress/Cancelled shifts as Spent"
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                + New Template
-              </button>
-            )}
-
-            {!isViewingHistorical && currentTemplateList.length > 0 && (
+            {currentTemplateList.length > 0 && (
               <button
                 onClick={handleClearTemplate}
                 className="h-8 px-3 bg-red-500/10 text-red-400 hover:bg-red-500/20 rounded-lg text-xs font-medium border border-red-500/20 transition-colors inline-flex items-center cursor-pointer"
@@ -3304,28 +3063,8 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
           </div>
         </div>
 
-        {/* 7-Day Columns Grid (Full Width) with Hover-Overlay Left (<) and Right (>) Template Navigation Toggles */}
+        {/* 7-Day Columns Grid (Full Width) */}
         <div className="flex-1 flex items-stretch overflow-hidden bg-[#121214]/10 h-full relative">
-          {/* Far-Left (<) Hover-Only Overlay Navigation Button */}
-          <div className="absolute left-0 top-1/2 -translate-y-1/2 z-20 pl-2 pr-3 py-6 flex items-center group/left-nav">
-            <button
-              type="button"
-              disabled={viewedTemplateIndex <= 0}
-              onClick={() => handleStepTemplate('prev')}
-              title={
-                viewedTemplateIndex > 0
-                  ? `Previous Template: ${visualTemplatesList[viewedTemplateIndex - 1]?.template_name}`
-                  : 'No older template in history'
-              }
-              className={`h-24 w-7 rounded-lg border flex flex-col items-center justify-center opacity-0 group-hover/left-nav:opacity-100 focus:opacity-100 transition-all duration-200 backdrop-blur-md ${
-                viewedTemplateIndex > 0
-                  ? 'bg-[#121214]/95 hover:bg-brand-teal/25 text-brand-teal border-brand-teal/50 shadow-xl cursor-pointer active:scale-95'
-                  : 'bg-[#09090b]/85 text-zinc-600 border-white/[0.08] cursor-not-allowed'
-              }`}
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-          </div>
 
           {/* Animated Horizontal Template Slider Viewport (Full Width) */}
           <div className="w-full flex-1 overflow-hidden h-full relative">
@@ -3552,11 +3291,6 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                                     ) : (
                                       <span className="text-[9.5px] font-semibold uppercase px-1.5 py-[3px] rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 leading-none">
                                         {shiftFreq}
-                                        {effectiveCardStart
-                                          ? slideIsHistorical
-                                            ? ` • ${formatShortDate(effectiveCardStart)}–${formatShortDate(slideQEnd)}`
-                                            : ` • From ${formatShortDate(effectiveCardStart)}`
-                                          : ''}
                                       </span>
                                     )}
                                   </div>
@@ -3684,27 +3418,6 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                 );
               })}
             </div>
-          </div>
-
-          {/* Far-Right (>) Hover-Only Overlay Navigation Button */}
-          <div className="absolute right-0 top-1/2 -translate-y-1/2 z-20 pr-2 pl-3 py-6 flex items-center group/right-nav">
-            <button
-              type="button"
-              disabled={viewedTemplateIndex >= visualTemplatesList.length - 1}
-              onClick={() => handleStepTemplate('next')}
-              title={
-                viewedTemplateIndex < visualTemplatesList.length - 1
-                  ? `Next Template: ${visualTemplatesList[viewedTemplateIndex + 1]?.template_name}`
-                  : 'Currently viewing latest template'
-              }
-              className={`h-24 w-7 rounded-lg border flex flex-col items-center justify-center opacity-0 group-hover/right-nav:opacity-100 focus:opacity-100 transition-all duration-200 backdrop-blur-md ${
-                viewedTemplateIndex < visualTemplatesList.length - 1
-                  ? 'bg-[#121214]/95 hover:bg-brand-teal/25 text-brand-teal border-brand-teal/50 shadow-xl cursor-pointer active:scale-95'
-                  : 'bg-[#09090b]/85 text-zinc-600 border-white/[0.08] cursor-not-allowed'
-              }`}
-            >
-              <ChevronRight className="w-5 h-5" />
-            </button>
           </div>
         </div>
 
@@ -4240,7 +3953,9 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                                 : '';
                             const isOneOffLocked =
                               sType === 'ONE_OFF' &&
-                              (linkedStatus === 'COMPLETED' || linkedStatus === 'IN_PROGRESS');
+                              (linkedStatus === 'COMPLETED' ||
+                                linkedStatus === 'IN_PROGRESS' ||
+                                linkedStatus === 'CANCELLED');
                             const isTimelessManualInvoice =
                               Boolean(t.is_manual_invoice) && t.start_time === '00:00' && t.end_time === '00:00';
                             const staffDisplayName =
