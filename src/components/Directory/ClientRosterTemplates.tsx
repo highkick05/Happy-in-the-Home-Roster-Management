@@ -3732,7 +3732,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
           return (
             <div
               className={`relative px-3 bg-[#0d1117] border-t border-white/[0.08] shrink-0 transition-all duration-200 ${
-                isBottomSummaryExpanded ? 'pt-3.5 pb-2.5' : 'py-[7px]'
+                isBottomSummaryExpanded ? 'pt-3 pb-2.5' : 'py-[7px]'
               }`}
             >
               {/* Top-Center Expand / Collapse Arrow Toggle Button */}
@@ -3749,794 +3749,639 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
                 )}
               </button>
 
-              <div className="flex items-stretch gap-2.5 overflow-x-auto custom-scrollbar">
-                {/* Card 1: ON — Ongoing Funds Summary Card */}
-                {isClientHomeCare && homeCareQuarterlySummary && (() => {
-                  const alloc = Math.max(0.01, homeCareQuarterlySummary.totalOnAllocation);
-                const plannedVal = homeCareQuarterlySummary.fullQuarterPlannedOnDrawdown;
-                const spentVal = homeCareQuarterlySummary.actualOnSpentToDate;
-                // Remaining is strictly Allocated - Actual Spent (plus actual HC overflow only if actual Spent exceeds ON Alloc)
-                const remVal = homeCareQuarterlySummary.actualOnRemaining;
-                const projVal = homeCareQuarterlySummary.scheduleProjectedOnSpend;
-
-                const plannedPct = Math.min(100, Math.max(0, Math.round((plannedVal / alloc) * 100)));
-                const spentPct = Math.min(100, Math.max(0, Math.round((spentVal / alloc) * 100)));
-                const remPct = Math.min(100, Math.max(0, Math.round((Math.max(0, remVal) / alloc) * 100)));
-                const projPct = Math.min(100, Math.max(0, Math.round((projVal / alloc) * 100)));
-
-                const hasPlannedOverflowToHc = homeCareQuarterlySummary.plannedHcOverflowUsed > 0;
-                const hasPlannedUnfundedOverrun = homeCareQuarterlySummary.plannedUnfundedDeficit > 0;
-
-                const plannedBarColor = hasPlannedUnfundedOverrun
-                  ? 'bg-red-400'
-                  : hasPlannedOverflowToHc
-                  ? 'bg-amber-400'
-                  : 'bg-indigo-400';
-
-                const projBarColor =
-                  homeCareQuarterlySummary.projectedUnfundedDeficit > 0
-                    ? 'bg-red-400'
-                    : homeCareQuarterlySummary.projectedHcOverflowUsed > 0
-                    ? 'bg-amber-400'
-                    : 'bg-brand-green';
-
-                return (
+              <div className="flex items-start justify-between gap-2.5">
+                {/* Left Area: Funding Stream Summary Cards (uniform height, wraps/stacks when multiple cards exceed horizontal free space) */}
+                {isClientHomeCare && homeCareQuarterlySummary && (
                   <div
-                    className={`${
-                      isBottomSummaryExpanded ? 'w-[420px] px-3.5 py-2.5' : 'w-[360px] px-2.5 py-[7px]'
-                    } shrink-0 bg-[#121214] border rounded-lg flex flex-col justify-between transition-all duration-200 ${
-                      homeCareQuarterlySummary.actualUnfundedOnDeficit > 0 || hasPlannedUnfundedOverrun
-                        ? 'border-red-500/40'
-                        : hasPlannedOverflowToHc || homeCareQuarterlySummary.actualHcOverflowUsed > 0
-                        ? 'border-amber-500/40'
-                        : 'border-brand-teal/30'
+                    className={`flex flex-wrap items-start content-start gap-2.5 min-w-0 flex-1 overflow-y-auto custom-scrollbar transition-all duration-200 ${
+                      isBottomSummaryExpanded ? 'max-h-[275px]' : 'max-h-[116px]'
                     }`}
                   >
-                    {/* Top Row: Stream Title on Left, Total Allocated on Top-Right */}
+                    {/* Card 1: ON — Ongoing Funds Summary Card */}
+                    {(() => {
+                      const alloc = Math.max(0.01, homeCareQuarterlySummary.totalOnAllocation);
+                      const plannedVal = homeCareQuarterlySummary.fullQuarterPlannedOnDrawdown;
+                      const spentVal = homeCareQuarterlySummary.actualOnSpentToDate;
+                      // Remaining is strictly Allocated - Actual Spent (plus actual HC overflow only if actual Spent exceeds ON Alloc)
+                      const remVal = homeCareQuarterlySummary.actualOnRemaining;
+                      const projVal = homeCareQuarterlySummary.scheduleProjectedOnSpend;
+
+                      const plannedPct = Math.min(100, Math.max(0, Math.round((plannedVal / alloc) * 100)));
+                      const spentPct = Math.min(100, Math.max(0, Math.round((spentVal / alloc) * 100)));
+                      const remPct = Math.min(100, Math.max(0, Math.round((Math.max(0, remVal) / alloc) * 100)));
+                      const projPct = Math.min(100, Math.max(0, Math.round((projVal / alloc) * 100)));
+
+                      const hasPlannedOverflowToHc = homeCareQuarterlySummary.plannedHcOverflowUsed > 0;
+                      const hasPlannedUnfundedOverrun = homeCareQuarterlySummary.plannedUnfundedDeficit > 0;
+
+                      const plannedBarColor = hasPlannedUnfundedOverrun
+                        ? 'bg-red-400'
+                        : hasPlannedOverflowToHc
+                        ? 'bg-amber-400'
+                        : 'bg-indigo-400';
+
+                      const projBarColor =
+                        homeCareQuarterlySummary.projectedUnfundedDeficit > 0
+                          ? 'bg-red-400'
+                          : homeCareQuarterlySummary.projectedHcOverflowUsed > 0
+                          ? 'bg-amber-400'
+                          : 'bg-brand-green';
+
+                      return (
+                        <div
+                          className={`w-[360px] h-[116px] shrink-0 bg-[#121214] border rounded-lg px-2.5 py-[7px] flex flex-col justify-between ${
+                            homeCareQuarterlySummary.actualUnfundedOnDeficit > 0 || hasPlannedUnfundedOverrun
+                              ? 'border-red-500/40'
+                              : hasPlannedOverflowToHc || homeCareQuarterlySummary.actualHcOverflowUsed > 0
+                              ? 'border-amber-500/40'
+                              : 'border-brand-teal/30'
+                          }`}
+                        >
+                          {/* Top Row: Stream Title on Left, Total Allocated on Top-Right */}
+                          <div className="flex items-center justify-between gap-2 pb-0.5 border-b border-white/[0.06] shrink-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-[9.5px] font-mono font-bold px-1.5 py-0.2 rounded bg-brand-teal/15 text-brand-teal border border-brand-teal/30 shrink-0">
+                                ON
+                              </span>
+                              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-200 truncate">
+                                Ongoing Funds ({activeQuarter.shortLabel})
+                              </span>
+                              {homeCareQuarterlySummary.actualUnfundedOnDeficit > 0 ? (
+                                <span className="text-[9.5px] font-semibold px-1 py-0.2 rounded bg-red-500/15 text-red-400 border border-red-500/30 shrink-0">
+                                  Over
+                                </span>
+                              ) : hasPlannedUnfundedOverrun ? (
+                                <span
+                                  className="text-[9.5px] font-semibold px-1 py-0.2 rounded bg-red-500/15 text-red-400 border border-red-500/30 shrink-0"
+                                  title={
+                                    hasPlannedOverflowToHc
+                                      ? `Planned roster exceeds ON by ${formatCurrency(homeCareQuarterlySummary.plannedOnOverrun)} (${formatCurrency(homeCareQuarterlySummary.plannedHcOverflowUsed)} overflows to HC; ${formatCurrency(homeCareQuarterlySummary.plannedUnfundedDeficit)} unfunded)`
+                                      : `Planned roster exceeds ON allocation by ${formatCurrency(homeCareQuarterlySummary.plannedOnOverrun)}`
+                                  }
+                                >
+                                  ⚠️ Planned Over
+                                </span>
+                              ) : hasPlannedOverflowToHc ? (
+                                <span
+                                  className="text-[9.5px] font-semibold px-1 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0"
+                                  title={`Planned roster exceeds ON allocation by ${formatCurrency(homeCareQuarterlySummary.plannedHcOverflowUsed)} — will overflow into HC Home Care Account`}
+                                >
+                                  ⚠️ Planned → HC
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="text-right shrink-0">
+                              <span className="text-[9.5px] uppercase tracking-wider text-zinc-500 mr-1">Alloc:</span>
+                              <span className="text-[11.5px] font-bold font-mono text-white">
+                                {formatCurrency(homeCareQuarterlySummary.totalOnAllocation)}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* 4 Horizontal Bar Graph Lines: Planned, Spent, Remaining, Projected */}
+                          <div className="space-y-0.5">
+                            {/* Line 1: Planned */}
+                            <div
+                              className="flex items-center gap-2 text-[10.5px] leading-tight"
+                              title={
+                                homeCareQuarterlySummary.plannedOnOverrun > 0
+                                  ? `Planned exceeds ON allocation by ${formatCurrency(homeCareQuarterlySummary.plannedOnOverrun)} (${formatCurrency(homeCareQuarterlySummary.plannedHcOverflowUsed)} overflows to HC)`
+                                  : undefined
+                              }
+                            >
+                              <span className="w-14 text-zinc-400 font-medium shrink-0">Planned</span>
+                              <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                                <div
+                                  className={`h-full rounded-full transition-all ${plannedBarColor}`}
+                                  style={{ width: `${plannedPct}%` }}
+                                />
+                              </div>
+                              <span
+                                className={`w-20 text-right font-mono font-semibold shrink-0 ${
+                                  hasPlannedUnfundedOverrun
+                                    ? 'text-red-400'
+                                    : hasPlannedOverflowToHc
+                                    ? 'text-amber-300'
+                                    : 'text-zinc-200'
+                                }`}
+                              >
+                                {formatCurrency(plannedVal)}
+                              </span>
+                            </div>
+
+                            {/* Line 2: Spent */}
+                            <div className="flex items-center gap-2 text-[10.5px] leading-tight">
+                              <span className="w-14 text-zinc-400 font-medium shrink-0">Spent</span>
+                              <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                                <div
+                                  className="h-full bg-sky-400 rounded-full transition-all"
+                                  style={{ width: `${spentPct}%` }}
+                                />
+                              </div>
+                              <span className="w-20 text-right font-mono font-semibold text-zinc-200 shrink-0">
+                                {formatCurrency(spentVal)}
+                              </span>
+                            </div>
+
+                            {/* Line 3: Remaining */}
+                            <div
+                              className="flex items-center gap-2 text-[10.5px] leading-tight"
+                              title={`Allocated (${formatCurrency(homeCareQuarterlySummary.totalOnAllocation)}) − Spent (${formatCurrency(spentVal)}) = ${formatCurrency(remVal)}`}
+                            >
+                              <span className="w-14 text-zinc-400 font-medium shrink-0">Remaining</span>
+                              <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                                <div
+                                  className={`h-full rounded-full transition-all ${remVal < 0 ? 'bg-red-400' : 'bg-brand-teal'}`}
+                                  style={{ width: `${remPct}%` }}
+                                />
+                              </div>
+                              <span
+                                className={`w-20 text-right font-mono font-semibold shrink-0 ${
+                                  remVal < 0 ? 'text-red-400' : 'text-brand-teal'
+                                }`}
+                              >
+                                {formatCurrency(remVal)}
+                              </span>
+                            </div>
+
+                            {/* Line 4: Projected */}
+                            <div className="flex items-center gap-2 text-[10.5px] leading-tight">
+                              <span className="w-14 text-zinc-400 font-medium shrink-0">Projected</span>
+                              <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                                <div
+                                  className={`h-full rounded-full transition-all ${projBarColor}`}
+                                  style={{ width: `${projPct}%` }}
+                                />
+                              </div>
+                              <span
+                                className={`w-20 text-right font-mono font-semibold shrink-0 ${
+                                  homeCareQuarterlySummary.projectedUnfundedDeficit > 0
+                                    ? 'text-red-400'
+                                    : homeCareQuarterlySummary.projectedHcOverflowUsed > 0
+                                    ? 'text-amber-300'
+                                    : 'text-brand-green'
+                                }`}
+                              >
+                                {formatCurrency(projVal)}
+                              </span>
+                            </div>
+
+                            {/* Line 5: Spare Hourly Capacity Helper */}
+                            {(() => {
+                              let refWeekdayBaseRate = 80;
+                              const weekdayShift = currentTemplateList.find(
+                                t => t.day_of_week >= 1 && t.day_of_week <= 5 && Array.isArray(t.servicesData) && t.servicesData.length > 0
+                              );
+                              if (weekdayShift?.servicesData?.[0]) {
+                                const sd = weekdayShift.servicesData[0];
+                                const sDet = getServiceDetails(String(sd.serviceId), weekdayShift.day_of_week, weekdayShift.start_time);
+                                const candidateRate =
+                                  sd.rateOverride !== undefined && sd.rateOverride !== null && sd.rateOverride !== ''
+                                    ? Number(sd.rateOverride)
+                                    : sDet.rate;
+                                if (candidateRate > 0) refWeekdayBaseRate = candidateRate;
+                              }
+                              const hourlyDrawdown = Math.max(1, applyShiftDrawdownFees(refWeekdayBaseRate));
+                              const unplannedCapacityLeft = Math.max(0, homeCareQuarterlySummary.totalOnAllocation - plannedVal);
+                              const spareTotalHours = unplannedCapacityLeft / hourlyDrawdown;
+                              const remWeeks = Math.max(1, homeCareQuarterlySummary.daysRemaining / 7);
+                              const spareWeeklyHours = spareTotalHours / remWeeks;
+
+                              return (
+                                <div
+                                  className="pt-0.5 mt-0.5 border-t border-white/[0.06] flex items-center justify-between text-[9.5px] font-mono leading-tight"
+                                  title={`Estimated additional unplanned weekday hours available in ${activeQuarter.shortLabel} before exceeding ON allocation at $${refWeekdayBaseRate.toFixed(2)}/hr base (${formatCurrency(hourlyDrawdown)}/hr incl. fees)`}
+                                >
+                                  <span className="text-zinc-400">Spare Capacity (@ ${refWeekdayBaseRate.toFixed(0)}/hr):</span>
+                                  <span className={unplannedCapacityLeft > 0 ? 'text-brand-teal font-semibold' : 'text-zinc-500'}>
+                                    {unplannedCapacityLeft > 0
+                                      ? `≈ ${spareTotalHours.toFixed(1)} hrs (~${spareWeeklyHours.toFixed(1)} hrs/wk)`
+                                      : '0.0 hrs'}
+                                  </span>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Card 2 (HC — Home Care Account) & Cards 3+ (Any Other Additional Funding Streams) */}
+                    {homeCareQuarterlySummary.additionalStreamsSummary.map(s => {
+                      const isHc = s.code === 'HC';
+                      const cleanTitle = s.name.replace(new RegExp(`^${s.code}\\s*[-—]?\\s*`, 'i'), '');
+                      const alloc = Math.max(0.01, s.allocated);
+                      const plannedOverflowVal = (s as any).plannedOnOverflowDraw || 0;
+                      const actualOverflowVal = (s as any).actualOnOverflowDraw || 0;
+                      const plannedVal = round2(s.plannedFullQuarter + plannedOverflowVal);
+                      const spentVal = s.actualSpent;
+                      const remVal =
+                        (s as any).actualRemaining !== undefined
+                          ? (s as any).actualRemaining
+                          : round2(s.allocated - s.actualSpent);
+
+                      const plannedPct = s.allocated > 0 ? Math.min(100, Math.max(0, Math.round((plannedVal / alloc) * 100))) : 0;
+                      const spentPct = s.allocated > 0 ? Math.min(100, Math.max(0, Math.round((spentVal / alloc) * 100))) : 0;
+                      const remPct = s.allocated > 0 ? Math.min(100, Math.max(0, Math.round((Math.max(0, remVal) / alloc) * 100))) : 0;
+
+                      return (
+                        <div
+                          key={s.code}
+                          className={`w-[360px] h-[116px] shrink-0 bg-[#121214] border rounded-lg px-2.5 py-[7px] flex flex-col justify-between ${
+                            remVal < 0
+                              ? 'border-red-500/40'
+                              : plannedOverflowVal > 0 || actualOverflowVal > 0
+                              ? 'border-amber-500/40'
+                              : isHc
+                              ? 'border-sky-500/30'
+                              : 'border-indigo-500/30'
+                          }`}
+                        >
+                          {/* Top Row: Stream Title on Left, Total Allocated on Top-Right */}
+                          <div className="flex items-center justify-between gap-2 pb-0.5 border-b border-white/[0.06] shrink-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`text-[9.5px] font-mono font-bold px-1.5 py-0.2 rounded shrink-0 border ${
+                                  isHc
+                                    ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                    : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                                }`}
+                              >
+                                {s.code}
+                              </span>
+                              <span
+                                className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-200 truncate"
+                                title={cleanTitle}
+                              >
+                                {cleanTitle}
+                              </span>
+                              {isHc && (
+                                <span
+                                  className={`text-[9.5px] font-medium px-1 py-0.2 rounded border shrink-0 ${
+                                    plannedOverflowVal > 0 || actualOverflowVal > 0 || (s as any).hcCoveredAmount > 0
+                                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                      : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                  }`}
+                                  title={
+                                    actualOverflowVal > 0
+                                      ? `Actual ON Spent has overflowed into HC by ${formatCurrency(actualOverflowVal)}`
+                                      : plannedOverflowVal > 0
+                                      ? `Warning: Planned ON schedule overflows into HC by ${formatCurrency(plannedOverflowVal)} (Remaining HC balance is not reduced until actual ON Spent overflows)`
+                                      : (s as any).hcCoveredAmount > 0
+                                      ? `Drawn ${formatCurrency((s as any).hcCoveredAmount)} first for AT/HM items before AT/HM streams`
+                                      : 'Linked to ON Ongoing Funds & AT/HM for priority drawdown'
+                                  }
+                                >
+                                  {actualOverflowVal > 0
+                                    ? '⚡ ON Overflow'
+                                    : plannedOverflowVal > 0
+                                    ? '⚠️ Planned Overflow'
+                                    : (s as any).hcCoveredAmount > 0
+                                    ? '⚡ AT/HM Draw'
+                                    : '🔗 Linked ON'}
+                                </span>
+                              )}
+                              {(s.code === 'AT' || s.code === 'HM') && (s as any).atHmFeeConfig && (
+                                <span
+                                  className="text-[8.5px] font-mono font-medium px-1 py-0.2 rounded border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 shrink-0"
+                                  title={`Trilogy Care ${s.code} Caps: Care Coord lower of ${(s as any).atHmFeeConfig.careCoordPercent}% or $${(s as any).atHmFeeConfig.careCoordCap} • Service Loading lower of ${(s as any).atHmFeeConfig.serviceLoadingPercent}% or $${(s as any).atHmFeeConfig.serviceLoadingCap} (HC drawn down first)`}
+                                >
+                                  CC ≤${(s as any).atHmFeeConfig.careCoordCap} • Load ≤${(s as any).atHmFeeConfig.serviceLoadingCap}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-right shrink-0">
+                              <span className="text-[9.5px] uppercase tracking-wider text-zinc-500 mr-1">Alloc:</span>
+                              <span className="text-[11.5px] font-bold font-mono text-white">
+                                {formatCurrency(s.allocated)}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* 3 Horizontal Bar Graph Lines: Planned, Spent, Remaining */}
+                          <div className="space-y-1.5 my-auto">
+                            {/* Line 1: Planned */}
+                            <div
+                              className="flex items-center gap-2 text-[10.5px] leading-tight"
+                              title={
+                                isHc && plannedOverflowVal > 0
+                                  ? `Includes ${formatCurrency(plannedOverflowVal)} planned overflow from ON Ongoing Funds`
+                                  : undefined
+                              }
+                            >
+                              <span className="w-14 text-zinc-400 font-medium shrink-0">Planned</span>
+                              <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                                <div
+                                  className={`h-full rounded-full transition-all ${
+                                    plannedOverflowVal > 0 ? 'bg-amber-400' : 'bg-indigo-400'
+                                  }`}
+                                  style={{ width: `${plannedPct}%` }}
+                                />
+                              </div>
+                              <span
+                                className={`w-20 text-right font-mono font-semibold shrink-0 ${
+                                  plannedOverflowVal > 0 ? 'text-amber-300' : 'text-zinc-200'
+                                }`}
+                              >
+                                {formatCurrency(plannedVal)}
+                              </span>
+                            </div>
+
+                            {/* Line 2: Spent */}
+                            <div className="flex items-center gap-2 text-[10.5px] leading-tight">
+                              <span className="w-14 text-zinc-400 font-medium shrink-0">Spent</span>
+                              <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                                <div
+                                  className="h-full bg-sky-400 rounded-full transition-all"
+                                  style={{ width: `${spentPct}%` }}
+                                />
+                              </div>
+                              <span className="w-20 text-right font-mono font-semibold text-zinc-200 shrink-0">
+                                {formatCurrency(spentVal)}
+                              </span>
+                            </div>
+
+                            {/* Line 3: Remaining */}
+                            <div
+                              className="flex items-center gap-2 text-[10.5px] leading-tight"
+                              title={`Allocated (${formatCurrency(s.allocated)}) − Spent (${formatCurrency(spentVal)}) = ${formatCurrency(remVal)}`}
+                            >
+                              <span className="w-14 text-zinc-400 font-medium shrink-0">Remaining</span>
+                              <div className="flex-1 h-[7px] bg-black/50 rounded-full overflow-hidden border border-white/[0.05]">
+                                <div
+                                  className={`h-full rounded-full transition-all ${
+                                    remVal < 0 ? 'bg-red-400' : isHc ? 'bg-sky-300' : 'bg-brand-teal'
+                                  }`}
+                                  style={{ width: `${remPct}%` }}
+                                />
+                              </div>
+                              <span
+                                className={`w-20 text-right font-mono font-semibold shrink-0 ${
+                                  remVal < 0 ? 'text-red-400' : isHc ? 'text-sky-300' : 'text-brand-teal'
+                                }`}
+                              >
+                                {formatCurrency(remVal)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Bottom-Right Condensed One-Off & Expired Fixed Date Shifts Panel */}
+                {(() => {
+                  const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+                  let totalCondensedQtrDrawdown = 0;
+                  const enrichedItems = condensedOneOffAndExpiredShifts.map(t => {
+                    const sType: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
+                    const shiftFreq = getShiftFrequency(t);
+                    const qOccurrences = countShiftOccurrencesInRange(t, quarterWindowStart, quarterWindowEnd, shiftFreq);
+                    const { baseTotal, drawdownTotal } = getTemplateShiftOccurrenceBreakdown(t);
+                    const qtrEst = drawdownTotal * qOccurrences;
+                    totalCondensedQtrDrawdown += qtrEst;
+                    return {
+                      t,
+                      sType,
+                      shiftFreq,
+                      qOccurrences,
+                      baseTotal,
+                      drawdownTotal,
+                      qtrEst
+                    };
+                  });
+
+                  return (
                     <div
-                      className={`flex items-center justify-between gap-2 border-b border-white/[0.06] ${
-                        isBottomSummaryExpanded ? 'mb-2 pb-1.5' : 'mb-1 pb-0.5'
+                      className={`ml-auto shrink-0 bg-[#121214] border border-amber-500/30 rounded-lg px-2.5 py-[7px] flex flex-col transition-all duration-200 ${
+                        isBottomSummaryExpanded
+                          ? 'w-fit min-w-[520px] max-w-[780px]'
+                          : 'w-fit min-w-[460px] max-w-[650px] h-[116px]'
                       }`}
                     >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`px-1.5 py-0.2 rounded bg-brand-teal/15 text-brand-teal border border-brand-teal/30 font-mono font-bold shrink-0 ${
-                            isBottomSummaryExpanded ? 'text-[11px]' : 'text-[9.5px]'
-                          }`}
-                        >
-                          ON
-                        </span>
-                        <span
-                          className={`font-semibold uppercase tracking-wider text-zinc-200 truncate ${
-                            isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
-                          }`}
-                        >
-                          Ongoing Funds ({activeQuarter.shortLabel})
-                        </span>
-                        {homeCareQuarterlySummary.actualUnfundedOnDeficit > 0 ? (
-                          <span className="text-[9.5px] font-semibold px-1 py-0.2 rounded bg-red-500/15 text-red-400 border border-red-500/30 shrink-0">
-                            Over
+                      {/* Top Header Row */}
+                      <div className="flex items-center justify-between gap-3 mb-1 pb-0.5 border-b border-white/[0.06] shrink-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-200 truncate">
+                            ONE-OFF &amp; EXPIRED FIXED SHIFTS ({activeQuarter.shortLabel})
                           </span>
-                        ) : hasPlannedUnfundedOverrun ? (
-                          <span
-                            className="text-[9.5px] font-semibold px-1 py-0.2 rounded bg-red-500/15 text-red-400 border border-red-500/30 shrink-0"
-                            title={
-                              hasPlannedOverflowToHc
-                                ? `Planned roster exceeds ON by ${formatCurrency(homeCareQuarterlySummary.plannedOnOverrun)} (${formatCurrency(homeCareQuarterlySummary.plannedHcOverflowUsed)} overflows to HC; ${formatCurrency(homeCareQuarterlySummary.plannedUnfundedDeficit)} unfunded)`
-                                : `Planned roster exceeds ON allocation by ${formatCurrency(homeCareQuarterlySummary.plannedOnOverrun)}`
-                            }
-                          >
-                            ⚠️ Planned Over
+                          <span className="text-[9.5px] font-mono font-semibold px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                            {enrichedItems.length} {enrichedItems.length === 1 ? 'SHIFT' : 'SHIFTS'}
                           </span>
-                        ) : hasPlannedOverflowToHc ? (
-                          <span
-                            className="text-[9.5px] font-semibold px-1 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0"
-                            title={`Planned roster exceeds ON allocation by ${formatCurrency(homeCareQuarterlySummary.plannedHcOverflowUsed)} — will overflow into HC Home Care Account`}
-                          >
-                            ⚠️ Planned → HC
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="text-right shrink-0">
-                        <span
-                          className={`uppercase tracking-wider text-zinc-500 mr-1 ${
-                            isBottomSummaryExpanded ? 'text-[10.5px]' : 'text-[9.5px]'
-                          }`}
-                        >
-                          Alloc:
-                        </span>
-                        <span
-                          className={`font-bold font-mono text-white ${
-                            isBottomSummaryExpanded ? 'text-[13px]' : 'text-[11.5px]'
-                          }`}
-                        >
-                          {formatCurrency(homeCareQuarterlySummary.totalOnAllocation)}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* 4 Horizontal Bar Graph Lines: Planned, Spent, Remaining, Projected */}
-                    <div className={isBottomSummaryExpanded ? 'space-y-1.5' : 'space-y-0.5'}>
-                      {/* Line 1: Planned (shows planning overflow warning when Planned > ON Alloc) */}
-                      <div
-                        className={`flex items-center gap-2 leading-tight ${
-                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
-                        }`}
-                        title={
-                          homeCareQuarterlySummary.plannedOnOverrun > 0
-                            ? `Planned exceeds ON allocation by ${formatCurrency(homeCareQuarterlySummary.plannedOnOverrun)} (${formatCurrency(homeCareQuarterlySummary.plannedHcOverflowUsed)} overflows to HC)`
-                            : undefined
-                        }
-                      >
-                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
-                          Planned
-                        </span>
-                        <div
-                          className={`flex-1 ${
-                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
-                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
-                        >
-                          <div
-                            className={`h-full rounded-full transition-all ${plannedBarColor}`}
-                            style={{ width: `${plannedPct}%` }}
-                          />
                         </div>
-                        <span
-                          className={`${
-                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
-                          } text-right font-mono font-semibold shrink-0 ${
-                            hasPlannedUnfundedOverrun
-                              ? 'text-red-400'
-                              : hasPlannedOverflowToHc
-                              ? 'text-amber-300'
-                              : 'text-zinc-200'
-                          }`}
-                        >
-                          {formatCurrency(plannedVal)}
-                        </span>
-                      </div>
-
-                      {/* Line 2: Spent */}
-                      <div
-                        className={`flex items-center gap-2 leading-tight ${
-                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
-                        }`}
-                      >
-                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
-                          Spent
-                        </span>
-                        <div
-                          className={`flex-1 ${
-                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
-                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
-                        >
-                          <div
-                            className="h-full bg-sky-400 rounded-full transition-all"
-                            style={{ width: `${spentPct}%` }}
-                          />
-                        </div>
-                        <span
-                          className={`${
-                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
-                          } text-right font-mono font-semibold text-zinc-200 shrink-0`}
-                        >
-                          {formatCurrency(spentVal)}
-                        </span>
-                      </div>
-
-                      {/* Line 3: Remaining (strictly Alloc - Spent) */}
-                      <div
-                        className={`flex items-center gap-2 leading-tight ${
-                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
-                        }`}
-                        title={`Allocated (${formatCurrency(homeCareQuarterlySummary.totalOnAllocation)}) − Spent (${formatCurrency(spentVal)}) = ${formatCurrency(remVal)}`}
-                      >
-                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
-                          Remaining
-                        </span>
-                        <div
-                          className={`flex-1 ${
-                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
-                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
-                        >
-                          <div
-                            className={`h-full rounded-full transition-all ${remVal < 0 ? 'bg-red-400' : 'bg-brand-teal'}`}
-                            style={{ width: `${remPct}%` }}
-                          />
-                        </div>
-                        <span
-                          className={`${
-                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
-                          } text-right font-mono font-semibold shrink-0 ${
-                            remVal < 0 ? 'text-red-400' : 'text-brand-teal'
-                          }`}
-                        >
-                          {formatCurrency(remVal)}
-                        </span>
-                      </div>
-
-                      {/* Line 4: Projected */}
-                      <div
-                        className={`flex items-center gap-2 leading-tight ${
-                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
-                        }`}
-                      >
-                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
-                          Projected
-                        </span>
-                        <div
-                          className={`flex-1 ${
-                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
-                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
-                        >
-                          <div
-                            className={`h-full rounded-full transition-all ${projBarColor}`}
-                            style={{ width: `${projPct}%` }}
-                          />
-                        </div>
-                        <span
-                          className={`${
-                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
-                          } text-right font-mono font-semibold shrink-0 ${
-                            homeCareQuarterlySummary.projectedUnfundedDeficit > 0
-                              ? 'text-red-400'
-                              : homeCareQuarterlySummary.projectedHcOverflowUsed > 0
-                              ? 'text-amber-300'
-                              : 'text-brand-green'
-                          }`}
-                        >
-                          {formatCurrency(projVal)}
-                        </span>
-                      </div>
-
-                      {/* Line 5: Spare Hourly Capacity Helper (based on unplanned capacity remaining before ON overflows) */}
-                      {(() => {
-                        let refWeekdayBaseRate = 80;
-                        const weekdayShift = currentTemplateList.find(
-                          t => t.day_of_week >= 1 && t.day_of_week <= 5 && Array.isArray(t.servicesData) && t.servicesData.length > 0
-                        );
-                        if (weekdayShift?.servicesData?.[0]) {
-                          const sd = weekdayShift.servicesData[0];
-                          const sDet = getServiceDetails(String(sd.serviceId), weekdayShift.day_of_week, weekdayShift.start_time);
-                          const candidateRate =
-                            sd.rateOverride !== undefined && sd.rateOverride !== null && sd.rateOverride !== ''
-                              ? Number(sd.rateOverride)
-                              : sDet.rate;
-                          if (candidateRate > 0) refWeekdayBaseRate = candidateRate;
-                        }
-                        const hourlyDrawdown = Math.max(1, applyShiftDrawdownFees(refWeekdayBaseRate));
-                        const unplannedCapacityLeft = Math.max(0, homeCareQuarterlySummary.totalOnAllocation - plannedVal);
-                        const spareTotalHours = unplannedCapacityLeft / hourlyDrawdown;
-                        const remWeeks = Math.max(1, homeCareQuarterlySummary.daysRemaining / 7);
-                        const spareWeeklyHours = spareTotalHours / remWeeks;
-
-                        return (
-                          <div
-                            className={`border-t border-white/[0.06] flex items-center justify-between font-mono leading-tight ${
-                              isBottomSummaryExpanded ? 'pt-1.5 mt-1 text-[11px]' : 'pt-0.5 mt-0.5 text-[9.5px]'
-                            }`}
-                            title={`Estimated additional unplanned weekday hours available in ${activeQuarter.shortLabel} before exceeding ON allocation at $${refWeekdayBaseRate.toFixed(2)}/hr base (${formatCurrency(hourlyDrawdown)}/hr incl. fees)`}
-                          >
-                            <span className="text-zinc-400">Spare Capacity (@ ${refWeekdayBaseRate.toFixed(0)}/hr):</span>
-                            <span className={unplannedCapacityLeft > 0 ? 'text-brand-teal font-semibold' : 'text-zinc-500'}>
-                              {unplannedCapacityLeft > 0
-                                ? `≈ ${spareTotalHours.toFixed(1)} hrs (~${spareWeeklyHours.toFixed(1)} hrs/wk)`
-                                : '0.0 hrs'}
+                        {isClientHomeCare && (
+                          <div className="text-right shrink-0">
+                            <span className="text-[9.5px] uppercase tracking-wider text-zinc-500 mr-1">Qtr Est:</span>
+                            <span className="text-[11.5px] font-bold font-mono text-amber-300">
+                              {formatCurrency(totalCondensedQtrDrawdown)}
                             </span>
                           </div>
-                        );
-                      })()}
-                    </div>
-                  </div>
-                );
-              })()}
+                        )}
+                      </div>
 
-              {/* Card 2 (HC — Home Care Account) & Cards 3+ (Any Other Additional Funding Streams) */}
-              {isClientHomeCare && homeCareQuarterlySummary && homeCareQuarterlySummary.additionalStreamsSummary.map(s => {
-                const isHc = s.code === 'HC';
-                const cleanTitle = s.name.replace(new RegExp(`^${s.code}\\s*[-—]?\\s*`, 'i'), '');
-                const alloc = Math.max(0.01, s.allocated);
-                const plannedOverflowVal = (s as any).plannedOnOverflowDraw || 0;
-                const actualOverflowVal = (s as any).actualOnOverflowDraw || 0;
-                const plannedVal = round2(s.plannedFullQuarter + plannedOverflowVal);
-                const spentVal = s.actualSpent;
-                // Remaining is strictly Alloc - Actual Spent (only reduced when actual ON Spent overflows into HC or direct AT/HM/HC is spent)
-                const remVal = (s as any).actualRemaining !== undefined ? (s as any).actualRemaining : round2(s.allocated - s.actualSpent);
-
-                const plannedPct = s.allocated > 0 ? Math.min(100, Math.max(0, Math.round((plannedVal / alloc) * 100))) : 0;
-                const spentPct = s.allocated > 0 ? Math.min(100, Math.max(0, Math.round((spentVal / alloc) * 100))) : 0;
-                const remPct = s.allocated > 0 ? Math.min(100, Math.max(0, Math.round((Math.max(0, remVal) / alloc) * 100))) : 0;
-
-                return (
-                  <div
-                    key={s.code}
-                    className={`${
-                      isBottomSummaryExpanded ? 'w-[390px] px-3.5 py-2.5' : 'w-[340px] px-2.5 py-[7px]'
-                    } shrink-0 bg-[#121214] border rounded-lg flex flex-col justify-between transition-all duration-200 ${
-                      remVal < 0
-                        ? 'border-red-500/40'
-                        : plannedOverflowVal > 0 || actualOverflowVal > 0
-                        ? 'border-amber-500/40'
-                        : isHc
-                        ? 'border-sky-500/30'
-                        : 'border-indigo-500/30'
-                    }`}
-                  >
-                    {/* Top Row: Stream Title on Left, Total Allocated on Top-Right */}
-                    <div
-                      className={`flex items-center justify-between gap-2 border-b border-white/[0.06] ${
-                        isBottomSummaryExpanded ? 'mb-2 pb-1.5' : 'mb-1 pb-0.5'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`px-1.5 py-0.2 rounded font-mono font-bold shrink-0 border ${
-                            isBottomSummaryExpanded ? 'text-[11px]' : 'text-[9.5px]'
-                          } ${
-                            isHc
-                              ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
-                              : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                      {/* Condensed / Expanded Scrollable List */}
+                      {enrichedItems.length === 0 ? (
+                        <div className="flex-1 flex items-center justify-center text-[10.5px] text-zinc-500 italic py-2">
+                          No one-off or expired fixed-date shifts in {activeQuarter.shortLabel}.
+                        </div>
+                      ) : (
+                        <div
+                          className={`overflow-y-auto custom-scrollbar pr-0.5 space-y-1 transition-all duration-200 ${
+                            isBottomSummaryExpanded ? 'max-h-[245px]' : 'max-h-[82px]'
                           }`}
                         >
-                          {s.code}
-                        </span>
-                        <span
-                          className={`font-semibold uppercase tracking-wider text-zinc-200 truncate ${
-                            isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
-                          }`}
-                          title={cleanTitle}
-                        >
-                          {cleanTitle}
-                        </span>
-                        {isHc && (
-                          <span
-                            className={`text-[9.5px] font-medium px-1 py-0.2 rounded border shrink-0 ${
-                              plannedOverflowVal > 0 || actualOverflowVal > 0 || (s as any).hcCoveredAmount > 0
-                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                                : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
-                            }`}
-                            title={
-                              actualOverflowVal > 0
-                                ? `Actual ON Spent has overflowed into HC by ${formatCurrency(actualOverflowVal)}`
-                                : plannedOverflowVal > 0
-                                ? `Warning: Planned ON schedule overflows into HC by ${formatCurrency(plannedOverflowVal)} (Remaining HC balance is not reduced until actual ON Spent overflows)`
-                                : (s as any).hcCoveredAmount > 0
-                                ? `Drawn ${formatCurrency((s as any).hcCoveredAmount)} first for AT/HM items before AT/HM streams`
-                                : 'Linked to ON Ongoing Funds & AT/HM for priority drawdown'
+                          {enrichedItems.map(({ t, sType, shiftFreq, qOccurrences, baseTotal, qtrEst }) => {
+                            const linkedStatus =
+                              sType === 'ONE_OFF' && t.linked_shift_status
+                                ? String(t.linked_shift_status).toUpperCase()
+                                : '';
+                            const isOneOffLocked =
+                              sType === 'ONE_OFF' &&
+                              (linkedStatus === 'COMPLETED' || linkedStatus === 'IN_PROGRESS');
+                            const isTimelessManualInvoice =
+                              Boolean(t.is_manual_invoice) && t.start_time === '00:00' && t.end_time === '00:00';
+                            const staffDisplayName =
+                              `${t.staff_first_name || ''} ${t.staff_last_name || ''}`.trim() ||
+                              t.custom_staff_name ||
+                              (t.is_manual_invoice ? 'Manual Invoice' : 'Unassigned');
+                            const dayLabel = SHORT_DAYS[Number(t.day_of_week)] || '';
+
+                            // Service summary & funding stream badges
+                            const serviceNames: string[] = [];
+                            const streamCodesSet = new Set<string>();
+                            if (Array.isArray(t.servicesData) && t.servicesData.length > 0) {
+                              t.servicesData.forEach((sd: any) => {
+                                const { name, fundingStream } = getServiceDetails(
+                                  String(sd.serviceId),
+                                  t.day_of_week,
+                                  t.start_time
+                                );
+                                serviceNames.push(sd.customName || name || 'Service');
+                                const resolvedStreamStr = resolveShiftServiceFundingStream(
+                                  sd.fundingStream,
+                                  fundingStream
+                                );
+                                parseFundingStreamCodes(resolvedStreamStr).forEach(c => streamCodesSet.add(c));
+                              });
+                            } else if (t.service_name) {
+                              serviceNames.push(t.service_name);
                             }
-                          >
-                            {actualOverflowVal > 0
-                              ? '⚡ ON Overflow'
-                              : plannedOverflowVal > 0
-                              ? '⚠️ Planned Overflow'
-                              : (s as any).hcCoveredAmount > 0
-                              ? '⚡ AT/HM Draw'
-                              : '🔗 Linked ON'}
-                          </span>
-                        )}
-                        {(s.code === 'AT' || s.code === 'HM') && (s as any).atHmFeeConfig && (
-                          <span
-                            className="text-[8.5px] font-mono font-medium px-1 py-0.2 rounded border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 shrink-0"
-                            title={`Trilogy Care ${s.code} Caps: Care Coord lower of ${(s as any).atHmFeeConfig.careCoordPercent}% or $${(s as any).atHmFeeConfig.careCoordCap} • Service Loading lower of ${(s as any).atHmFeeConfig.serviceLoadingPercent}% or $${(s as any).atHmFeeConfig.serviceLoadingCap} (HC drawn down first)`}
-                          >
-                            CC ≤${(s as any).atHmFeeConfig.careCoordCap} • Load ≤${(s as any).atHmFeeConfig.serviceLoadingCap}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-right shrink-0">
-                        <span
-                          className={`uppercase tracking-wider text-zinc-500 mr-1 ${
-                            isBottomSummaryExpanded ? 'text-[10.5px]' : 'text-[9.5px]'
-                          }`}
-                        >
-                          Alloc:
-                        </span>
-                        <span
-                          className={`font-bold font-mono text-white ${
-                            isBottomSummaryExpanded ? 'text-[13px]' : 'text-[11.5px]'
-                          }`}
-                        >
-                          {formatCurrency(s.allocated)}
-                        </span>
-                      </div>
-                    </div>
+                            const serviceSummaryText = serviceNames.join(', ') || 'Service';
+                            const streamCodes = Array.from(streamCodesSet);
 
-                    {/* 3 Horizontal Bar Graph Lines: Planned, Spent, Remaining */}
-                    <div className={`${isBottomSummaryExpanded ? 'space-y-2' : 'space-y-1'} my-auto`}>
-                      {/* Line 1: Planned (always labeled "Planned", includes any planned ON overflow draw for HC with amber warning) */}
-                      <div
-                        className={`flex items-center gap-2 leading-tight ${
-                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
-                        }`}
-                        title={
-                          isHc && plannedOverflowVal > 0
-                            ? `Includes ${formatCurrency(plannedOverflowVal)} planned overflow from ON Ongoing Funds`
-                            : undefined
-                        }
-                      >
-                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
-                          Planned
-                        </span>
-                        <div
-                          className={`flex-1 ${
-                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
-                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
-                        >
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              plannedOverflowVal > 0 ? 'bg-amber-400' : 'bg-indigo-400'
-                            }`}
-                            style={{ width: `${plannedPct}%` }}
-                          />
-                        </div>
-                        <span
-                          className={`${
-                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
-                          } text-right font-mono font-semibold shrink-0 ${
-                            plannedOverflowVal > 0 ? 'text-amber-300' : 'text-zinc-200'
-                          }`}
-                        >
-                          {formatCurrency(plannedVal)}
-                        </span>
-                      </div>
+                            return (
+                              <div
+                                key={t.id}
+                                className="flex items-center justify-between gap-3 px-2 py-1 rounded bg-[#09090b] border border-white/[0.08] hover:border-amber-500/40 transition-colors text-[10.5px]"
+                              >
+                                {/* Left: Schedule Badge + Time + Staff + Service */}
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  {sType === 'ONE_OFF' ? (
+                                    <span className="text-[9px] font-semibold uppercase px-1.5 py-[2px] rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 leading-none shrink-0">
+                                      ONCE OFF {t.one_off_date ? `• ${dayLabel} ${formatShortDate(t.one_off_date)}` : `• ${dayLabel}`}
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className="text-[9px] font-semibold uppercase px-1.5 py-[2px] rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 leading-none shrink-0"
+                                      title={`Expired Fixed Shift (${shiftFreq} • ${qOccurrences} shifts in ${activeQuarter.shortLabel})`}
+                                    >
+                                      FIXED ENDED • {dayLabel}{' '}
+                                      {t.start_date && t.end_date
+                                        ? `${formatShortDate(t.start_date)}–${formatShortDate(t.end_date)}`
+                                        : ''}
+                                    </span>
+                                  )}
 
-                      {/* Line 2: Spent */}
-                      <div
-                        className={`flex items-center gap-2 leading-tight ${
-                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
-                        }`}
-                      >
-                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
-                          Spent
-                        </span>
-                        <div
-                          className={`flex-1 ${
-                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
-                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
-                        >
-                          <div
-                            className="h-full bg-sky-400 rounded-full transition-all"
-                            style={{ width: `${spentPct}%` }}
-                          />
-                        </div>
-                        <span
-                          className={`${
-                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
-                          } text-right font-mono font-semibold text-zinc-200 shrink-0`}
-                        >
-                          {formatCurrency(spentVal)}
-                        </span>
-                      </div>
+                                  <span className="font-mono font-bold text-zinc-100 shrink-0">
+                                    {isTimelessManualInvoice ? 'INV' : `${t.start_time}–${t.end_time}`}
+                                  </span>
 
-                      {/* Line 3: Remaining (strictly Alloc - Actual Spent) */}
-                      <div
-                        className={`flex items-center gap-2 leading-tight ${
-                          isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
-                        }`}
-                        title={`Allocated (${formatCurrency(s.allocated)}) − Spent (${formatCurrency(spentVal)}) = ${formatCurrency(remVal)}`}
-                      >
-                        <span className={`${isBottomSummaryExpanded ? 'w-16' : 'w-14'} text-zinc-400 font-medium shrink-0`}>
-                          Remaining
-                        </span>
-                        <div
-                          className={`flex-1 ${
-                            isBottomSummaryExpanded ? 'h-[9px]' : 'h-[7px]'
-                          } bg-black/50 rounded-full overflow-hidden border border-white/[0.05]`}
-                        >
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              remVal < 0 ? 'bg-red-400' : isHc ? 'bg-sky-300' : 'bg-brand-teal'
-                            }`}
-                            style={{ width: `${remPct}%` }}
-                          />
-                        </div>
-                        <span
-                          className={`${
-                            isBottomSummaryExpanded ? 'w-24' : 'w-20'
-                          } text-right font-mono font-semibold shrink-0 ${
-                            remVal < 0 ? 'text-red-400' : isHc ? 'text-sky-300' : 'text-brand-teal'
-                          }`}
-                        >
-                          {formatCurrency(remVal)}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+                                  <span
+                                    className={`text-[9.5px] px-1.5 py-[1px] rounded bg-zinc-800/80 border border-white/[0.08] text-zinc-300 truncate shrink-0 ${
+                                      isBottomSummaryExpanded ? 'max-w-[160px]' : 'max-w-[100px]'
+                                    }`}
+                                    title={`Staff / Provider: ${staffDisplayName}`}
+                                  >
+                                    {staffDisplayName}
+                                  </span>
 
-              {/* Bottom-Right Condensed One-Off & Expired Fixed Date Shifts Panel */}
-              {(() => {
-                const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-                let totalCondensedQtrDrawdown = 0;
-                const enrichedItems = condensedOneOffAndExpiredShifts.map(t => {
-                  const sType: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
-                  const shiftFreq = getShiftFrequency(t);
-                  const qOccurrences = countShiftOccurrencesInRange(t, quarterWindowStart, quarterWindowEnd, shiftFreq);
-                  const { baseTotal, drawdownTotal } = getTemplateShiftOccurrenceBreakdown(t);
-                  const qtrEst = drawdownTotal * qOccurrences;
-                  totalCondensedQtrDrawdown += qtrEst;
-                  return {
-                    t,
-                    sType,
-                    shiftFreq,
-                    qOccurrences,
-                    baseTotal,
-                    drawdownTotal,
-                    qtrEst
-                  };
-                });
+                                  <span
+                                    className={`text-zinc-200 font-medium truncate ${
+                                      isBottomSummaryExpanded ? 'max-w-[300px]' : 'max-w-[175px]'
+                                    }`}
+                                    title={serviceSummaryText}
+                                  >
+                                    {serviceSummaryText}
+                                  </span>
+                                </div>
 
-                return (
-                  <div
-                    className={`ml-auto flex-1 bg-[#121214] border border-amber-500/30 rounded-lg flex flex-col justify-between transition-all duration-200 ${
-                      isBottomSummaryExpanded
-                        ? 'min-w-[540px] max-w-none px-3.5 py-2.5'
-                        : 'min-w-[440px] max-w-[640px] px-2.5 py-[7px]'
-                    }`}
-                  >
-                    {/* Top Header Row */}
-                    <div
-                      className={`flex items-center justify-between gap-2 border-b border-white/[0.06] shrink-0 ${
-                        isBottomSummaryExpanded ? 'mb-2 pb-1.5' : 'mb-1 pb-0.5'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`font-semibold uppercase tracking-wider text-zinc-200 truncate ${
-                            isBottomSummaryExpanded ? 'text-xs' : 'text-[10.5px]'
-                          }`}
-                        >
-                          ONE-OFF &amp; EXPIRED FIXED SHIFTS ({activeQuarter.shortLabel})
-                        </span>
-                        <span
-                          className={`font-mono font-semibold px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0 ${
-                            isBottomSummaryExpanded ? 'text-[10.5px]' : 'text-[9.5px]'
-                          }`}
-                        >
-                          {enrichedItems.length} {enrichedItems.length === 1 ? 'SHIFT' : 'SHIFTS'}
-                        </span>
-                      </div>
-                      {isClientHomeCare && (
-                        <div className="text-right shrink-0">
-                          <span
-                            className={`uppercase tracking-wider text-zinc-500 mr-1 ${
-                              isBottomSummaryExpanded ? 'text-[10.5px]' : 'text-[9.5px]'
-                            }`}
-                          >
-                            Qtr Est:
-                          </span>
-                          <span
-                            className={`font-bold font-mono text-amber-300 ${
-                              isBottomSummaryExpanded ? 'text-[13px]' : 'text-[11.5px]'
-                            }`}
-                          >
-                            {formatCurrency(totalCondensedQtrDrawdown)}
-                          </span>
+                                {/* Right: Stream Codes + Status + Cost + Actions */}
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {isClientHomeCare && streamCodes.length > 0 && (
+                                    <div className="flex items-center gap-0.5">
+                                      {streamCodes.map(code => (
+                                        <span
+                                          key={code}
+                                          className={`text-[8px] font-mono font-semibold px-1 py-0.2 rounded border ${
+                                            code === 'ON'
+                                              ? 'bg-brand-teal/15 text-brand-teal border-brand-teal/30'
+                                              : code === 'HC'
+                                              ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                              : code === 'AT' || code === 'AS'
+                                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                              : code === 'HM'
+                                              ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+                                              : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                                          }`}
+                                        >
+                                          {code}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  {t.is_manual_invoice && (
+                                    <span
+                                      className="text-[8.5px] font-mono font-semibold uppercase px-1 py-[2px] rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 leading-none"
+                                      title={t.invoice_number ? `Manual Invoice ${t.invoice_number}` : 'Manual Invoice'}
+                                    >
+                                      {t.invoice_number ? `INV ${t.invoice_number}` : 'INVOICE'}
+                                    </span>
+                                  )}
+
+                                  {linkedStatus && (
+                                    <span
+                                      className={`text-[8.5px] font-mono font-semibold uppercase px-1 py-[2px] rounded border leading-none ${
+                                        linkedStatus === 'COMPLETED' || linkedStatus === 'IN_PROGRESS'
+                                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                          : linkedStatus === 'PUBLISHED'
+                                          ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                          : linkedStatus === 'CANCELLED'
+                                          ? 'bg-red-500/15 text-red-300 border-red-500/30'
+                                          : 'bg-zinc-700/40 text-zinc-300 border-white/[0.12]'
+                                      }`}
+                                      title={`Calendar Shift Status: ${linkedStatus}`}
+                                    >
+                                      {linkedStatus === 'IN_PROGRESS' ? 'IN PROG' : linkedStatus}
+                                      {isOneOffLocked ? ' 🔒' : ''}
+                                    </span>
+                                  )}
+
+                                  <span
+                                    className="text-[10px] font-mono font-semibold text-brand-teal shrink-0"
+                                    title={
+                                      isClientHomeCare
+                                        ? `Base: ${formatCurrency(baseTotal)} • ${qOccurrences} shift${qOccurrences === 1 ? '' : 's'} in ${activeQuarter.shortLabel} • Qtr Est (incl. fees): ${formatCurrency(qtrEst)}`
+                                        : `Shift Value: ${formatCurrency(baseTotal)}`
+                                    }
+                                  >
+                                    {formatCurrency(isClientHomeCare ? qtrEst : baseTotal)}
+                                  </span>
+
+                                  {!isViewingHistorical && user?.role === 'ADMIN' && (
+                                    <div className="flex items-center gap-0.5 pl-0.5 border-l border-white/[0.08]">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDuplicateTemplate(t)}
+                                        title="Duplicate shift"
+                                        className="p-0.5 text-zinc-400 hover:text-indigo-300 transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
+                                      >
+                                        <Copy className="w-[11.5px] h-[11.5px]" />
+                                      </button>
+                                      {!isOneOffLocked && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleEditTemplate(t)}
+                                            title="Edit shift"
+                                            className="p-0.5 text-zinc-400 hover:text-brand-teal transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
+                                          >
+                                            <Edit2 className="w-[11.5px] h-[11.5px]" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeleteTemplate(t.id)}
+                                            title="Delete shift"
+                                            className="p-0.5 text-zinc-400 hover:text-red-400 transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
+                                          >
+                                            <Trash2 className="w-[11.5px] h-[11.5px]" />
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
-
-                    {/* Condensed / Expanded Scrollable List */}
-                    {enrichedItems.length === 0 ? (
-                      <div className="flex-1 flex items-center justify-center text-[10.5px] text-zinc-500 italic py-2">
-                        No one-off or expired fixed-date shifts in {activeQuarter.shortLabel}.
-                      </div>
-                    ) : (
-                      <div
-                        className={`overflow-y-auto custom-scrollbar pr-0.5 transition-all duration-200 ${
-                          isBottomSummaryExpanded ? 'max-h-[260px] space-y-1.5' : 'max-h-[86px] space-y-1'
-                        }`}
-                      >
-                        {enrichedItems.map(({ t, sType, shiftFreq, qOccurrences, baseTotal, qtrEst }) => {
-                          const linkedStatus =
-                            sType === 'ONE_OFF' && t.linked_shift_status
-                              ? String(t.linked_shift_status).toUpperCase()
-                              : '';
-                          const isOneOffLocked =
-                            sType === 'ONE_OFF' &&
-                            (linkedStatus === 'COMPLETED' || linkedStatus === 'IN_PROGRESS');
-                          const isTimelessManualInvoice =
-                            Boolean(t.is_manual_invoice) && t.start_time === '00:00' && t.end_time === '00:00';
-                          const staffDisplayName =
-                            `${t.staff_first_name || ''} ${t.staff_last_name || ''}`.trim() ||
-                            t.custom_staff_name ||
-                            (t.is_manual_invoice ? 'Manual Invoice' : 'Unassigned');
-                          const dayLabel = SHORT_DAYS[Number(t.day_of_week)] || '';
-
-                          // Service summary & funding stream badges
-                          const serviceNames: string[] = [];
-                          const streamCodesSet = new Set<string>();
-                          if (Array.isArray(t.servicesData) && t.servicesData.length > 0) {
-                            t.servicesData.forEach((sd: any) => {
-                              const { name, fundingStream } = getServiceDetails(
-                                String(sd.serviceId),
-                                t.day_of_week,
-                                t.start_time
-                              );
-                              serviceNames.push(sd.customName || name || 'Service');
-                              const resolvedStreamStr = resolveShiftServiceFundingStream(
-                                sd.fundingStream,
-                                fundingStream
-                              );
-                              parseFundingStreamCodes(resolvedStreamStr).forEach(c => streamCodesSet.add(c));
-                            });
-                          } else if (t.service_name) {
-                            serviceNames.push(t.service_name);
-                          }
-                          const serviceSummaryText = serviceNames.join(', ') || 'Service';
-                          const streamCodes = Array.from(streamCodesSet);
-
-                          return (
-                            <div
-                              key={t.id}
-                              className={`flex items-center justify-between gap-2 rounded bg-[#09090b] border border-white/[0.08] hover:border-amber-500/40 transition-colors ${
-                                isBottomSummaryExpanded ? 'px-2.5 py-1.5 text-xs' : 'px-2 py-1 text-[10.5px]'
-                              }`}
-                            >
-                              {/* Left: Schedule Badge + Time + Staff + Service */}
-                              <div className="flex items-center gap-2 min-w-0 flex-1">
-                                {sType === 'ONE_OFF' ? (
-                                  <span
-                                    className={`font-semibold uppercase px-1.5 py-[2px] rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 leading-none shrink-0 ${
-                                      isBottomSummaryExpanded ? 'text-[10px]' : 'text-[9px]'
-                                    }`}
-                                  >
-                                    ONCE OFF {t.one_off_date ? `• ${dayLabel} ${formatShortDate(t.one_off_date)}` : `• ${dayLabel}`}
-                                  </span>
-                                ) : (
-                                  <span
-                                    className={`font-semibold uppercase px-1.5 py-[2px] rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 leading-none shrink-0 ${
-                                      isBottomSummaryExpanded ? 'text-[10px]' : 'text-[9px]'
-                                    }`}
-                                    title={`Expired Fixed Shift (${shiftFreq} • ${qOccurrences} shifts in ${activeQuarter.shortLabel})`}
-                                  >
-                                    FIXED ENDED • {dayLabel}{' '}
-                                    {t.start_date && t.end_date
-                                      ? `${formatShortDate(t.start_date)}–${formatShortDate(t.end_date)}`
-                                      : ''}
-                                  </span>
-                                )}
-
-                                <span className="font-mono font-bold text-zinc-100 shrink-0">
-                                  {isTimelessManualInvoice ? 'INV' : `${t.start_time}–${t.end_time}`}
-                                </span>
-
-                                <span
-                                  className={`px-1.5 py-[1px] rounded bg-zinc-800/80 border border-white/[0.08] text-zinc-300 truncate shrink-0 ${
-                                    isBottomSummaryExpanded
-                                      ? 'text-[10.5px] max-w-[180px]'
-                                      : 'text-[9.5px] max-w-[95px]'
-                                  }`}
-                                  title={`Staff / Provider: ${staffDisplayName}`}
-                                >
-                                  {staffDisplayName}
-                                </span>
-
-                                <span
-                                  className={`text-zinc-200 font-medium min-w-0 flex-1 ${
-                                    isBottomSummaryExpanded ? 'whitespace-normal leading-snug' : 'truncate'
-                                  }`}
-                                  title={serviceSummaryText}
-                                >
-                                  {serviceSummaryText}
-                                </span>
-                              </div>
-
-                              {/* Right: Stream Codes + Status + Cost + Actions */}
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {isClientHomeCare && streamCodes.length > 0 && (
-                                  <div className="flex items-center gap-0.5">
-                                    {streamCodes.map(code => (
-                                      <span
-                                        key={code}
-                                        className={`font-mono font-semibold px-1 py-0.2 rounded border ${
-                                          isBottomSummaryExpanded ? 'text-[9px]' : 'text-[8px]'
-                                        } ${
-                                          code === 'ON'
-                                            ? 'bg-brand-teal/15 text-brand-teal border-brand-teal/30'
-                                            : code === 'HC'
-                                            ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
-                                            : code === 'AT' || code === 'AS'
-                                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                                            : code === 'HM'
-                                            ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
-                                            : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
-                                        }`}
-                                      >
-                                        {code}
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-
-                                {t.is_manual_invoice && (
-                                  <span
-                                    className={`font-mono font-semibold uppercase px-1 py-[2px] rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 leading-none ${
-                                      isBottomSummaryExpanded ? 'text-[9.5px]' : 'text-[8.5px]'
-                                    }`}
-                                    title={t.invoice_number ? `Manual Invoice ${t.invoice_number}` : 'Manual Invoice'}
-                                  >
-                                    {t.invoice_number ? `INV ${t.invoice_number}` : 'INVOICE'}
-                                  </span>
-                                )}
-
-                                {linkedStatus && (
-                                  <span
-                                    className={`font-mono font-semibold uppercase px-1 py-[2px] rounded border leading-none ${
-                                      isBottomSummaryExpanded ? 'text-[9.5px]' : 'text-[8.5px]'
-                                    } ${
-                                      linkedStatus === 'COMPLETED' || linkedStatus === 'IN_PROGRESS'
-                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                                        : linkedStatus === 'PUBLISHED'
-                                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
-                                        : linkedStatus === 'CANCELLED'
-                                        ? 'bg-red-500/15 text-red-300 border-red-500/30'
-                                        : 'bg-zinc-700/40 text-zinc-300 border-white/[0.12]'
-                                    }`}
-                                    title={`Calendar Shift Status: ${linkedStatus}`}
-                                  >
-                                    {linkedStatus === 'IN_PROGRESS' ? 'IN PROG' : linkedStatus}
-                                    {isOneOffLocked ? ' 🔒' : ''}
-                                  </span>
-                                )}
-
-                                <span
-                                  className={`font-mono font-semibold text-brand-teal shrink-0 ${
-                                    isBottomSummaryExpanded ? 'text-[11.5px]' : 'text-[10px]'
-                                  }`}
-                                  title={
-                                    isClientHomeCare
-                                      ? `Base: ${formatCurrency(baseTotal)} • ${qOccurrences} shift${qOccurrences === 1 ? '' : 's'} in ${activeQuarter.shortLabel} • Qtr Est (incl. fees): ${formatCurrency(qtrEst)}`
-                                      : `Shift Value: ${formatCurrency(baseTotal)}`
-                                  }
-                                >
-                                  {formatCurrency(isClientHomeCare ? qtrEst : baseTotal)}
-                                </span>
-
-                                {!isViewingHistorical && user?.role === 'ADMIN' && (
-                                  <div className="flex items-center gap-0.5 pl-0.5 border-l border-white/[0.08]">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDuplicateTemplate(t)}
-                                      title="Duplicate shift"
-                                      className="p-0.5 text-zinc-400 hover:text-indigo-300 transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
-                                    >
-                                      <Copy className={isBottomSummaryExpanded ? 'w-3.5 h-3.5' : 'w-[11.5px] h-[11.5px]'} />
-                                    </button>
-                                    {!isOneOffLocked && (
-                                      <>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleEditTemplate(t)}
-                                          title="Edit shift"
-                                          className="p-0.5 text-zinc-400 hover:text-brand-teal transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
-                                        >
-                                          <Edit2 className={isBottomSummaryExpanded ? 'w-3.5 h-3.5' : 'w-[11.5px] h-[11.5px]'} />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDeleteTemplate(t.id)}
-                                          title="Delete shift"
-                                          className="p-0.5 text-zinc-400 hover:text-red-400 transition-colors rounded hover:bg-white/[0.06] cursor-pointer"
-                                        >
-                                          <Trash2 className={isBottomSummaryExpanded ? 'w-3.5 h-3.5' : 'w-[11.5px] h-[11.5px]'} />
-                                        </button>
-                                      </>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
+                  );
+                })()}
+              </div>
             </div>
-          </div>
           );
         })()}
 
