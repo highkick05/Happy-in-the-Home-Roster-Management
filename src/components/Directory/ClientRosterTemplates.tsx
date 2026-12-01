@@ -764,6 +764,31 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     return sub + loading;
   };
 
+  // Helper to resolve excluded YYYY-MM-DD dates for a recurring template shift
+  const getTemplateExcludedDatesSet = (t: any): Set<string> => {
+    if (!t) return new Set<string>();
+    if (Array.isArray(t.excluded_dates)) {
+      return new Set<string>(
+        t.excluded_dates
+          .map((d: any) => String(d || '').split('T')[0])
+          .filter(Boolean)
+      );
+    }
+    if (typeof t.excluded_dates_json === 'string' && t.excluded_dates_json.trim()) {
+      try {
+        const parsed = JSON.parse(t.excluded_dates_json);
+        if (Array.isArray(parsed)) {
+          return new Set<string>(
+            parsed
+              .map((d: any) => String(d || '').split('T')[0])
+              .filter(Boolean)
+          );
+        }
+      } catch {}
+    }
+    return new Set<string>();
+  };
+
   // Helper to count how many times a template shift occurs between rangeStartStr and rangeEndStr
   const countShiftOccurrencesInRange = (
     t: {
@@ -772,6 +797,8 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       start_date?: string | null;
       end_date?: string | null;
       one_off_date?: string | null;
+      excluded_dates?: string[] | null;
+      excluded_dates_json?: string | null;
     },
     rangeStartStr: string,
     rangeEndStr: string,
@@ -790,6 +817,8 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     const effectiveEndStr = sType === 'FIXED' && t.end_date && t.end_date < rangeEndStr ? t.end_date : rangeEndStr;
     if (effectiveStartStr > effectiveEndStr) return 0;
 
+    const excludedSet = getTemplateExcludedDatesSet(t);
+
     const [sy, sm, sd] = effectiveStartStr.split('-').map(Number);
     const [ey, em, ed] = effectiveEndStr.split('-').map(Number);
     const anchorStr = t.start_date || rangeStartStr;
@@ -802,6 +831,12 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     let count = 0;
     for (let d = new Date(startD); d <= endD; d.setDate(d.getDate() + 1)) {
       if (d.getDay() !== Number(t.day_of_week)) continue;
+      const yStr = d.getFullYear();
+      const mStr = String(d.getMonth() + 1).padStart(2, '0');
+      const dStr = String(d.getDate()).padStart(2, '0');
+      const dateStr = `${yStr}-${mStr}-${dStr}`;
+      if (excludedSet.has(dateStr)) continue;
+
       const diffTime = d.getTime() - anchorD.getTime();
       const diffDays = Math.max(0, Math.round(diffTime / (1000 * 60 * 60 * 24)));
       const weekIndex = Math.floor(diffDays / 7);
@@ -828,6 +863,8 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       start_date?: string | null;
       end_date?: string | null;
       one_off_date?: string | null;
+      excluded_dates?: string[] | null;
+      excluded_dates_json?: string | null;
     },
     rangeStartStr: string,
     rangeEndStr: string,
@@ -852,6 +889,8 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     const effectiveEndStr = sType === 'FIXED' && rawEnd && rawEnd < rangeEndStr ? rawEnd : rangeEndStr;
     if (effectiveStartStr > effectiveEndStr) return [];
 
+    const excludedSet = getTemplateExcludedDatesSet(t);
+
     const [sy, sm, sd] = effectiveStartStr.split('-').map(Number);
     const [ey, em, ed] = effectiveEndStr.split('-').map(Number);
     const anchorStr = rawStart || rangeStartStr;
@@ -864,6 +903,12 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
     const dates: string[] = [];
     for (let d = new Date(startD); d <= endD; d.setDate(d.getDate() + 1)) {
       if (d.getDay() !== Number(t.day_of_week)) continue;
+      const yStr = d.getFullYear();
+      const mStr = String(d.getMonth() + 1).padStart(2, '0');
+      const dStr = String(d.getDate()).padStart(2, '0');
+      const dateStr = `${yStr}-${mStr}-${dStr}`;
+      if (excludedSet.has(dateStr)) continue;
+
       const diffTime = d.getTime() - anchorD.getTime();
       const diffDays = Math.max(0, Math.round(diffTime / (1000 * 60 * 60 * 24)));
       const weekIndex = Math.floor(diffDays / 7);
@@ -878,10 +923,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       else if (frequency === '12 Monthly' && weekIndex % 52 !== 0) isValidWeek = false;
 
       if (isValidWeek) {
-        const yStr = d.getFullYear();
-        const mStr = String(d.getMonth() + 1).padStart(2, '0');
-        const dStr = String(d.getDate()).padStart(2, '0');
-        dates.push(`${yStr}-${mStr}-${dStr}`);
+        dates.push(dateStr);
       }
     }
     return dates;
@@ -1348,7 +1390,7 @@ export default function ClientRosterTemplates({ client }: ClientRosterTemplatesP
       });
 
       // Full-quarter / active-window planned calculation
-      if (hasMidQuarterCutover && sType === 'ONGOING') {
+      if (hasMidQuarterCutover && sType === 'ONGOING' && getTemplateExcludedDatesSet(t).size === 0) {
         const freqMult = getWeeklyFrequencyMultiplier(shiftFreq);
         const tStart = new Date(`1970-01-01T${t.start_time}:00`);
         let tEnd = new Date(`1970-01-01T${t.end_time}:00`);

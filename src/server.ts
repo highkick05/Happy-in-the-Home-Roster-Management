@@ -1308,6 +1308,7 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
     "one_off_date TEXT",
     "frequency TEXT DEFAULT 'Weekly'",
     "source_shift_id INTEGER",
+    "excluded_dates_json TEXT",
   ]) {
     try {
       db.exec(`ALTER TABLE client_roster_templates ADD COLUMN ${colDef}`);
@@ -18456,6 +18457,8 @@ app.get("/api/health", (req, res) => {
           };
         };
 
+        resolveEffectiveExcludedDatesForClientTemplates(clientId, templates);
+
         const countShiftOccurrencesInRange = (
           t: any,
           rangeStartStr: string,
@@ -18473,6 +18476,12 @@ app.get("/api/health", (req, res) => {
           const effEnd = sType === "FIXED" && t.end_date && t.end_date < rangeEndStr ? t.end_date : rangeEndStr;
           if (effStart > effEnd) return 0;
 
+          const excludedSet = new Set<string>(
+            Array.isArray(t.excluded_dates)
+              ? t.excluded_dates
+              : parseExcludedDatesJson(t.excluded_dates_json),
+          );
+
           const [sy, sm, sd] = effStart.split("-").map(Number);
           const [ey, em, ed] = effEnd.split("-").map(Number);
           const anchorStr = t.start_date || rangeStartStr;
@@ -18484,6 +18493,8 @@ app.get("/api/health", (req, res) => {
           let count = 0;
           for (let d = new Date(startD); d <= endD; d.setDate(d.getDate() + 1)) {
             if (d.getDay() !== Number(t.day_of_week)) continue;
+            const dStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+            if (excludedSet.has(dStr)) continue;
             const diffDays = Math.max(0, Math.round((d.getTime() - anchorD.getTime()) / (1000 * 60 * 60 * 24)));
             const weekIndex = Math.floor(diffDays / 7);
             let valid = true;
@@ -19172,6 +19183,169 @@ app.get("/api/health", (req, res) => {
     return null;
   };
 
+  const parseExcludedDatesJson = (raw?: string | null): string[] => {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return Array.from(
+          new Set(
+            parsed
+              .map((d) => String(d || "").split("T")[0])
+              .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)),
+          ),
+        ).sort();
+      }
+    } catch {}
+    return [];
+  };
+
+  const resolveEffectiveExcludedDatesForClientTemplates = (
+    clientId: number | string,
+    templates: any[],
+    timezone?: string,
+  ) => {
+    const tz = timezone || resolveServerTimezoneForTemplates();
+
+    // Ensure ONE_OFF cards have their linked calendar shift resolved first
+    const oneOffShiftIds = new Set<number>();
+    templates.forEach((t: any) => {
+      if (String(t.schedule_type || "").toUpperCase() === "ONE_OFF") {
+        if (t.linked_shift_status === undefined) {
+          const linkedShift = findLinkedCalendarShiftForOneOff(
+            t.client_id || clientId,
+            t.source_shift_id,
+            t.one_off_date,
+            t.start_time,
+            t.end_time,
+            tz,
+          );
+          if (linkedShift) {
+            t.source_shift_id = linkedShift.id;
+            t.linked_shift_status = linkedShift.status || "DRAFT";
+            t.is_manual_invoice = linkedShift.notes === "Manually generated invoice";
+          } else {
+            t.linked_shift_status = null;
+          }
+        }
+        if (t.source_shift_id) {
+          oneOffShiftIds.add(Number(t.source_shift_id));
+        }
+      }
+    });
+
+    // Inspect non-cancelled calendar shifts for this client
+    const calShifts = db
+      .prepare(
+        `SELECT id, start_time, end_time, status, batch_id, notes
+         FROM shifts
+         WHERE client_id = ?
+           AND UPPER(COALESCE(status, '')) != 'CANCELLED'`,
+      )
+      .all(clientId) as any[];
+
+    const recurringShiftExactKeys = new Set<string>();
+    const allClientShiftDates = new Set<string>();
+    const slotBuiltDatesMap = new Map<string, Set<string>>();
+
+    for (const s of calShifts) {
+      if (!s.start_time || !s.end_time || s.notes === "Manually generated invoice") continue;
+      try {
+        const startDt = new Date(s.start_time);
+        const endDt = new Date(s.end_time);
+        const shiftDateStr = formatInTimeZone(startDt, tz, "yyyy-MM-dd");
+        const localStartTime = formatInTimeZone(startDt, tz, "HH:mm");
+        const localEndTime = formatInTimeZone(endDt, tz, "HH:mm");
+        if (localStartTime === "00:00" && localEndTime === "00:00") continue;
+        const dayOfWeek = new Date(`${shiftDateStr}T12:00:00Z`).getUTCDay();
+
+        allClientShiftDates.add(shiftDateStr);
+
+        if (!oneOffShiftIds.has(Number(s.id))) {
+          recurringShiftExactKeys.add(`${shiftDateStr}|${localStartTime}|${localEndTime}`);
+          const slotKey = `${dayOfWeek}|${localStartTime}|${localEndTime}`;
+          if (!slotBuiltDatesMap.has(slotKey)) {
+            slotBuiltDatesMap.set(slotKey, new Set<string>());
+          }
+          slotBuiltDatesMap.get(slotKey)!.add(shiftDateStr);
+        }
+      } catch {}
+    }
+
+    templates.forEach((t: any) => {
+      const sType = String(t.schedule_type || "ONGOING").toUpperCase();
+      if (sType === "ONE_OFF") {
+        t.excluded_dates = [];
+        return;
+      }
+
+      const excludedSet = new Set<string>(parseExcludedDatesJson(t.excluded_dates_json));
+
+      // Step A: If the normal recurring shift is currently present on the calendar on date d, un-exclude it
+      for (const d of Array.from(excludedSet)) {
+        if (recurringShiftExactKeys.has(`${d}|${t.start_time}|${t.end_time}`)) {
+          excludedSet.delete(d);
+        }
+      }
+
+      // Step B: If a ONE_OFF shift exists on date d (same day_of_week) and the normal recurring shift is NOT on the calendar on date d, mark date d as excluded
+      templates.forEach((o: any) => {
+        if (String(o.schedule_type || "").toUpperCase() !== "ONE_OFF") return;
+        if (Boolean(o.is_manual_invoice) || (o.start_time === "00:00" && o.end_time === "00:00")) return;
+        if (Number(o.day_of_week) !== Number(t.day_of_week)) return;
+        const d = String(o.one_off_date || o.start_date || "").split("T")[0];
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+        if (
+          (Boolean(o.source_shift_id) || allClientShiftDates.has(d)) &&
+          !recurringShiftExactKeys.has(`${d}|${t.start_time}|${t.end_time}`)
+        ) {
+          excludedSet.add(d);
+        }
+      });
+
+      // Step C: Within the already-built date span [minBuiltDate, maxBuiltDate] for this recurring slot, any missing expected occurrence date was deleted from the calendar
+      const slotKey = `${Number(t.day_of_week)}|${t.start_time}|${t.end_time}`;
+      const slotDates = Array.from(slotBuiltDatesMap.get(slotKey) || []).sort();
+      if (slotDates.length >= 2) {
+        const minBuiltDate = slotDates[0];
+        const maxBuiltDate = slotDates[slotDates.length - 1];
+        const shiftFreq = t.frequency || "Weekly";
+        const rawStart = t.start_date ? String(t.start_date).split("T")[0] : "";
+        const rawEnd = t.end_date ? String(t.end_date).split("T")[0] : "";
+        const anchorStr = rawStart || minBuiltDate;
+        const anchorDt = new Date(`${anchorStr}T12:00:00Z`);
+
+        for (
+          let dt = new Date(`${minBuiltDate}T12:00:00Z`);
+          dt <= new Date(`${maxBuiltDate}T12:00:00Z`);
+          dt.setUTCDate(dt.getUTCDate() + 1)
+        ) {
+          if (dt.getUTCDay() !== Number(t.day_of_week)) continue;
+          const dStr = dt.toISOString().split("T")[0];
+          if (rawStart && dStr < rawStart) continue;
+          if (sType === "FIXED" && rawEnd && dStr > rawEnd) continue;
+
+          const diffDays = Math.max(0, Math.round((dt.getTime() - anchorDt.getTime()) / 86400000));
+          const weekIndex = Math.floor(diffDays / 7);
+          let isValidWeek = true;
+          if (shiftFreq === "Fortnightly" && weekIndex % 2 !== 0) isValidWeek = false;
+          else if (shiftFreq === "3 Weekly" && weekIndex % 3 !== 0) isValidWeek = false;
+          else if (shiftFreq === "1 Monthly" && weekIndex % 4 !== 0) isValidWeek = false;
+          else if (shiftFreq === "2 Monthly" && weekIndex % 8 !== 0) isValidWeek = false;
+          else if (shiftFreq === "3 Monthly" && weekIndex % 13 !== 0) isValidWeek = false;
+          else if (shiftFreq === "6 Monthly" && weekIndex % 26 !== 0) isValidWeek = false;
+          else if (shiftFreq === "12 Monthly" && weekIndex % 52 !== 0) isValidWeek = false;
+
+          if (isValidWeek && !recurringShiftExactKeys.has(`${dStr}|${t.start_time}|${t.end_time}`)) {
+            excludedSet.add(dStr);
+          }
+        }
+      }
+
+      t.excluded_dates = Array.from(excludedSet).sort();
+    });
+  };
+
   app.get(
     "/api/clients/:id/roster-templates",
     authenticateToken,
@@ -19242,6 +19416,9 @@ app.get("/api/health", (req, res) => {
             t.linked_shift_status = null;
           }
         });
+
+        resolveEffectiveExcludedDatesForClientTemplates(req.params.id, templates, timezone);
+
         res.json(templates);
       } catch (e: any) {
         logger.error(`API Error: ${e}`, { error: "Internal Server Error" });
@@ -20699,6 +20876,8 @@ app.get("/api/health", (req, res) => {
         const affectedStaffDates = new Set<string>();
         let clearedCount = 0;
 
+        resolveEffectiveExcludedDatesForClientTemplates(clientId, templates, timezone);
+
         db.transaction(() => {
           if (!dryRun && clearExisting) {
             const delResult = db.prepare(
@@ -20732,6 +20911,13 @@ app.get("/api/health", (req, res) => {
                 return shiftDateStr === String(t.one_off_date).split("T")[0];
               }
               if (t.day_of_week !== dayOfWeek) return false;
+              if (
+                !clearExisting &&
+                Array.isArray(t.excluded_dates) &&
+                t.excluded_dates.includes(shiftDateStr)
+              ) {
+                return false;
+              }
               const rawTStart = t.start_date ? String(t.start_date).split("T")[0] : "";
               const effectiveTStart =
                 sType === "ONGOING"
@@ -20773,17 +20959,31 @@ app.get("/api/health", (req, res) => {
               return true;
             });
 
-            // Guard against intra-template time clashes on the same calendar date
+            // Guard against intra-template time clashes on the same calendar date (if a ONE_OFF shift overlaps a recurring shift on this date, let the ONE_OFF shift take priority)
             if (todaysTemplates.length > 1) {
+              const recurringIdsOverriddenByOneOff = new Set<number>();
               for (let i = 0; i < todaysTemplates.length; i++) {
                 for (let j = i + 1; j < todaysTemplates.length; j++) {
                   const a = todaysTemplates[i];
                   const b = todaysTemplates[j];
+                  if ((a.start_time === "00:00" && a.end_time === "00:00") || (b.start_time === "00:00" && b.end_time === "00:00")) {
+                    continue;
+                  }
                   const aStartDt = getUtcTimeFromLocal(shiftDateStr, a.start_time, timezone);
                   const aEndDt = getUtcTimeFromLocal(shiftDateStr, a.end_time, timezone);
                   const bStartDt = getUtcTimeFromLocal(shiftDateStr, b.start_time, timezone);
                   const bEndDt = getUtcTimeFromLocal(shiftDateStr, b.end_time, timezone);
                   if (aStartDt < bEndDt && aEndDt > bStartDt) {
+                    const aIsOneOff = String(a.schedule_type || "ONGOING").toUpperCase() === "ONE_OFF";
+                    const bIsOneOff = String(b.schedule_type || "ONGOING").toUpperCase() === "ONE_OFF";
+                    if (aIsOneOff && !bIsOneOff && b.id) {
+                      recurringIdsOverriddenByOneOff.add(Number(b.id));
+                      continue;
+                    }
+                    if (bIsOneOff && !aIsOneOff && a.id) {
+                      recurringIdsOverriddenByOneOff.add(Number(a.id));
+                      continue;
+                    }
                     const [yStr, mStr, dStr] = shiftDateStr.split("-");
                     const formattedClashDate = `${dStr}/${mStr}/${yStr}`;
                     throw new Error(
@@ -20791,6 +20991,11 @@ app.get("/api/health", (req, res) => {
                     );
                   }
                 }
+              }
+              if (recurringIdsOverriddenByOneOff.size > 0) {
+                todaysTemplates = todaysTemplates.filter(
+                  (t: any) => !recurringIdsOverriddenByOneOff.has(Number(t.id)),
+                );
               }
             }
 
@@ -22521,6 +22726,34 @@ app.get("/api/health", (req, res) => {
             shiftId,
             linkedTemplate.id,
           );
+        } else if (oldShift && oldShift.client_id && oldShift.start_time && oldShift.end_time && startTime && endTime) {
+          // If a template-built recurring shift was moved to a different date/time on the calendar, mark its original date as excluded on the recurring card
+          const oldLocal = resolveShiftLocalDateAndTimeForTemplate(oldShift.start_time, oldShift.end_time);
+          const newLocal = resolveShiftLocalDateAndTimeForTemplate(startTime, endTime);
+          if (
+            oldLocal.shiftDateStr !== newLocal.shiftDateStr ||
+            oldLocal.localStartTime !== newLocal.localStartTime ||
+            oldLocal.localEndTime !== newLocal.localEndTime
+          ) {
+            const matchingRecurring = db
+              .prepare(
+                `SELECT id, excluded_dates_json FROM client_roster_templates
+                 WHERE client_id = ?
+                   AND UPPER(COALESCE(schedule_type, 'ONGOING')) != 'ONE_OFF'
+                   AND day_of_week = ?
+                   AND start_time = ?
+                   AND end_time = ?`,
+              )
+              .all(oldShift.client_id, oldLocal.dayOfWeek, oldLocal.localStartTime, oldLocal.localEndTime) as any[];
+            for (const rec of matchingRecurring) {
+              const exSet = new Set<string>(parseExcludedDatesJson(rec.excluded_dates_json));
+              exSet.add(oldLocal.shiftDateStr);
+              db.prepare("UPDATE client_roster_templates SET excluded_dates_json = ? WHERE id = ?").run(
+                JSON.stringify(Array.from(exSet).sort()),
+                rec.id,
+              );
+            }
+          }
         }
       } else if (action === "delete") {
         const delById = db
@@ -22531,26 +22764,46 @@ app.get("/api/health", (req, res) => {
           .run(shiftId);
 
         if (
-          delById.changes === 0 &&
           oldShift &&
-          !oldShift.batch_id &&
           oldShift.client_id &&
           oldShift.start_time &&
           oldShift.end_time
         ) {
           const oldLocal = resolveShiftLocalDateAndTimeForTemplate(oldShift.start_time, oldShift.end_time);
-          db.prepare(
-            `DELETE FROM client_roster_templates
-             WHERE id = (
-               SELECT id FROM client_roster_templates
+          if (delById.changes === 0 && !oldShift.batch_id) {
+            db.prepare(
+              `DELETE FROM client_roster_templates
+               WHERE id = (
+                 SELECT id FROM client_roster_templates
+                 WHERE client_id = ?
+                   AND UPPER(COALESCE(schedule_type, '')) = 'ONE_OFF'
+                   AND one_off_date = ?
+                   AND start_time = ?
+                   AND end_time = ?
+                 LIMIT 1
+               )`,
+            ).run(oldShift.client_id, oldLocal.shiftDateStr, oldLocal.localStartTime, oldLocal.localEndTime);
+          }
+
+          // Also record the deleted date on any matching recurring (ONGOING / FIXED) template shift so the template knows this occurrence was deleted
+          const matchingRecurring = db
+            .prepare(
+              `SELECT id, excluded_dates_json FROM client_roster_templates
                WHERE client_id = ?
-                 AND UPPER(COALESCE(schedule_type, '')) = 'ONE_OFF'
-                 AND one_off_date = ?
+                 AND UPPER(COALESCE(schedule_type, 'ONGOING')) != 'ONE_OFF'
+                 AND day_of_week = ?
                  AND start_time = ?
-                 AND end_time = ?
-               LIMIT 1
-             )`,
-          ).run(oldShift.client_id, oldLocal.shiftDateStr, oldLocal.localStartTime, oldLocal.localEndTime);
+                 AND end_time = ?`,
+            )
+            .all(oldShift.client_id, oldLocal.dayOfWeek, oldLocal.localStartTime, oldLocal.localEndTime) as any[];
+          for (const rec of matchingRecurring) {
+            const exSet = new Set<string>(parseExcludedDatesJson(rec.excluded_dates_json));
+            exSet.add(oldLocal.shiftDateStr);
+            db.prepare("UPDATE client_roster_templates SET excluded_dates_json = ? WHERE id = ?").run(
+              JSON.stringify(Array.from(exSet).sort()),
+              rec.id,
+            );
+          }
         }
       }
     } catch (syncErr) {
