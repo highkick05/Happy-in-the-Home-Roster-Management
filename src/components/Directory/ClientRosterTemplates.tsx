@@ -4015,8 +4015,8 @@ export default function ClientRosterTemplates({
                     <div
                       className={`ml-auto shrink-0 bg-[#121214] border ${cardBorderClass} rounded-lg px-2.5 py-[7px] flex flex-col transition-all duration-200 ${
                         isBottomSummaryExpanded
-                          ? 'w-fit min-w-[540px] max-w-[790px]'
-                          : 'w-fit min-w-[490px] max-w-[680px] h-[116px]'
+                          ? 'w-[780px] max-w-full h-[275px]'
+                          : 'w-[680px] max-w-full h-[116px]'
                       }`}
                     >
                       {/* Top Header Row with 3 Category Tabs */}
@@ -4066,7 +4066,7 @@ export default function ClientRosterTemplates({
                             </span>
                           </button>
 
-                          {/* Tab 3: EXPIRED FIXED */}
+                          {/* Tab 3: EXPIRED FIXED DATES */}
                           <button
                             type="button"
                             onClick={() => setRightSummaryTab('EXPIRED_FIXED')}
@@ -4076,7 +4076,7 @@ export default function ClientRosterTemplates({
                                 : 'bg-[#09090b]/70 text-zinc-400 border-white/[0.08] hover:text-zinc-200 hover:bg-white/[0.04]'
                             }`}
                           >
-                            <span>EXPIRED FIXED</span>
+                            <span>EXPIRED FIXED DATES</span>
                             <span
                               className={`text-[9px] font-mono px-1 py-0.1 rounded-full ${
                                 rightSummaryTab === 'EXPIRED_FIXED'
