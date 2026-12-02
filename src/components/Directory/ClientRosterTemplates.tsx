@@ -3507,8 +3507,8 @@ export default function ClientRosterTemplates({
           const condensedOneOffAndExpiredShifts = Array.from(dedupedByKey.values()).sort((a, b) => {
             const dateA = String(a.one_off_date || a.end_date || a.start_date || '').split('T')[0];
             const dateB = String(b.one_off_date || b.end_date || b.start_date || '').split('T')[0];
-            if (dateA !== dateB) return dateA.localeCompare(dateB);
-            return String(a.start_time || '').localeCompare(String(b.start_time || ''));
+            if (dateA !== dateB) return dateB.localeCompare(dateA);
+            return String(b.start_time || '').localeCompare(String(a.start_time || ''));
           });
 
           if (
@@ -3969,26 +3969,33 @@ export default function ClientRosterTemplates({
                     }
                   });
 
-                  const cancelledItems = cancelledShiftsInQuarter.map(t => {
-                    const { baseTotal, drawdownTotal } = getTemplateShiftOccurrenceBreakdown(t);
-                    const isBilled = Boolean(t.is_billed_cancellation);
-                    const qtrEst = isBilled ? drawdownTotal : 0;
-                    const effectiveBase = isBilled ? baseTotal : 0;
-                    totalCancelledQtrDrawdown += qtrEst;
-                    return {
-                      t,
-                      sType: 'ONE_OFF' as ScheduleType,
-                      shiftFreq: 'One-Off',
-                      qOccurrences: 1,
-                      baseTotal: effectiveBase,
-                      unbilledOriginalBase: baseTotal,
-                      unbilledOriginalDrawdown: drawdownTotal,
-                      drawdownTotal: qtrEst,
-                      qtrEst,
-                      isCancelledTabItem: true,
-                      isBilledCancellation: isBilled
-                    };
-                  });
+                  const cancelledItems = [...cancelledShiftsInQuarter]
+                    .sort((a, b) => {
+                      const dateA = String(a.one_off_date || a.start_date || '').split('T')[0];
+                      const dateB = String(b.one_off_date || b.start_date || '').split('T')[0];
+                      if (dateA !== dateB) return dateB.localeCompare(dateA);
+                      return String(b.start_time || '').localeCompare(String(a.start_time || ''));
+                    })
+                    .map(t => {
+                      const { baseTotal, drawdownTotal } = getTemplateShiftOccurrenceBreakdown(t);
+                      const isBilled = Boolean(t.is_billed_cancellation);
+                      const qtrEst = isBilled ? drawdownTotal : 0;
+                      const effectiveBase = isBilled ? baseTotal : 0;
+                      totalCancelledQtrDrawdown += qtrEst;
+                      return {
+                        t,
+                        sType: 'ONE_OFF' as ScheduleType,
+                        shiftFreq: 'One-Off',
+                        qOccurrences: 1,
+                        baseTotal: effectiveBase,
+                        unbilledOriginalBase: baseTotal,
+                        unbilledOriginalDrawdown: drawdownTotal,
+                        drawdownTotal: qtrEst,
+                        qtrEst,
+                        isCancelledTabItem: true,
+                        isBilledCancellation: isBilled
+                      };
+                    });
 
                   const activeTabItems =
                     rightSummaryTab === 'ONE_OFF'
