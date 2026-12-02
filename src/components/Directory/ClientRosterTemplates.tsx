@@ -259,6 +259,8 @@ export default function ClientRosterTemplates({
   const [updatingEffectiveDate, setUpdatingEffectiveDate] = useState(false);
   const [showRevertBuildModal, setShowRevertBuildModal] = useState(false);
   const [revertingBuild, setRevertingBuild] = useState(false);
+  const [cancelledShiftsInQuarter, setCancelledShiftsInQuarter] = useState<any[]>([]);
+  const [rightSummaryTab, setRightSummaryTab] = useState<'ONE_OFF' | 'CANCELLED' | 'EXPIRED_FIXED'>('ONE_OFF');
   const [shiftStatusSummary, setShiftStatusSummary] = useState<{
     uncompletedShiftsCount: number;
     lockedShiftsCount: number;
@@ -587,6 +589,11 @@ export default function ClientRosterTemplates({
           lastLockedShiftDateInQuarter: summaryData?.lastLockedShiftDateInQuarter || null,
           lastLockedShiftDateOverall: summaryData?.lastLockedShiftDateOverall || null
         });
+        setCancelledShiftsInQuarter(
+          Array.isArray(summaryData?.cancelledShiftsInQuarter)
+            ? summaryData.cancelledShiftsInQuarter
+            : []
+        );
       }
     } catch (e) {
       console.error(e);
@@ -3504,7 +3511,11 @@ export default function ClientRosterTemplates({
             return String(a.start_time || '').localeCompare(String(b.start_time || ''));
           });
 
-          if (!(isClientHomeCare && homeCareQuarterlySummary) && condensedOneOffAndExpiredShifts.length === 0) {
+          if (
+            !(isClientHomeCare && homeCareQuarterlySummary) &&
+            condensedOneOffAndExpiredShifts.length === 0 &&
+            cancelledShiftsInQuarter.length === 0
+          ) {
             return null;
           }
 
@@ -3909,60 +3920,203 @@ export default function ClientRosterTemplates({
                   </div>
                 )}
 
-                {/* Bottom-Right Condensed One-Off & Expired Fixed Date Shifts Panel */}
+                {/* Bottom-Right Tabbed Summary Panel: ONE-OFF | CANCELLED | EXPIRED FIXED */}
                 {(() => {
                   const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-                  let totalCondensedQtrDrawdown = 0;
-                  const enrichedItems = condensedOneOffAndExpiredShifts.map(t => {
+
+                  let totalOneOffQtrDrawdown = 0;
+                  let totalExpiredFixedQtrDrawdown = 0;
+                  let totalCancelledQtrDrawdown = 0;
+
+                  const oneOffItems: any[] = [];
+                  const expiredFixedItems: any[] = [];
+
+                  condensedOneOffAndExpiredShifts.forEach(t => {
                     const sType: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
+                    const linkedStatus =
+                      sType === 'ONE_OFF' && t.linked_shift_status
+                        ? String(t.linked_shift_status).toUpperCase()
+                        : '';
+                    // Cancelled shifts are displayed in the dedicated CANCELLED tab
+                    if (sType === 'ONE_OFF' && linkedStatus === 'CANCELLED') {
+                      return;
+                    }
                     const shiftFreq = getShiftFrequency(t);
-                    const qOccurrences = countShiftOccurrencesInRange(t, quarterWindowStart, quarterWindowEnd, shiftFreq);
+                    const qOccurrences = countShiftOccurrencesInRange(
+                      t,
+                      quarterWindowStart,
+                      quarterWindowEnd,
+                      shiftFreq
+                    );
                     const { baseTotal, drawdownTotal } = getTemplateShiftOccurrenceBreakdown(t);
                     const qtrEst = drawdownTotal * qOccurrences;
-                    totalCondensedQtrDrawdown += qtrEst;
-                    return {
+                    const itemObj = {
                       t,
                       sType,
                       shiftFreq,
                       qOccurrences,
                       baseTotal,
                       drawdownTotal,
-                      qtrEst
+                      qtrEst,
+                      isCancelledTabItem: false
+                    };
+                    if (sType === 'ONE_OFF') {
+                      totalOneOffQtrDrawdown += qtrEst;
+                      oneOffItems.push(itemObj);
+                    } else {
+                      totalExpiredFixedQtrDrawdown += qtrEst;
+                      expiredFixedItems.push(itemObj);
+                    }
+                  });
+
+                  const cancelledItems = cancelledShiftsInQuarter.map(t => {
+                    const { baseTotal, drawdownTotal } = getTemplateShiftOccurrenceBreakdown(t);
+                    const isBilled = Boolean(t.is_billed_cancellation);
+                    const qtrEst = isBilled ? drawdownTotal : 0;
+                    const effectiveBase = isBilled ? baseTotal : 0;
+                    totalCancelledQtrDrawdown += qtrEst;
+                    return {
+                      t,
+                      sType: 'ONE_OFF' as ScheduleType,
+                      shiftFreq: 'One-Off',
+                      qOccurrences: 1,
+                      baseTotal: effectiveBase,
+                      unbilledOriginalBase: baseTotal,
+                      unbilledOriginalDrawdown: drawdownTotal,
+                      drawdownTotal: qtrEst,
+                      qtrEst,
+                      isCancelledTabItem: true,
+                      isBilledCancellation: isBilled
                     };
                   });
 
+                  const activeTabItems =
+                    rightSummaryTab === 'ONE_OFF'
+                      ? oneOffItems
+                      : rightSummaryTab === 'CANCELLED'
+                      ? cancelledItems
+                      : expiredFixedItems;
+
+                  const activeTabTotalQtrDrawdown =
+                    rightSummaryTab === 'ONE_OFF'
+                      ? totalOneOffQtrDrawdown
+                      : rightSummaryTab === 'CANCELLED'
+                      ? totalCancelledQtrDrawdown
+                      : totalExpiredFixedQtrDrawdown;
+
+                  const cardBorderClass =
+                    rightSummaryTab === 'ONE_OFF'
+                      ? 'border-amber-500/30'
+                      : rightSummaryTab === 'CANCELLED'
+                      ? 'border-red-500/30'
+                      : 'border-purple-500/30';
+
                   return (
                     <div
-                      className={`ml-auto shrink-0 bg-[#121214] border border-amber-500/30 rounded-lg px-2.5 py-[7px] flex flex-col transition-all duration-200 ${
+                      className={`ml-auto shrink-0 bg-[#121214] border ${cardBorderClass} rounded-lg px-2.5 py-[7px] flex flex-col transition-all duration-200 ${
                         isBottomSummaryExpanded
-                          ? 'w-fit min-w-[520px] max-w-[780px]'
-                          : 'w-fit min-w-[460px] max-w-[650px] h-[116px]'
+                          ? 'w-fit min-w-[540px] max-w-[790px]'
+                          : 'w-fit min-w-[490px] max-w-[680px] h-[116px]'
                       }`}
                     >
-                      {/* Top Header Row */}
-                      <div className="flex items-center justify-between gap-3 mb-1 pb-0.5 border-b border-white/[0.06] shrink-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-200 truncate">
-                            ONE-OFF &amp; EXPIRED FIXED SHIFTS ({activeQuarter.shortLabel})
-                          </span>
-                          <span className="text-[9.5px] font-mono font-semibold px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
-                            {enrichedItems.length} {enrichedItems.length === 1 ? 'SHIFT' : 'SHIFTS'}
-                          </span>
+                      {/* Top Header Row with 3 Category Tabs */}
+                      <div className="flex items-center justify-between gap-2.5 mb-1 pb-1 border-b border-white/[0.06] shrink-0">
+                        <div className="flex items-center gap-1 min-w-0">
+                          {/* Tab 1: ONE-OFF */}
+                          <button
+                            type="button"
+                            onClick={() => setRightSummaryTab('ONE_OFF')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                              rightSummaryTab === 'ONE_OFF'
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-sm'
+                                : 'bg-[#09090b]/70 text-zinc-400 border-white/[0.08] hover:text-zinc-200 hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            <span>ONE-OFF</span>
+                            <span
+                              className={`text-[9px] font-mono px-1 py-0.1 rounded-full ${
+                                rightSummaryTab === 'ONE_OFF'
+                                  ? 'bg-amber-500/25 text-amber-200'
+                                  : 'bg-zinc-800 text-zinc-400'
+                              }`}
+                            >
+                              {oneOffItems.length}
+                            </span>
+                          </button>
+
+                          {/* Tab 2: CANCELLED */}
+                          <button
+                            type="button"
+                            onClick={() => setRightSummaryTab('CANCELLED')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                              rightSummaryTab === 'CANCELLED'
+                                ? 'bg-red-500/20 text-red-300 border-red-500/40 shadow-sm'
+                                : 'bg-[#09090b]/70 text-zinc-400 border-white/[0.08] hover:text-zinc-200 hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            <span>CANCELLED</span>
+                            <span
+                              className={`text-[9px] font-mono px-1 py-0.1 rounded-full ${
+                                rightSummaryTab === 'CANCELLED'
+                                  ? 'bg-red-500/25 text-red-200'
+                                  : 'bg-zinc-800 text-zinc-400'
+                              }`}
+                            >
+                              {cancelledItems.length}
+                            </span>
+                          </button>
+
+                          {/* Tab 3: EXPIRED FIXED */}
+                          <button
+                            type="button"
+                            onClick={() => setRightSummaryTab('EXPIRED_FIXED')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                              rightSummaryTab === 'EXPIRED_FIXED'
+                                ? 'bg-purple-500/20 text-purple-300 border-purple-500/40 shadow-sm'
+                                : 'bg-[#09090b]/70 text-zinc-400 border-white/[0.08] hover:text-zinc-200 hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            <span>EXPIRED FIXED</span>
+                            <span
+                              className={`text-[9px] font-mono px-1 py-0.1 rounded-full ${
+                                rightSummaryTab === 'EXPIRED_FIXED'
+                                  ? 'bg-purple-500/25 text-purple-200'
+                                  : 'bg-zinc-800 text-zinc-400'
+                              }`}
+                            >
+                              {expiredFixedItems.length}
+                            </span>
+                          </button>
                         </div>
+
                         {isClientHomeCare && (
                           <div className="text-right shrink-0">
-                            <span className="text-[9.5px] uppercase tracking-wider text-zinc-500 mr-1">Qtr Est:</span>
-                            <span className="text-[11.5px] font-bold font-mono text-amber-300">
-                              {formatCurrency(totalCondensedQtrDrawdown)}
+                            <span className="text-[9.5px] uppercase tracking-wider text-zinc-500 mr-1">
+                              {rightSummaryTab === 'CANCELLED' ? 'Billed Qtr Est:' : 'Qtr Est:'}
+                            </span>
+                            <span
+                              className={`text-[11.5px] font-bold font-mono ${
+                                rightSummaryTab === 'ONE_OFF'
+                                  ? 'text-amber-300'
+                                  : rightSummaryTab === 'CANCELLED'
+                                  ? 'text-red-300'
+                                  : 'text-purple-300'
+                              }`}
+                            >
+                              {formatCurrency(activeTabTotalQtrDrawdown)}
                             </span>
                           </div>
                         )}
                       </div>
 
                       {/* Condensed / Expanded Scrollable List */}
-                      {enrichedItems.length === 0 ? (
+                      {activeTabItems.length === 0 ? (
                         <div className="flex-1 flex items-center justify-center text-[10.5px] text-zinc-500 italic py-2">
-                          No one-off or expired fixed-date shifts in {activeQuarter.shortLabel}.
+                          {rightSummaryTab === 'ONE_OFF'
+                            ? `No one-off shifts in ${activeQuarter.shortLabel}.`
+                            : rightSummaryTab === 'CANCELLED'
+                            ? `No cancelled shifts in ${activeQuarter.shortLabel}.`
+                            : `No expired fixed-date shifts in ${activeQuarter.shortLabel}.`}
                         </div>
                       ) : (
                         <div
@@ -3970,16 +4124,28 @@ export default function ClientRosterTemplates({
                             isBottomSummaryExpanded ? 'max-h-[245px]' : 'max-h-[82px]'
                           }`}
                         >
-                          {enrichedItems.map(({ t, sType, shiftFreq, qOccurrences, baseTotal, qtrEst }) => {
+                          {activeTabItems.map((item: any) => {
+                            const {
+                              t,
+                              sType,
+                              shiftFreq,
+                              qOccurrences,
+                              baseTotal,
+                              qtrEst,
+                              isCancelledTabItem,
+                              isBilledCancellation,
+                              unbilledOriginalDrawdown
+                            } = item;
                             const linkedStatus =
                               sType === 'ONE_OFF' && t.linked_shift_status
                                 ? String(t.linked_shift_status).toUpperCase()
                                 : '';
                             const isOneOffLocked =
-                              sType === 'ONE_OFF' &&
-                              (linkedStatus === 'COMPLETED' ||
-                                linkedStatus === 'IN_PROGRESS' ||
-                                linkedStatus === 'CANCELLED');
+                              isCancelledTabItem ||
+                              (sType === 'ONE_OFF' &&
+                                (linkedStatus === 'COMPLETED' ||
+                                  linkedStatus === 'IN_PROGRESS' ||
+                                  linkedStatus === 'CANCELLED'));
                             const isTimelessManualInvoice =
                               Boolean(t.is_manual_invoice) && t.start_time === '00:00' && t.end_time === '00:00';
                             const staffDisplayName =
@@ -4014,11 +4180,27 @@ export default function ClientRosterTemplates({
                             return (
                               <div
                                 key={t.id}
-                                className="flex items-center justify-between gap-3 px-2 py-1 rounded bg-[#09090b] border border-white/[0.08] hover:border-amber-500/40 transition-colors text-[10.5px]"
+                                className="flex items-center justify-between gap-3 px-2 py-1 rounded bg-[#09090b] border border-white/[0.08] hover:border-white/[0.2] transition-colors text-[10.5px]"
                               >
                                 {/* Left: Schedule Badge + Time + Staff + Service */}
                                 <div className="flex items-center gap-1.5 min-w-0">
-                                  {sType === 'ONE_OFF' ? (
+                                  {isCancelledTabItem ? (
+                                    <span
+                                      className={`text-[9px] font-semibold uppercase px-1.5 py-[2px] rounded border leading-none shrink-0 ${
+                                        t.was_recurring_shift
+                                          ? 'bg-red-500/15 text-red-300 border-red-500/30'
+                                          : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                      }`}
+                                      title={
+                                        t.was_recurring_shift
+                                          ? 'Cancelled Recurring Shift'
+                                          : 'Cancelled One-Off Shift'
+                                      }
+                                    >
+                                      {t.was_recurring_shift ? 'RECURRING' : 'ONCE OFF'}{' '}
+                                      {t.one_off_date ? `• ${dayLabel} ${formatShortDate(t.one_off_date)}` : `• ${dayLabel}`}
+                                    </span>
+                                  ) : sType === 'ONE_OFF' ? (
                                     <span className="text-[9px] font-semibold uppercase px-1.5 py-[2px] rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 leading-none shrink-0">
                                       ONCE OFF {t.one_off_date ? `• ${dayLabel} ${formatShortDate(t.one_off_date)}` : `• ${dayLabel}`}
                                     </span>
@@ -4091,28 +4273,51 @@ export default function ClientRosterTemplates({
                                     </span>
                                   )}
 
-                                  {linkedStatus && (
+                                  {isCancelledTabItem ? (
                                     <span
                                       className={`text-[8.5px] font-mono font-semibold uppercase px-1 py-[2px] rounded border leading-none ${
-                                        linkedStatus === 'COMPLETED' || linkedStatus === 'IN_PROGRESS'
-                                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                                          : linkedStatus === 'PUBLISHED'
-                                          ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
-                                          : linkedStatus === 'CANCELLED'
+                                        isBilledCancellation
                                           ? 'bg-red-500/15 text-red-300 border-red-500/30'
-                                          : 'bg-zinc-700/40 text-zinc-300 border-white/[0.12]'
+                                          : 'bg-zinc-800/80 text-zinc-400 border-white/[0.12]'
                                       }`}
-                                      title={`Calendar Shift Status: ${linkedStatus}`}
+                                      title={
+                                        isBilledCancellation
+                                          ? 'Cancelled with < 24 hours notice (Invoiced & charged to funding)'
+                                          : 'Cancelled with > 24 hours notice (No charge to funding)'
+                                      }
                                     >
-                                      {linkedStatus === 'IN_PROGRESS' ? 'IN PROG' : linkedStatus}
-                                      {isOneOffLocked ? ' 🔒' : ''}
+                                      {isBilledCancellation ? 'CANCELLED (<24H) 🔒' : 'CANCELLED (>24H)'}
                                     </span>
+                                  ) : (
+                                    linkedStatus && (
+                                      <span
+                                        className={`text-[8.5px] font-mono font-semibold uppercase px-1 py-[2px] rounded border leading-none ${
+                                          linkedStatus === 'COMPLETED' || linkedStatus === 'IN_PROGRESS'
+                                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                            : linkedStatus === 'PUBLISHED'
+                                            ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                            : linkedStatus === 'CANCELLED'
+                                            ? 'bg-red-500/15 text-red-300 border-red-500/30'
+                                            : 'bg-zinc-700/40 text-zinc-300 border-white/[0.12]'
+                                        }`}
+                                        title={`Calendar Shift Status: ${linkedStatus}`}
+                                      >
+                                        {linkedStatus === 'IN_PROGRESS' ? 'IN PROG' : linkedStatus}
+                                        {isOneOffLocked ? ' 🔒' : ''}
+                                      </span>
+                                    )
                                   )}
 
                                   <span
-                                    className="text-[10px] font-mono font-semibold text-brand-teal shrink-0"
+                                    className={`text-[10px] font-mono font-semibold shrink-0 ${
+                                      isCancelledTabItem && !isBilledCancellation
+                                        ? 'text-zinc-500'
+                                        : 'text-brand-teal'
+                                    }`}
                                     title={
-                                      isClientHomeCare
+                                      isCancelledTabItem && !isBilledCancellation
+                                        ? `> 24h Notice Given — No Charge ($0.00 billed • Normal shift value: ${formatCurrency(unbilledOriginalDrawdown || 0)})`
+                                        : isClientHomeCare
                                         ? `Base: ${formatCurrency(baseTotal)} • ${qOccurrences} shift${qOccurrences === 1 ? '' : 's'} in ${activeQuarter.shortLabel} • Qtr Est (incl. fees): ${formatCurrency(qtrEst)}`
                                         : `Shift Value: ${formatCurrency(baseTotal)}`
                                     }
@@ -4120,7 +4325,7 @@ export default function ClientRosterTemplates({
                                     {formatCurrency(isClientHomeCare ? qtrEst : baseTotal)}
                                   </span>
 
-                                  {!isViewingHistorical && user?.role === 'ADMIN' && (
+                                  {!isCancelledTabItem && !isViewingHistorical && user?.role === 'ADMIN' && (
                                     <div className="flex items-center gap-0.5 pl-0.5 border-l border-white/[0.08]">
                                       <button
                                         type="button"

@@ -20417,12 +20417,79 @@ app.get("/api/health", (req, res) => {
           }
         }
 
+        const cancelledShiftsRaw = db
+          .prepare(
+            `SELECT s.id, s.client_id, s.staff_id, s.start_time, s.end_time, s.status, s.batch_id, s.notes, s.services_json, s.custom_staff_name,
+                    u.first_name AS staff_first_name, u.last_name AS staff_last_name,
+                    srv.name AS service_name,
+                    CASE WHEN EXISTS (SELECT 1 FROM invoices i WHERE i.shift_id = s.id OR i.merged_into_shift_id = s.id) THEN 1 ELSE 0 END AS has_invoice
+             FROM shifts s
+             LEFT JOIN users u ON s.staff_id = u.id
+             LEFT JOIN services srv ON s.service_id = srv.id
+             WHERE s.client_id = ?
+               AND UPPER(COALESCE(s.status, '')) = 'CANCELLED'
+               AND COALESCE(s.notes, '') != 'Manually generated invoice'
+             ORDER BY s.start_time ASC`,
+          )
+          .all(clientId) as any[];
+
+        const cancelledShiftsInQuarter: any[] = [];
+        for (const s of cancelledShiftsRaw) {
+          if (!s.start_time || !s.end_time) continue;
+          try {
+            const startDt = new Date(s.start_time);
+            const endDt = new Date(s.end_time);
+            const shiftDateStr = formatInTimeZone(startDt, timezone, "yyyy-MM-dd");
+            if (quarterStart && shiftDateStr < quarterStart) continue;
+            if (quarterEnd && shiftDateStr > quarterEnd) continue;
+            const localStartTime = formatInTimeZone(startDt, timezone, "HH:mm");
+            const localEndTime = formatInTimeZone(endDt, timezone, "HH:mm");
+            const dayOfWeek = new Date(`${shiftDateStr}T12:00:00Z`).getUTCDay();
+            const shiftHours = Math.max(0, (endDt.getTime() - startDt.getTime()) / (1000 * 60 * 60));
+            const cleanServicesJson = buildCleanTemplateServicesJsonFromShift(
+              s.services_json || "[]",
+              shiftHours,
+            );
+            let servicesData: any[] = [];
+            try {
+              servicesData = JSON.parse(cleanServicesJson);
+            } catch {
+              servicesData = [];
+            }
+
+            cancelledShiftsInQuarter.push({
+              id: `cancelled_shift_${s.id}`,
+              source_shift_id: s.id,
+              client_id: s.client_id,
+              staff_id: s.staff_id,
+              staff_first_name: s.staff_first_name || null,
+              staff_last_name: s.staff_last_name || null,
+              custom_staff_name: s.custom_staff_name || null,
+              service_name: s.service_name || null,
+              day_of_week: dayOfWeek,
+              start_time: localStartTime,
+              end_time: localEndTime,
+              schedule_type: "ONE_OFF",
+              one_off_date: shiftDateStr,
+              start_date: shiftDateStr,
+              end_date: shiftDateStr,
+              frequency: "One-Off",
+              services_json: cleanServicesJson,
+              servicesData,
+              linked_shift_status: "CANCELLED",
+              is_billed_cancellation: Number(s.has_invoice) === 1,
+              was_recurring_shift: Boolean(s.batch_id),
+            });
+          } catch {}
+        }
+
         res.json({
           uncompletedShiftsCount: Number(uncompletedRow?.cnt) || 0,
           lockedShiftsCount: lockedShifts.length,
           lockedShiftsInQuarterCount,
           lastLockedShiftDateInQuarter,
           lastLockedShiftDateOverall,
+          cancelledShiftsInQuarter,
         });
       } catch (e: any) {
         logger.error(`API Error fetching shift status summary: ${e}`, { error: "Internal Server Error" });
