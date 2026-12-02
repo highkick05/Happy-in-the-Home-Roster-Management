@@ -10,7 +10,8 @@ import { toZonedTime, fromZonedTime } from 'date-fns-tz';
 import { enUS } from 'date-fns/locale/en-US';
 import 'react-big-calendar/lib/css/react-big-calendar.css';
 import 'react-big-calendar/lib/addons/dragAndDrop/styles.css';
-import { Plus, Maximize, Minimize, Bed, Star, Copy, Printer, Clock, User, Briefcase, Pill, HeartHandshake, Compass, Car, Users, Utensils, Sparkles, ShoppingBag, ShoppingCart, Flower2, Activity, GraduationCap, Users2, Check, ChevronDown, X, Calendar as CalendarIcon } from 'lucide-react';
+import { Plus, Maximize, Minimize, Bed, Star, Copy, Printer, Clock, User, Briefcase, Pill, HeartHandshake, Compass, Car, Users, Utensils, Sparkles, ShoppingBag, ShoppingCart, Flower2, Activity, GraduationCap, Users2, Check, ChevronDown, X, Calendar as CalendarIcon, DollarSign } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import AddShiftModal from './AddShiftModal';
 import ShiftDetailsModal from './ShiftDetailsModal';
@@ -210,6 +211,7 @@ export default function RosterCalendar() {
   const [groupBy, setGroupBy] = useLocalStorage<'STAFF' | 'CLIENT'>('roster_group_by', 'STAFF');
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [rosterBuilderClient, setRosterBuilderClient] = useState<any | null>(null);
+  const navigate = useNavigate();
 
   const [isClientDropdownOpen, setIsClientDropdownOpen] = useState(false);
   const [isStaffDropdownOpen, setIsStaffDropdownOpen] = useState(false);
@@ -1577,22 +1579,38 @@ export default function RosterCalendar() {
             />
           </div>
 
-          {/* Top-Right Shortcut Icon to Client's Current Roster Builder Template */}
+          {/* Top-Right Shortcut Icons: Client Budget Page & Client Roster Builder Template */}
           {user?.role === 'ADMIN' && !multiSelectMode && resolvedRosterClient && (
-            <button
-              type="button"
-              onMouseDown={(e) => e.stopPropagation()}
-              onTouchStart={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                setRosterBuilderClient(resolvedRosterClient);
-              }}
-              title={`Open Roster Builder Template — ${ `${resolvedRosterClient.first_name || ''} ${resolvedRosterClient.last_name || ''}`.trim() || 'Client' }`}
-              className="absolute top-[2px] right-[3px] z-10 w-[16px] h-[15px] rounded-[4px] bg-white/70 hover:bg-brand-teal hover:text-black text-slate-900 border border-white/60 hover:border-brand-teal backdrop-blur-[2px] flex items-center justify-center shadow-xs transition-all duration-150 cursor-pointer active:scale-95"
-            >
-              <CalendarIcon className="w-[10px] h-[10px] stroke-[2.5]" />
-            </button>
+            <div className="absolute top-[2px] right-[3px] z-10 flex items-center gap-[2px]">
+              <button
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  navigate(`/clients/${resolvedRosterClient.id}/budget`);
+                }}
+                title={`Open Client Budget — ${ `${resolvedRosterClient.first_name || ''} ${resolvedRosterClient.last_name || ''}`.trim() || 'Client' }`}
+                className="w-[16px] h-[15px] rounded-[4px] bg-white/70 hover:bg-emerald-500 hover:text-black text-slate-900 border border-white/60 hover:border-emerald-500 backdrop-blur-[2px] flex items-center justify-center shadow-xs transition-all duration-150 cursor-pointer active:scale-95"
+              >
+                <DollarSign className="w-[10px] h-[10px] stroke-[2.5]" />
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setRosterBuilderClient(resolvedRosterClient);
+                }}
+                title={`Open Roster Builder Template — ${ `${resolvedRosterClient.first_name || ''} ${resolvedRosterClient.last_name || ''}`.trim() || 'Client' }`}
+                className="w-[16px] h-[15px] rounded-[4px] bg-white/70 hover:bg-brand-teal hover:text-black text-slate-900 border border-white/60 hover:border-brand-teal backdrop-blur-[2px] flex items-center justify-center shadow-xs transition-all duration-150 cursor-pointer active:scale-95"
+              >
+                <CalendarIcon className="w-[10px] h-[10px] stroke-[2.5]" />
+              </button>
+            </div>
           )}
 
           {event.isRespiteWrapper && (
