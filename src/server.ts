@@ -20069,11 +20069,13 @@ app.get("/api/health", (req, res) => {
       try {
         const { templateName } = req.query;
         if (!templateName || templateName === "ALL") {
-          db.prepare("DELETE FROM client_roster_templates WHERE client_id = ?").run(req.params.id);
+          db.prepare(
+            "DELETE FROM client_roster_templates WHERE client_id = ? AND UPPER(COALESCE(schedule_type, 'ONGOING')) != 'ONE_OFF'",
+          ).run(req.params.id);
           db.prepare("DELETE FROM client_template_settings WHERE client_id = ?").run(req.params.id);
         } else {
           db.prepare(
-            "DELETE FROM client_roster_templates WHERE client_id = ? AND template_name = ?",
+            "DELETE FROM client_roster_templates WHERE client_id = ? AND template_name = ? AND UPPER(COALESCE(schedule_type, 'ONGOING')) != 'ONE_OFF'",
           ).run(req.params.id, templateName);
           db.prepare(
             "DELETE FROM client_template_settings WHERE client_id = ? AND template_name = ?",

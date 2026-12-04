@@ -259,6 +259,8 @@ export default function ClientRosterTemplates({
   const [updatingEffectiveDate, setUpdatingEffectiveDate] = useState(false);
   const [showRevertBuildModal, setShowRevertBuildModal] = useState(false);
   const [revertingBuild, setRevertingBuild] = useState(false);
+  const [showClearTemplateModal, setShowClearTemplateModal] = useState(false);
+  const [clearingTemplate, setClearingTemplate] = useState(false);
   const [cancelledShiftsInQuarter, setCancelledShiftsInQuarter] = useState<any[]>([]);
   const [rightSummaryTab, setRightSummaryTab] = useState<'ONE_OFF' | 'CANCELLED' | 'EXPIRED_FIXED'>('ONE_OFF');
   const [shiftStatusSummary, setShiftStatusSummary] = useState<{
@@ -828,7 +830,7 @@ export default function ClientRosterTemplates({
       return targetDate >= rangeStartStr && targetDate <= rangeEndStr ? 1 : 0;
     }
 
-    const rawStart = sType === 'FIXED' && t.start_date ? String(t.start_date).split('T')[0] : '';
+    const rawStart = (sType === 'FIXED' || sType === 'ONGOING') && t.start_date ? String(t.start_date).split('T')[0] : '';
     const rawEnd = sType === 'FIXED' && t.end_date ? String(t.end_date).split('T')[0] : '';
     const effectiveStartStr = rawStart && rawStart > rangeStartStr ? rawStart : rangeStartStr;
     const effectiveEndStr = rawEnd && rawEnd < rangeEndStr ? rawEnd : rangeEndStr;
@@ -900,7 +902,7 @@ export default function ClientRosterTemplates({
     }
 
     if (!rangeStartStr || !rangeEndStr || rangeStartStr > rangeEndStr) return [];
-    const rawStart = sType === 'FIXED' && t.start_date ? String(t.start_date).split('T')[0] : '';
+    const rawStart = (sType === 'FIXED' || sType === 'ONGOING') && t.start_date ? String(t.start_date).split('T')[0] : '';
     const rawEnd = sType === 'FIXED' && t.end_date ? String(t.end_date).split('T')[0] : '';
     const effectiveStartStr = rawStart && rawStart > rangeStartStr ? rawStart : rangeStartStr;
     const effectiveEndStr = rawEnd && rawEnd < rangeEndStr ? rawEnd : rangeEndStr;
@@ -946,10 +948,18 @@ export default function ClientRosterTemplates({
     return dates;
   };
 
-  // Helper to identify timeless/manual-invoice billing cards that should not participate in shift time-clash checks
+  // Helper to identify timeless/manual-invoice or cancelled one-off cards that should not participate in shift time-clash checks
   const isNonClashingBillingCard = (t: any): boolean => {
     if (!t) return false;
-    return Boolean(t.is_manual_invoice) || (t.start_time === '00:00' && t.end_time === '00:00');
+    if (Boolean(t.is_manual_invoice) || (t.start_time === '00:00' && t.end_time === '00:00')) {
+      return true;
+    }
+    const sType = String(t.schedule_type || 'ONGOING').toUpperCase();
+    const linkedStatus = t.linked_shift_status ? String(t.linked_shift_status).toUpperCase() : '';
+    if (sType === 'ONE_OFF' && linkedStatus === 'CANCELLED') {
+      return true;
+    }
+    return false;
   };
 
   // Helper to check if two HH:mm time intervals overlap
@@ -1012,28 +1022,16 @@ export default function ClientRosterTemplates({
     const freqA = shiftA.frequency || getShiftFrequency(shiftA);
     const freqB = shiftB.frequency || getShiftFrequency(shiftB);
 
-    const sTypeA: ScheduleType = (shiftA.schedule_type as ScheduleType) || 'ONGOING';
-    const sTypeB: ScheduleType = (shiftB.schedule_type as ScheduleType) || 'ONGOING';
     const rawStartA = shiftA.start_date ? String(shiftA.start_date).split('T')[0] : '';
     const rawStartB = shiftB.start_date ? String(shiftB.start_date).split('T')[0] : '';
 
     const normalizedA = {
       ...shiftA,
-      start_date:
-        sTypeA === 'ONGOING'
-          ? rawStartA && rawStartA > baseStartStr && rawStartA <= baseEndStr
-            ? rawStartA
-            : baseStartStr
-          : rawStartA || baseStartStr
+      start_date: rawStartA && rawStartA > baseStartStr ? rawStartA : baseStartStr
     };
     const normalizedB = {
       ...shiftB,
-      start_date:
-        sTypeB === 'ONGOING'
-          ? rawStartB && rawStartB > baseStartStr && rawStartB <= baseEndStr
-            ? rawStartB
-            : baseStartStr
-          : rawStartB || baseStartStr
+      start_date: rawStartB && rawStartB > baseStartStr ? rawStartB : baseStartStr
     };
 
     const datesA = getShiftOccurrenceDatesInRange(normalizedA, evalStart, evalEnd, freqA);
@@ -1983,7 +1981,11 @@ export default function ClientRosterTemplates({
       overlappingDates: string[];
     }> = [];
 
-    if (!baseStartStr || !baseEndStr || baseStartStr > baseEndStr) {
+    // Never flag past dates (< todayStr) as template shift clashes
+    const effectiveBaseStart =
+      todayStr && baseStartStr < todayStr ? todayStr : baseStartStr;
+
+    if (!effectiveBaseStart || !baseEndStr || effectiveBaseStart > baseEndStr) {
       return { byShiftId, pairs };
     }
 
@@ -1992,11 +1994,14 @@ export default function ClientRosterTemplates({
       const sType: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
       if (sType === 'ONE_OFF' && t.one_off_date) {
         const oneOffYmd = String(t.one_off_date).split('T')[0];
-        if (oneOffYmd < baseStartStr || oneOffYmd > baseEndStr) return false;
+        if (oneOffYmd < effectiveBaseStart || oneOffYmd > baseEndStr) return false;
       } else if (sType === 'FIXED') {
         const rawStart = t.start_date ? String(t.start_date).split('T')[0] : '';
         const rawEnd = t.end_date ? String(t.end_date).split('T')[0] : '';
-        if (rawEnd && rawEnd < baseStartStr) return false;
+        if (rawEnd && rawEnd < effectiveBaseStart) return false;
+        if (rawStart && rawStart > baseEndStr) return false;
+      } else if (sType === 'ONGOING') {
+        const rawStart = t.start_date ? String(t.start_date).split('T')[0] : '';
         if (rawStart && rawStart > baseEndStr) return false;
       }
       return true;
@@ -2006,7 +2011,12 @@ export default function ClientRosterTemplates({
       for (let j = i + 1; j < activeWindowShifts.length; j++) {
         const sA = activeWindowShifts[i];
         const sB = activeWindowShifts[j];
-        const overlappingDates = getOverlappingDatesBetweenTemplateShifts(sA, sB, baseStartStr, baseEndStr);
+        const overlappingDates = getOverlappingDatesBetweenTemplateShifts(
+          sA,
+          sB,
+          effectiveBaseStart,
+          baseEndStr
+        );
         if (overlappingDates.length > 0) {
           if (!byShiftId[sA.id]) byShiftId[sA.id] = [];
           if (!byShiftId[sB.id]) byShiftId[sB.id] = [];
@@ -2036,7 +2046,8 @@ export default function ClientRosterTemplates({
     currentTemplateList,
     resolvedEffectiveStartDateStr,
     homeCareQuarterlySummary,
-    activeQuarter.endDateStr
+    activeQuarter.endDateStr,
+    todayStr
   ]);
 
   // Live clash check scoped specifically to the Run Builder modal's selected build window [generateStartDate, generateEndDate]
@@ -2056,7 +2067,8 @@ export default function ClientRosterTemplates({
     generateEndDate,
     resolvedEffectiveStartDateStr,
     homeCareQuarterlySummary,
-    activeQuarter.endDateStr
+    activeQuarter.endDateStr,
+    todayStr
   ]);
 
   // Live clash check inside the + Add Shift / Edit Shift modal
@@ -2073,18 +2085,34 @@ export default function ClientRosterTemplates({
       homeCareQuarterlySummary?.templateEffectiveEndStr ||
       activeQuarter.endDateStr;
 
-    const modalEvalStart =
+    const rawModalStart =
       scheduleType === 'ONE_OFF' && shiftOneOffDate
         ? shiftOneOffDate
-        : scheduleType === 'FIXED' && shiftStartDate
+        : scheduleType !== 'ONE_OFF' && shiftStartDate
         ? shiftStartDate
         : qStart;
-    const modalEvalEnd =
+
+    // Never evaluate clashes on past dates (< todayStr)
+    const modalEvalStart =
+      todayStr && rawModalStart < todayStr ? todayStr : rawModalStart;
+
+    let modalEvalEnd =
       scheduleType === 'ONE_OFF' && shiftOneOffDate
         ? shiftOneOffDate
         : scheduleType === 'FIXED' && shiftEndDate
         ? shiftEndDate
         : qEnd;
+
+    // If an ONGOING shift starts after the currently viewed quarter's end date, still evaluate a 90-day window from its start date
+    if (scheduleType === 'ONGOING' && modalEvalStart && modalEvalEnd && modalEvalStart > modalEvalEnd) {
+      const [sy, sm, sd] = modalEvalStart.split('-').map(Number);
+      const futureEndD = new Date(sy, sm - 1, sd + 90, 12, 0, 0);
+      modalEvalEnd = `${futureEndD.getFullYear()}-${String(futureEndD.getMonth() + 1).padStart(2, '0')}-${String(futureEndD.getDate()).padStart(2, '0')}`;
+    }
+
+    if (!modalEvalStart || !modalEvalEnd || modalEvalStart > modalEvalEnd) {
+      return [];
+    }
 
     const clashes: Array<{
       dayOfWeek: number;
@@ -2145,7 +2173,8 @@ export default function ClientRosterTemplates({
     resolvedEffectiveStartDateStr,
     homeCareQuarterlySummary,
     viewedTemplateObj,
-    activeQuarter.endDateStr
+    activeQuarter.endDateStr,
+    todayStr
   ]);
 
   const handleAddServiceEntry = () => {
@@ -2478,9 +2507,13 @@ export default function ClientRosterTemplates({
     }
   };
 
-  const handleClearTemplate = async () => {
+  const handleClearTemplate = () => {
+    setShowClearTemplateModal(true);
+  };
+
+  const handleConfirmClearTemplate = async () => {
     const targetName = viewedTemplateObj?.template_name || activeTemplateName || 'Default Template';
-    if (!confirm(`Are you sure you want to clear all template shifts in "${targetName}"?`)) return;
+    setClearingTemplate(true);
     try {
       const res = await fetch(
         `/api/clients/${clientId}/roster-templates/clear?templateName=${encodeURIComponent(targetName)}`,
@@ -2490,7 +2523,8 @@ export default function ClientRosterTemplates({
         }
       );
       if (res.ok) {
-        fetchData();
+        setShowClearTemplateModal(false);
+        await fetchData();
         setDaysOfWeek([]);
         setStartTime('09:00');
         setEndTime('17:00');
@@ -2499,6 +2533,8 @@ export default function ClientRosterTemplates({
       }
     } catch (e) {
       console.error(e);
+    } finally {
+      setClearingTemplate(false);
     }
   };
 
@@ -2900,17 +2936,17 @@ export default function ClientRosterTemplates({
                     <span className="magazine-day-header text-black text-[13.5px] tracking-[0.06em]">
                       {activeQuarter.shortLabel} ({activeQuarter.displayRange})
                     </span>
-                    {!isCurrentRealTimeQuarter && (
-                      <span
-                        className={`text-[10px] magazine-day-header tracking-[0.06em] px-1.5 py-0.5 rounded uppercase ${
-                          isPastQuarter
-                            ? 'bg-black text-white'
-                            : 'bg-amber-400 text-black border border-black/20'
-                        }`}
-                      >
-                        {isPastQuarter ? 'PAST' : 'UPCOMING'}
-                      </span>
-                    )}
+                    <span
+                      className={`text-[10px] magazine-day-header tracking-[0.06em] px-1.5 py-0.5 rounded uppercase ${
+                        isCurrentRealTimeQuarter
+                          ? 'bg-emerald-500 text-black border border-black/20'
+                          : isPastQuarter
+                          ? 'bg-black text-white'
+                          : 'bg-amber-400 text-black border border-black/20'
+                      }`}
+                    >
+                      {isCurrentRealTimeQuarter ? 'CURRENT' : isPastQuarter ? 'PAST' : 'UPCOMING'}
+                    </span>
                     <ChevronDown className="w-3.5 h-3.5 text-black stroke-[2.5]" />
                   </button>
                   <button
@@ -3064,7 +3100,23 @@ export default function ClientRosterTemplates({
             )}
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
+            {user?.role === 'ADMIN' && !isViewingHistorical && (
+              <button
+                type="button"
+                onClick={handleClearTemplate}
+                disabled={
+                  !currentTemplateList.some(
+                    t => String(t.schedule_type || 'ONGOING').toUpperCase() !== 'ONE_OFF'
+                  )
+                }
+                className="px-3 py-1 bg-red-500/10 text-red-400 hover:bg-red-500/20 disabled:opacity-40 disabled:cursor-not-allowed rounded-md text-xs font-medium border border-red-500/20 transition-colors flex items-center gap-1.5 cursor-pointer"
+                title="Clear all Monday - Sunday shift cards in this template"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Clear Template
+              </button>
+            )}
             {onToggleMaximize && (
               <button
                 type="button"
@@ -4451,17 +4503,6 @@ export default function ClientRosterTemplates({
                       <Calendar className="w-3.5 h-3.5 mr-1" />
                       Run Builder
                     </button>
-
-                    {/* 3. Clear All (between Run Builder and Revert Build) */}
-                    {currentTemplateList.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleClearTemplate}
-                        className="px-3 py-1 bg-red-500/10 text-red-400 hover:bg-red-500/20 rounded-md text-xs font-medium border border-red-500/20 transition-colors flex items-center cursor-pointer"
-                      >
-                        Clear All
-                      </button>
-                    )}
                   </>
                 )}
 
@@ -5545,6 +5586,66 @@ export default function ClientRosterTemplates({
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   {revertingBuild ? 'Reverting Build...' : 'Confirm & Revert Uncompleted Shifts'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Clear Template Confirmation Modal */}
+      {showClearTemplateModal && createPortal(
+        <div
+          className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[9999] flex items-center justify-center p-4"
+          onClick={() => !clearingTemplate && setShowClearTemplateModal(false)}
+        >
+          <div
+            className="bg-[#09090b] border border-red-500/30 rounded-xl shadow-2xl max-w-md w-full overflow-hidden"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-white/[0.08] bg-[#121214] flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-red-500/15 border border-red-500/30 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4 h-4 text-red-400" />
+                </div>
+                <h3 className="text-base font-semibold text-white">Clear Template</h3>
+              </div>
+              <button
+                type="button"
+                disabled={clearingTemplate}
+                onClick={() => setShowClearTemplateModal(false)}
+                className="text-zinc-500 hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-5">
+              <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-3.5 text-xs text-zinc-200 leading-relaxed flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <p>
+                  ALL Monday - Sunday shift cards in this Roster Builder template will be deleted. Are you sure you want to do this?
+                </p>
+              </div>
+
+              <div className="pt-2 border-t border-white/[0.08] flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={clearingTemplate}
+                  onClick={() => setShowClearTemplateModal(false)}
+                  className="px-4 py-2 border border-white/[0.1] hover:bg-white/[0.04] text-zinc-300 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingTemplate}
+                  onClick={handleConfirmClearTemplate}
+                  className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white font-semibold rounded-md text-xs transition-all flex items-center gap-1.5 shadow-md cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {clearingTemplate ? 'Clearing...' : 'Yes, Clear Template'}
                 </button>
               </div>
             </div>
