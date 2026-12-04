@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, Trash2, Calendar, AlertCircle, X, History, Download, Edit2, Layers, CheckCircle2, Flame, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, RotateCcw, Copy, Sparkles, Maximize2, Minimize2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -261,6 +261,9 @@ export default function ClientRosterTemplates({
   const [revertingBuild, setRevertingBuild] = useState(false);
   const [showClearTemplateModal, setShowClearTemplateModal] = useState(false);
   const [clearingTemplate, setClearingTemplate] = useState(false);
+  const [boardViewMode, setBoardViewMode] = useState<'CALENDAR' | 'CARDS'>('CALENDAR');
+  const calendarGridScrollRef = useRef<HTMLDivElement | null>(null);
+  const lastScrolledKeyRef = useRef<string>('');
   const [cancelledShiftsInQuarter, setCancelledShiftsInQuarter] = useState<any[]>([]);
   const [rightSummaryTab, setRightSummaryTab] = useState<'ONE_OFF' | 'CANCELLED' | 'EXPIRED_FIXED'>('ONE_OFF');
   const [shiftStatusSummary, setShiftStatusSummary] = useState<{
@@ -2782,11 +2785,22 @@ export default function ClientRosterTemplates({
     setShowAddTemplateModal(true);
   };
 
-  const handleQuickAddForDay = (dayIdx: number) => {
+  const handleQuickAddForDay = (dayIdx: number, slotHour?: number, slotMinute: number = 0) => {
     setEditingTemplateId(null);
     setDaysOfWeek([dayIdx]);
-    setStartTime('09:00');
-    setEndTime('10:00');
+    if (slotHour !== undefined && !isNaN(slotHour)) {
+      const startTotalMins = Math.max(0, Math.min(23 * 60 + 30, slotHour * 60 + slotMinute));
+      const endTotalMins = Math.min(23 * 60 + 59, startTotalMins + 60);
+      const sH = String(Math.floor(startTotalMins / 60)).padStart(2, '0');
+      const sM = String(startTotalMins % 60).padStart(2, '0');
+      const eH = String(Math.floor(endTotalMins / 60)).padStart(2, '0');
+      const eM = String(endTotalMins % 60).padStart(2, '0');
+      setStartTime(`${sH}:${sM}`);
+      setEndTime(`${eH}:${eM}`);
+    } else {
+      setStartTime('09:00');
+      setEndTime('10:00');
+    }
     setStaffId('');
     setScheduleType('ONGOING');
     setShiftFrequency('Weekly');
@@ -2795,6 +2809,148 @@ export default function ClientRosterTemplates({
     setShiftOneOffDate(todayStr);
     setServicesData([{ serviceId: '', fundingStream: 'ON,HC' }]);
     setShowAddTemplateModal(true);
+  };
+
+  const CALENDAR_HOUR_HEIGHT = 76;
+
+  // Dynamic visible hour bounds for Weekly Calendar Grid (defaults to 06:00 - 20:00, auto-expands for early/late shifts)
+  const calendarHourBounds = useMemo(() => {
+    let minHour = 6;
+    let maxHour = 20;
+    let earliestShiftMins: number | null = null;
+
+    templates.forEach(t => {
+      const sTypeCheck: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
+      if (sTypeCheck === 'ONE_OFF') return;
+      if (sTypeCheck === 'FIXED' && t.end_date) {
+        const fixedEndYmd = String(t.end_date).split('T')[0];
+        if (fixedEndYmd && fixedEndYmd < todayStr) return;
+      }
+      if (!t.start_time || !t.end_time) return;
+      const [sH, sM] = String(t.start_time).split(':').map(Number);
+      const [eH, eM] = String(t.end_time).split(':').map(Number);
+      if (isNaN(sH) || isNaN(eH)) return;
+      const sMins = sH * 60 + (sM || 0);
+      let eMins = eH * 60 + (eM || 0);
+      if (eMins <= sMins) eMins = 24 * 60;
+
+      minHour = Math.min(minHour, Math.max(0, Math.floor(sMins / 60)));
+      maxHour = Math.max(maxHour, Math.min(24, Math.ceil(eMins / 60)));
+      if (earliestShiftMins === null || sMins < earliestShiftMins) {
+        earliestShiftMins = sMins;
+      }
+    });
+
+    if (maxHour <= minHour) maxHour = Math.min(24, minHour + 14);
+    const hours: number[] = [];
+    for (let h = minHour; h < maxHour; h++) {
+      hours.push(h);
+    }
+    return { minHour, maxHour, hours, earliestShiftMins };
+  }, [templates, todayStr]);
+
+  // Auto-scroll Weekly Calendar Grid to earliest shift (or 07:30) when opening a client's Roster Builder
+  useEffect(() => {
+    if (loading || boardViewMode !== 'CALENDAR' || !calendarGridScrollRef.current) return;
+    const scrollKey = `${clientId}_${viewedTemplateIndex}_${boardViewMode}`;
+    if (lastScrolledKeyRef.current === scrollKey) return;
+    lastScrolledKeyRef.current = scrollKey;
+
+    const targetStartMins =
+      calendarHourBounds.earliestShiftMins !== null
+        ? Math.max(calendarHourBounds.minHour * 60, calendarHourBounds.earliestShiftMins - 30)
+        : Math.max(calendarHourBounds.minHour * 60, 7 * 60 + 30);
+    const offsetPx =
+      ((targetStartMins - calendarHourBounds.minHour * 60) / 60) * CALENDAR_HOUR_HEIGHT;
+    calendarGridScrollRef.current.scrollTop = Math.max(0, offsetPx);
+  }, [loading, boardViewMode, clientId, viewedTemplateIndex, calendarHourBounds]);
+
+  // Helper to assign side-by-side horizontal lanes when shifts overlap on the same weekday
+  const layoutDayShiftsInCalendarLanes = (
+    dayShifts: any[],
+    minHour: number,
+    maxHour: number
+  ) => {
+    const minGridMins = minHour * 60;
+    const maxGridMins = maxHour * 60;
+
+    const items = dayShifts.map(t => {
+      const [sH, sM] = String(t.start_time || '09:00').split(':').map(Number);
+      const [eH, eM] = String(t.end_time || '10:00').split(':').map(Number);
+      const startMins = Math.max(minGridMins, (sH || 0) * 60 + (sM || 0));
+      let rawEndMins = (eH || 0) * 60 + (eM || 0);
+      if (rawEndMins <= startMins) rawEndMins = Math.min(maxGridMins, startMins + 60);
+      rawEndMins = Math.min(maxGridMins, rawEndMins);
+
+      const durationMins = Math.max(30, rawEndMins - startMins);
+      const topPx = ((startMins - minGridMins) / 60) * CALENDAR_HOUR_HEIGHT;
+      const rawHeightPx = (durationMins / 60) * CALENDAR_HOUR_HEIGHT;
+      const heightPx = Math.max(58, rawHeightPx - 2);
+      // Visual span in minutes for overlap detection so minimum-height cards split cleanly
+      const visualEndMins = startMins + (heightPx / CALENDAR_HOUR_HEIGHT) * 60;
+
+      return {
+        shift: t,
+        startMins,
+        rawEndMins,
+        visualEndMins,
+        topPx,
+        heightPx,
+        laneIndex: 0,
+        totalLanes: 1
+      };
+    });
+
+    items.sort((a, b) => a.startMins - b.startMins || b.visualEndMins - a.visualEndMins);
+
+    let clusterStartIdx = 0;
+    let clusterMaxEnd = -1;
+
+    const assignClusterLanes = (startIdx: number, endIdxExclusive: number) => {
+      const laneEndMins: number[] = [];
+      for (let k = startIdx; k < endIdxExclusive; k++) {
+        const it = items[k];
+        let assignedLane = -1;
+        for (let l = 0; l < laneEndMins.length; l++) {
+          if (laneEndMins[l] <= it.startMins + 0.5) {
+            assignedLane = l;
+            laneEndMins[l] = it.visualEndMins;
+            break;
+          }
+        }
+        if (assignedLane === -1) {
+          assignedLane = laneEndMins.length;
+          laneEndMins.push(it.visualEndMins);
+        }
+        it.laneIndex = assignedLane;
+      }
+      const total = Math.max(1, laneEndMins.length);
+      for (let k = startIdx; k < endIdxExclusive; k++) {
+        items[k].totalLanes = total;
+      }
+    };
+
+    for (let i = 0; i < items.length; i++) {
+      if (i > clusterStartIdx && items[i].startMins >= clusterMaxEnd - 0.5) {
+        assignClusterLanes(clusterStartIdx, i);
+        clusterStartIdx = i;
+        clusterMaxEnd = items[i].visualEndMins;
+      } else {
+        clusterMaxEnd = Math.max(clusterMaxEnd, items[i].visualEndMins);
+      }
+    }
+    if (items.length > 0) {
+      assignClusterLanes(clusterStartIdx, items.length);
+    }
+
+    return items;
+  };
+
+  const formatHourAxisLabel = (hour24: number) => {
+    const primary = `${String(hour24).padStart(2, '0')}:00`;
+    const period = hour24 >= 12 ? 'PM' : 'AM';
+    const h12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    return { primary, secondary: `${h12} ${period}` };
   };
 
   const [staffConflictsList, setStaffConflictsList] = useState<any[]>([]);
@@ -3101,6 +3257,36 @@ export default function ClientRosterTemplates({
           </div>
 
           <div className="flex items-center gap-3">
+            {/* Weekly Calendar vs Stacked Columns View Toggle */}
+            <div className="inline-flex items-center rounded-md bg-[#121214] border border-white/[0.1] p-0.5">
+              <button
+                type="button"
+                onClick={() => setBoardViewMode('CALENDAR')}
+                className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  boardViewMode === 'CALENDAR'
+                    ? 'bg-brand-teal/20 text-brand-teal border border-brand-teal/30'
+                    : 'text-zinc-400 hover:text-white border border-transparent'
+                }`}
+                title="Weekly Calendar Time-Grid View"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                Calendar
+              </button>
+              <button
+                type="button"
+                onClick={() => setBoardViewMode('CARDS')}
+                className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  boardViewMode === 'CARDS'
+                    ? 'bg-brand-teal/20 text-brand-teal border border-brand-teal/30'
+                    : 'text-zinc-400 hover:text-white border border-transparent'
+                }`}
+                title="Stacked Day Columns View"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Columns
+              </button>
+            </div>
+
             {user?.role === 'ADMIN' && !isViewingHistorical && (
               <button
                 type="button"
@@ -3156,7 +3342,7 @@ export default function ClientRosterTemplates({
                 transform: `translateX(-${viewedTemplateIndex * 100}%)`
               }}
             >
-              {visualTemplatesList.map(slideTmpl => {
+              {visualTemplatesList.map((slideTmpl, slideIdx) => {
                 const slideTemplateName = slideTmpl.template_name || 'Default Template';
                 const slideIsHistorical = Boolean(
                   liveActiveTemplateObj &&
@@ -3187,29 +3373,609 @@ export default function ClientRosterTemplates({
                   slideQEnd
                 );
 
+                const getFilteredDayTemplates = (dayIdx: number) =>
+                  slideTemplateList
+                    .filter(t => {
+                      if (t.day_of_week !== dayIdx) return false;
+                      const sTypeCheck: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
+                      if (sTypeCheck === 'ONE_OFF') {
+                        return false;
+                      }
+                      if (sTypeCheck === 'FIXED' && t.end_date) {
+                        const fixedEndYmd = String(t.end_date).split('T')[0];
+                        if (fixedEndYmd && fixedEndYmd < todayStr) {
+                          return false;
+                        }
+                      }
+                      return true;
+                    })
+                    .sort((a, b) => a.start_time.localeCompare(b.start_time));
+
+                if (boardViewMode === 'CALENDAR') {
+                  const totalGridHeightPx = calendarHourBounds.hours.length * CALENDAR_HOUR_HEIGHT;
+
+                  return (
+                    <div
+                      key={slideTemplateName}
+                      className="w-full shrink-0 h-full flex flex-col overflow-hidden px-2.5 pt-2 pb-1.5"
+                    >
+                      <div
+                        ref={slideIdx === viewedTemplateIndex ? calendarGridScrollRef : undefined}
+                        className="flex-1 overflow-auto custom-scrollbar rounded-lg border border-white/[0.08] bg-[#09090b] relative"
+                      >
+                        <div className="min-w-[1120px] flex flex-col relative">
+                          {/* Sticky Weekly Header Row: Left Time Corner + Monday - Sunday Columns */}
+                          <div className="sticky top-0 z-30 flex bg-[#101217] border-b border-white/[0.1] shadow-md">
+                            <div className="sticky left-0 z-40 w-[64px] shrink-0 bg-[#101217] border-r border-white/[0.08] px-1.5 py-2 flex items-center justify-center">
+                              <span className="text-[10px] font-mono font-semibold uppercase tracking-wider text-zinc-500">
+                                TIME
+                              </span>
+                            </div>
+
+                            {displayDaysOrder.map(dayIdx => {
+                              const dayTemplates = getFilteredDayTemplates(dayIdx);
+                              return (
+                                <div
+                                  key={dayIdx}
+                                  className="flex-1 min-w-[150px] px-2.5 py-2 border-r last:border-r-0 border-white/[0.08] flex items-center justify-between gap-1 bg-[#101217]"
+                                >
+                                  <span className="text-[12.5px] font-semibold text-zinc-100 truncate">
+                                    {DAYS_OF_WEEK[dayIdx]}
+                                  </span>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <span
+                                      className={`text-[9.5px] font-mono font-semibold px-1.5 py-0.5 rounded-full ${
+                                        dayTemplates.length > 0
+                                          ? 'bg-indigo-500/20 text-brand-teal'
+                                          : 'bg-white/[0.04] text-zinc-500'
+                                      }`}
+                                    >
+                                      {dayTemplates.length} SHIFT{dayTemplates.length === 1 ? '' : 'S'}
+                                    </span>
+                                    {!slideIsHistorical && user?.role === 'ADMIN' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleQuickAddForDay(dayIdx)}
+                                        title={`Add shift on ${DAYS_OF_WEEK[dayIdx]}`}
+                                        className="w-[18px] h-[18px] rounded bg-indigo-500/20 hover:bg-indigo-500/40 text-brand-teal border border-brand-teal/30 flex items-center justify-center transition-colors cursor-pointer"
+                                      >
+                                        <Plus className="w-[11px] h-[11px]" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* Weekly Time-Grid Body: Left Time Axis + 7 Day Slot Columns */}
+                          <div className="flex relative" style={{ height: `${totalGridHeightPx}px` }}>
+                            {/* Left Time Axis Gutter */}
+                            <div className="sticky left-0 z-20 w-[64px] shrink-0 bg-[#0c0e13] border-r border-white/[0.08] select-none">
+                              {calendarHourBounds.hours.map(hour24 => {
+                                const { primary, secondary } = formatHourAxisLabel(hour24);
+                                return (
+                                  <div
+                                    key={hour24}
+                                    style={{ height: `${CALENDAR_HOUR_HEIGHT}px` }}
+                                    className="border-b border-white/[0.06] px-2 pt-1 flex flex-col items-end"
+                                  >
+                                    <span className="text-[11px] font-mono font-semibold text-zinc-300 leading-none">
+                                      {primary}
+                                    </span>
+                                    <span className="text-[9px] font-mono text-zinc-500 mt-0.5 leading-none">
+                                      {secondary}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {/* 7 Day Columns with Interactive Half-Hour Grid Slots & Positioned Shift Blocks */}
+                            {displayDaysOrder.map(dayIdx => {
+                              const dayTemplates = getFilteredDayTemplates(dayIdx);
+                              const positionedShifts = layoutDayShiftsInCalendarLanes(
+                                dayTemplates,
+                                calendarHourBounds.minHour,
+                                calendarHourBounds.maxHour
+                              );
+                              const canQuickAddSlot = !slideIsHistorical && user?.role === 'ADMIN';
+
+                              return (
+                                <div
+                                  key={dayIdx}
+                                  className="flex-1 min-w-[150px] border-r last:border-r-0 border-white/[0.07] relative bg-[#09090b]"
+                                >
+                                  {/* Background Hour & Half-Hour Gridlines + Click-to-Add Slots */}
+                                  {calendarHourBounds.hours.map((hour24, hIdx) => {
+                                    const slotTopHour = hIdx * CALENDAR_HOUR_HEIGHT;
+                                    const slotHalfHeight = CALENDAR_HOUR_HEIGHT / 2;
+                                    const hourStr = String(hour24).padStart(2, '0');
+                                    return (
+                                      <React.Fragment key={hour24}>
+                                        <div
+                                          style={{ top: `${slotTopHour}px`, height: `${slotHalfHeight}px` }}
+                                          onClick={() => canQuickAddSlot && handleQuickAddForDay(dayIdx, hour24, 0)}
+                                          title={canQuickAddSlot ? `Click to add shift on ${DAYS_OF_WEEK[dayIdx]} at ${hourStr}:00` : undefined}
+                                          className={`absolute inset-x-0 ${
+                                            hIdx > 0 ? 'border-t border-white/[0.06]' : ''
+                                          } ${
+                                            canQuickAddSlot
+                                              ? 'hover:bg-brand-teal/[0.05] group/slot cursor-pointer transition-colors'
+                                              : ''
+                                          }`}
+                                        >
+                                          {canQuickAddSlot && (
+                                            <span className="opacity-0 group-hover/slot:opacity-100 transition-opacity text-[9.5px] font-mono text-brand-teal/80 px-1.5 py-0.5 select-none pointer-events-none inline-flex items-center gap-0.5">
+                                              <Plus className="w-2.5 h-2.5" />
+                                              {hourStr}:00
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div
+                                          style={{ top: `${slotTopHour + slotHalfHeight}px`, height: `${slotHalfHeight}px` }}
+                                          onClick={() => canQuickAddSlot && handleQuickAddForDay(dayIdx, hour24, 30)}
+                                          title={canQuickAddSlot ? `Click to add shift on ${DAYS_OF_WEEK[dayIdx]} at ${hourStr}:30` : undefined}
+                                          className={`absolute inset-x-0 border-t border-dashed border-white/[0.03] ${
+                                            canQuickAddSlot
+                                              ? 'hover:bg-brand-teal/[0.05] group/slot cursor-pointer transition-colors'
+                                              : ''
+                                          }`}
+                                        >
+                                          {canQuickAddSlot && (
+                                            <span className="opacity-0 group-hover/slot:opacity-100 transition-opacity text-[9.5px] font-mono text-brand-teal/80 px-1.5 py-0.5 select-none pointer-events-none inline-flex items-center gap-0.5">
+                                              <Plus className="w-2.5 h-2.5" />
+                                              {hourStr}:30
+                                            </span>
+                                          )}
+                                        </div>
+                                      </React.Fragment>
+                                    );
+                                  })}
+
+                                  {/* Positioned Shift Cards in Day/Time Slots */}
+                                  {positionedShifts.map(item => {
+                                    const t = item.shift;
+                                    const sType: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
+                                    const shiftFreq = getShiftFrequency(t);
+                                    const rawShiftStart = t.start_date ? String(t.start_date).split('T')[0] : '';
+                                    const normalizedCardStart =
+                                      !rawSlideStart &&
+                                      sType === 'ONGOING' &&
+                                      rawShiftStart === homeCareQuarterlySummary?.calculatedEffectiveStartStr
+                                        ? slideQStart
+                                        : rawShiftStart;
+                                    const effectiveCardStart =
+                                      sType === 'ONGOING'
+                                        ? normalizedCardStart &&
+                                          normalizedCardStart > slideQStart &&
+                                          normalizedCardStart <= slideQEnd
+                                          ? normalizedCardStart
+                                          : slideQStart
+                                        : normalizedCardStart || slideQStart;
+                                    const shiftForCount =
+                                      sType === 'ONGOING' ? { ...t, start_date: effectiveCardStart } : t;
+                                    const qOccurrences = countShiftOccurrencesInRange(
+                                      shiftForCount,
+                                      slideQStart,
+                                      slideQEnd,
+                                      shiftFreq
+                                    );
+                                    const { baseTotal, drawdownTotal } = getTemplateShiftOccurrenceBreakdown(t);
+                                    const cardClashes = slideClashes.byShiftId[t.id] || [];
+                                    const hasCardClash = cardClashes.length > 0;
+                                    const linkedStatus =
+                                      sType === 'ONE_OFF' && t.linked_shift_status
+                                        ? String(t.linked_shift_status).toUpperCase()
+                                        : '';
+                                    const isOneOffLocked =
+                                      sType === 'ONE_OFF' &&
+                                      (linkedStatus === 'COMPLETED' || linkedStatus === 'IN_PROGRESS');
+                                    const staffDisplayName =
+                                      `${t.staff_first_name || ''} ${t.staff_last_name || ''}`.trim() ||
+                                      t.custom_staff_name ||
+                                      (t.is_manual_invoice ? 'Manual Invoice' : 'Unassigned');
+
+                                    const isCompactSlot = item.heightPx < 92;
+                                    const isMediumSlot = item.heightPx >= 92 && item.heightPx < 134;
+                                    const canClickEdit = !slideIsHistorical && user?.role === 'ADMIN' && !isOneOffLocked;
+
+                                    const firstServiceSummary = (() => {
+                                      if (t.servicesData && t.servicesData.length > 0) {
+                                        const sd = t.servicesData[0];
+                                        const { rate, unit, name, fundingStream } = getServiceDetails(
+                                          String(sd.serviceId),
+                                          t.day_of_week,
+                                          t.start_time
+                                        );
+                                        const resolvedName = sd.customName || name || 'Service';
+                                        const resolvedUnit = sd.customUnit || unit || 'Hour';
+                                        const resolvedStreamStr = resolveShiftServiceFundingStream(
+                                          sd.fundingStream,
+                                          fundingStream
+                                        );
+                                        const streamCodes = parseFundingStreamCodes(resolvedStreamStr);
+                                        const tStart = new Date(`1970-01-01T${t.start_time}:00`);
+                                        let tEnd = new Date(`1970-01-01T${t.end_time}:00`);
+                                        if (tEnd < tStart) tEnd = new Date(`1970-01-02T${t.end_time}:00`);
+                                        const tShiftHours = Math.max(
+                                          0,
+                                          (tEnd.getTime() - tStart.getTime()) / (1000 * 60 * 60)
+                                        );
+                                        const effectiveQty =
+                                          sd.qtyOverride !== undefined && sd.qtyOverride !== null && sd.qtyOverride !== ''
+                                            ? Number(sd.qtyOverride)
+                                            : resolvedUnit === 'Hour'
+                                            ? tShiftHours
+                                            : 1;
+                                        const effectiveRate =
+                                          sd.rateOverride !== undefined && sd.rateOverride !== null && sd.rateOverride !== ''
+                                            ? Number(sd.rateOverride)
+                                            : rate;
+                                        return {
+                                          name:
+                                            t.servicesData.length > 1
+                                              ? `${resolvedName} (+${t.servicesData.length - 1})`
+                                              : resolvedName,
+                                          streamCodes: streamCodes.length > 0 ? streamCodes : ['ON'],
+                                          effectiveQty,
+                                          effectiveRate,
+                                          unitLabel:
+                                            resolvedUnit === 'Hour'
+                                              ? effectiveQty === 1
+                                                ? 'hr'
+                                                : 'hrs'
+                                              : resolvedUnit.toLowerCase(),
+                                          totalAmount: baseTotal
+                                        };
+                                      }
+                                      return {
+                                        name: t.service_name || 'Service',
+                                        streamCodes: ['ON'],
+                                        effectiveQty: 1,
+                                        effectiveRate: baseTotal,
+                                        unitLabel: 'shift',
+                                        totalAmount: baseTotal
+                                      };
+                                    })();
+
+                                    const cardTooltip = `${DAYS_OF_WEEK[dayIdx]} ${t.start_time}–${t.end_time} • ${staffDisplayName}\n${shiftFreq}${sType === 'FIXED' && t.start_date && t.end_date ? ` (${formatShortDate(t.start_date)}–${formatShortDate(t.end_date)})` : ''}\n${firstServiceSummary.name} — $${firstServiceSummary.totalAmount.toFixed(2)}${isClientHomeCare ? `\n${qOccurrences} shifts in ${activeQuarter.shortLabel} • Qtr Est: ${formatCurrency(drawdownTotal * qOccurrences)}` : ''}`;
+
+                                    return (
+                                      <div
+                                        key={t.id}
+                                        style={{
+                                          top: `${item.topPx + 1}px`,
+                                          height: `${item.heightPx}px`,
+                                          left: `calc(${(item.laneIndex / item.totalLanes) * 100}% + 3px)`,
+                                          width: `calc(${100 / item.totalLanes}% - 6px)`
+                                        }}
+                                        onClick={e => {
+                                          e.stopPropagation();
+                                          if (canClickEdit) handleEditTemplate(t);
+                                        }}
+                                        title={cardTooltip}
+                                        className={`absolute z-10 flex flex-col justify-between px-2 py-1.5 rounded-lg border border-l-[3px] shadow-lg overflow-hidden transition-all group ${
+                                          canClickEdit ? 'cursor-pointer' : ''
+                                        } ${
+                                          hasCardClash
+                                            ? 'border-red-500/70 border-l-red-500 bg-red-950/35 hover:border-red-400 shadow-[0_0_12px_rgba(239,68,68,0.18)]'
+                                            : sType === 'FIXED'
+                                            ? 'border-purple-500/35 border-l-purple-400 bg-[#11131a]/95 hover:bg-[#161923] hover:border-purple-400/60'
+                                            : 'border-white/[0.12] border-l-brand-teal bg-[#11131a]/95 hover:bg-[#161923] hover:border-brand-teal/50'
+                                        }`}
+                                      >
+                                        {/* Row 1: Time + Staff + Action Buttons */}
+                                        <div className="flex items-center justify-between gap-1 shrink-0">
+                                          <div className="flex items-center gap-1 min-w-0 flex-1">
+                                            <span className="text-[11.5px] font-bold font-mono text-zinc-100 shrink-0">
+                                              {t.start_time}–{t.end_time}
+                                            </span>
+                                            <span className="inline-flex items-center px-1.5 py-[1.5px] rounded bg-zinc-800/80 border border-white/[0.1] text-[10px] text-zinc-300 truncate">
+                                              {staffDisplayName}
+                                            </span>
+                                            {isCompactSlot && (
+                                              <span
+                                                className={`text-[8.5px] font-semibold uppercase px-1 py-[2px] rounded border leading-none shrink-0 ${
+                                                  sType === 'FIXED'
+                                                    ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+                                                    : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                                }`}
+                                              >
+                                                {shiftFreq}
+                                              </span>
+                                            )}
+                                          </div>
+
+                                          {!slideIsHistorical && user?.role === 'ADMIN' && (
+                                            <div
+                                              className="flex items-center gap-0.5 shrink-0"
+                                              onClick={e => e.stopPropagation()}
+                                            >
+                                              <button
+                                                type="button"
+                                                onClick={() => handleDuplicateTemplate(t)}
+                                                title="Duplicate shift to other day(s) or time"
+                                                className="p-0.5 text-zinc-400 hover:text-indigo-300 transition-colors rounded hover:bg-white/[0.08] cursor-pointer"
+                                              >
+                                                <Copy className="w-3 h-3" />
+                                              </button>
+                                              {!isOneOffLocked && (
+                                                <>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handleEditTemplate(t)}
+                                                    title="Edit shift"
+                                                    className="p-0.5 text-zinc-400 hover:text-brand-teal transition-colors rounded hover:bg-white/[0.08] cursor-pointer"
+                                                  >
+                                                    <Edit2 className="w-3 h-3" />
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handleDeleteTemplate(t.id)}
+                                                    title="Delete shift"
+                                                    className="p-0.5 text-zinc-400 hover:text-red-400 transition-colors rounded hover:bg-white/[0.08] cursor-pointer"
+                                                  >
+                                                    <Trash2 className="w-3 h-3" />
+                                                  </button>
+                                                </>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+
+                                        {/* Compact Slot (< 92px, e.g. 30m - 1h shift): Single condensed service + price row */}
+                                        {isCompactSlot ? (
+                                          <div className="flex items-center justify-between gap-1 text-[10px] min-w-0 mt-0.5">
+                                            <div className="flex items-center gap-1 min-w-0 flex-1">
+                                              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
+                                              <span className="text-zinc-300 truncate font-medium">
+                                                {firstServiceSummary.name}
+                                              </span>
+                                            </div>
+                                            <div className="flex items-center gap-1 shrink-0">
+                                              {isClientHomeCare &&
+                                                firstServiceSummary.streamCodes.map(code => (
+                                                  <span
+                                                    key={code}
+                                                    className={`text-[8px] font-mono font-semibold px-1 rounded border ${
+                                                      code === 'ON'
+                                                        ? 'bg-brand-teal/15 text-brand-teal border-brand-teal/30'
+                                                        : code === 'HC'
+                                                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                                        : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                                                    }`}
+                                                  >
+                                                    {code}
+                                                  </span>
+                                                ))}
+                                              <span className="font-mono font-semibold text-brand-teal">
+                                                ${firstServiceSummary.totalAmount.toFixed(2)}
+                                              </span>
+                                            </div>
+                                          </div>
+                                        ) : isMediumSlot ? (
+                                          /* Medium Slot (1.25h - 1.75h): Frequency badge + compact service box + Qtr Est */
+                                          <>
+                                            <div className="flex items-center flex-wrap gap-1 my-0.5">
+                                              {sType === 'FIXED' ? (
+                                                <>
+                                                  <span
+                                                    className={`text-[9px] font-semibold uppercase px-1.5 py-[2px] rounded border leading-none ${getFrequencyBadgeStyle(
+                                                      shiftFreq
+                                                    )}`}
+                                                  >
+                                                    {shiftFreq}
+                                                  </span>
+                                                  <span className="text-[9px] font-semibold uppercase px-1.5 py-[2px] rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 leading-none">
+                                                    FIXED{' '}
+                                                    {t.start_date && t.end_date
+                                                      ? `• ${formatShortDate(t.start_date)}–${formatShortDate(t.end_date)}`
+                                                      : ''}
+                                                  </span>
+                                                </>
+                                              ) : (
+                                                <span className="text-[9px] font-semibold uppercase px-1.5 py-[2px] rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 leading-none">
+                                                  {shiftFreq}
+                                                </span>
+                                              )}
+                                              {hasCardClash && (
+                                                <span className="text-[9px] font-mono font-semibold px-1.5 py-[2px] rounded bg-red-500/20 text-red-300 border border-red-500/40 leading-none">
+                                                  CLASH
+                                                </span>
+                                              )}
+                                            </div>
+
+                                            <div className="bg-black/40 border border-white/[0.07] rounded px-1.5 py-1 flex items-center justify-between gap-1 text-[10px]">
+                                              <span className="text-zinc-200 font-medium truncate">
+                                                {firstServiceSummary.name}
+                                              </span>
+                                              <span className="font-mono font-semibold text-brand-teal shrink-0">
+                                                ${firstServiceSummary.totalAmount.toFixed(2)}
+                                              </span>
+                                            </div>
+
+                                            {isClientHomeCare && item.heightPx >= 112 && (
+                                              <div className="flex items-center justify-between text-[9px] font-mono text-zinc-400 leading-none pt-0.5">
+                                                <span>
+                                                  {qOccurrences} shift{qOccurrences === 1 ? '' : 's'} in {activeQuarter.shortLabel}
+                                                </span>
+                                                <span className="text-zinc-200 font-semibold">
+                                                  Qtr Est: {formatCurrency(drawdownTotal * qOccurrences)}
+                                                </span>
+                                              </div>
+                                            )}
+                                          </>
+                                        ) : (
+                                          /* Full Slot (2h+ shifts): Complete badges, service breakdown(s), and Qtr Est footer */
+                                          <>
+                                            <div className="flex items-center flex-wrap gap-1 my-0.5 shrink-0">
+                                              {sType === 'FIXED' ? (
+                                                <>
+                                                  <span
+                                                    className={`text-[9.5px] font-semibold uppercase px-1.5 py-[2.5px] rounded border leading-none ${getFrequencyBadgeStyle(
+                                                      shiftFreq
+                                                    )}`}
+                                                  >
+                                                    {shiftFreq}
+                                                  </span>
+                                                  <span className="text-[9.5px] font-semibold uppercase px-1.5 py-[2.5px] rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 leading-none">
+                                                    FIXED{' '}
+                                                    {t.start_date && t.end_date
+                                                      ? `• ${formatShortDate(t.start_date)}–${formatShortDate(t.end_date)}`
+                                                      : ''}
+                                                  </span>
+                                                </>
+                                              ) : (
+                                                <span className="text-[9.5px] font-semibold uppercase px-1.5 py-[2.5px] rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 leading-none">
+                                                  {shiftFreq}
+                                                </span>
+                                              )}
+                                              {hasCardClash && (
+                                                <span className="inline-flex items-center gap-1 text-[9px] font-mono font-semibold px-1.5 py-[2px] rounded bg-red-500/20 text-red-300 border border-red-500/40 leading-none">
+                                                  <AlertCircle className="w-2.5 h-2.5 text-red-400 shrink-0" />
+                                                  CLASH
+                                                </span>
+                                              )}
+                                            </div>
+
+                                            <div className="space-y-1 mt-auto overflow-y-auto custom-scrollbar min-h-0">
+                                              {t.servicesData && t.servicesData.length > 0 ? (
+                                                t.servicesData.map((sd: any, idx: number) => {
+                                                  const { rate, unit, name, fundingStream } = getServiceDetails(
+                                                    String(sd.serviceId),
+                                                    t.day_of_week,
+                                                    t.start_time
+                                                  );
+                                                  const resolvedName = sd.customName || name || 'Service';
+                                                  const resolvedUnit = sd.customUnit || unit || 'Hour';
+                                                  const resolvedStreamStr = resolveShiftServiceFundingStream(
+                                                    sd.fundingStream,
+                                                    fundingStream
+                                                  );
+                                                  const streamCodesList = parseFundingStreamCodes(resolvedStreamStr);
+
+                                                  const tStart = new Date(`1970-01-01T${t.start_time}:00`);
+                                                  let tEnd = new Date(`1970-01-01T${t.end_time}:00`);
+                                                  if (tEnd < tStart) tEnd = new Date(`1970-01-02T${t.end_time}:00`);
+                                                  const tShiftHours = Math.max(
+                                                    0,
+                                                    (tEnd.getTime() - tStart.getTime()) / (1000 * 60 * 60)
+                                                  );
+
+                                                  const effectiveQty =
+                                                    sd.qtyOverride !== undefined &&
+                                                    sd.qtyOverride !== null &&
+                                                    sd.qtyOverride !== ''
+                                                      ? Number(sd.qtyOverride)
+                                                      : resolvedUnit === 'Hour'
+                                                      ? tShiftHours
+                                                      : 1;
+                                                  const effectiveRate =
+                                                    sd.rateOverride !== undefined &&
+                                                    sd.rateOverride !== null &&
+                                                    sd.rateOverride !== ''
+                                                      ? Number(sd.rateOverride)
+                                                      : rate;
+                                                  const unitLabel =
+                                                    resolvedUnit === 'Hour'
+                                                      ? effectiveQty === 1
+                                                        ? 'hr'
+                                                        : 'hrs'
+                                                      : resolvedUnit.toLowerCase();
+                                                  const totalAmount = effectiveRate * effectiveQty;
+
+                                                  return (
+                                                    <div
+                                                      key={idx}
+                                                      className="bg-[#09090b]/80 border border-white/[0.08] rounded px-1.5 py-1"
+                                                    >
+                                                      <div className="flex items-center justify-between gap-1 mb-0.5">
+                                                        <div className="flex items-center min-w-0 flex-1">
+                                                          <div className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0 mr-1" />
+                                                          <div className="text-zinc-200 text-[11px] font-medium truncate">
+                                                            {resolvedName}
+                                                          </div>
+                                                        </div>
+                                                        {isClientHomeCare && (
+                                                          <div className="flex items-center gap-0.5 shrink-0">
+                                                            {(streamCodesList.length > 0 ? streamCodesList : ['ON']).map(
+                                                              code => (
+                                                                <span
+                                                                  key={code}
+                                                                  className={`text-[8px] font-mono font-semibold px-1 py-0.2 rounded shrink-0 border ${
+                                                                    code === 'ON'
+                                                                      ? 'bg-brand-teal/15 text-brand-teal border-brand-teal/30'
+                                                                      : code === 'HC'
+                                                                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                                                      : code === 'AT' || code === 'AS'
+                                                                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                                                      : code === 'HM'
+                                                                      ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+                                                                      : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                                                                  }`}
+                                                                >
+                                                                  {code}
+                                                                </span>
+                                                              )
+                                                            )}
+                                                          </div>
+                                                        )}
+                                                      </div>
+                                                      <div className="flex items-center justify-between text-[10px] font-mono bg-black/40 rounded px-1.5 py-[2px]">
+                                                        <span className="text-zinc-400">
+                                                          {effectiveQty} {unitLabel} × ${effectiveRate.toFixed(2)}
+                                                        </span>
+                                                        <span className="font-semibold text-brand-teal">
+                                                          ${totalAmount.toFixed(2)}
+                                                        </span>
+                                                      </div>
+                                                    </div>
+                                                  );
+                                                })
+                                              ) : (
+                                                <div className="bg-[#09090b]/80 border border-white/[0.08] rounded px-1.5 py-1 flex items-center">
+                                                  <div className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0 mr-1" />
+                                                  <span className="text-zinc-300 text-[11px] font-medium truncate">
+                                                    {t.service_name || 'Legacy Service'}
+                                                  </span>
+                                                </div>
+                                              )}
+                                            </div>
+
+                                            {isClientHomeCare && (
+                                              <div className="pt-1 border-t border-white/[0.06] flex items-center justify-between text-[9.5px] font-mono text-zinc-400 leading-none shrink-0 mt-1">
+                                                <span>
+                                                  {qOccurrences} shift{qOccurrences === 1 ? '' : 's'} in{' '}
+                                                  {activeQuarter.shortLabel}
+                                                </span>
+                                                <span className="text-zinc-200 font-semibold">
+                                                  Qtr Est: {formatCurrency(drawdownTotal * qOccurrences)}
+                                                </span>
+                                              </div>
+                                            )}
+                                          </>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
                 return (
                   <div
                     key={slideTemplateName}
                     className="w-full shrink-0 overflow-x-auto p-2.5 flex gap-2.5 custom-scrollbar items-stretch h-full"
                   >
                     {displayDaysOrder.map(dayIdx => {
-                      const dayTemplates = slideTemplateList
-                        .filter(t => {
-                          if (t.day_of_week !== dayIdx) return false;
-                          const sTypeCheck: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
-                          // Separate ONE_OFF shifts and expired FIXED date-range shifts into the condensed bottom-right panel
-                          if (sTypeCheck === 'ONE_OFF') {
-                            return false;
-                          }
-                          if (sTypeCheck === 'FIXED' && t.end_date) {
-                            const fixedEndYmd = String(t.end_date).split('T')[0];
-                            if (fixedEndYmd && fixedEndYmd < todayStr) {
-                              return false;
-                            }
-                          }
-                          return true;
-                        })
-                        .sort((a, b) => a.start_time.localeCompare(b.start_time));
+                      const dayTemplates = getFilteredDayTemplates(dayIdx);
 
                       return (
                         <div key={dayIdx} className="flex-1 min-w-[166px] flex flex-col gap-[9px] h-full overflow-hidden">
