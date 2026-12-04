@@ -264,6 +264,19 @@ export default function ClientRosterTemplates({
   const [boardViewMode, setBoardViewMode] = useState<'CALENDAR' | 'CARDS'>('CALENDAR');
   const calendarGridScrollRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledKeyRef = useRef<string>('');
+  const [dragSlotSelection, setDragSlotSelection] = useState<{
+    dayIdx: number;
+    anchorMins: number;
+    currentMins: number;
+    hasMoved: boolean;
+  } | null>(null);
+  const dragSlotRef = useRef<{
+    dayIdx: number;
+    anchorMins: number;
+    currentMins: number;
+    hasMoved: boolean;
+    colElement: HTMLDivElement;
+  } | null>(null);
   const [cancelledShiftsInQuarter, setCancelledShiftsInQuarter] = useState<any[]>([]);
   const [rightSummaryTab, setRightSummaryTab] = useState<'ONE_OFF' | 'CANCELLED' | 'EXPIRED_FIXED'>('ONE_OFF');
   const [shiftStatusSummary, setShiftStatusSummary] = useState<{
@@ -2785,22 +2798,18 @@ export default function ClientRosterTemplates({
     setShowAddTemplateModal(true);
   };
 
-  const handleQuickAddForDay = (dayIdx: number, slotHour?: number, slotMinute: number = 0) => {
+  const openQuickAddWithRange = (dayIdx: number, startTotalMins: number, endTotalMins: number) => {
+    const clampedStart = Math.max(0, Math.min(23 * 60 + 45, startTotalMins));
+    const clampedEnd = Math.max(clampedStart + 15, Math.min(23 * 60 + 59, endTotalMins));
+    const sH = String(Math.floor(clampedStart / 60)).padStart(2, '0');
+    const sM = String(clampedStart % 60).padStart(2, '0');
+    const eH = String(Math.floor(clampedEnd / 60)).padStart(2, '0');
+    const eM = String(clampedEnd % 60).padStart(2, '0');
+
     setEditingTemplateId(null);
     setDaysOfWeek([dayIdx]);
-    if (slotHour !== undefined && !isNaN(slotHour)) {
-      const startTotalMins = Math.max(0, Math.min(23 * 60 + 30, slotHour * 60 + slotMinute));
-      const endTotalMins = Math.min(23 * 60 + 59, startTotalMins + 60);
-      const sH = String(Math.floor(startTotalMins / 60)).padStart(2, '0');
-      const sM = String(startTotalMins % 60).padStart(2, '0');
-      const eH = String(Math.floor(endTotalMins / 60)).padStart(2, '0');
-      const eM = String(endTotalMins % 60).padStart(2, '0');
-      setStartTime(`${sH}:${sM}`);
-      setEndTime(`${eH}:${eM}`);
-    } else {
-      setStartTime('09:00');
-      setEndTime('10:00');
-    }
+    setStartTime(`${sH}:${sM}`);
+    setEndTime(`${eH}:${eM}`);
     setStaffId('');
     setScheduleType('ONGOING');
     setShiftFrequency('Weekly');
@@ -2811,12 +2820,24 @@ export default function ClientRosterTemplates({
     setShowAddTemplateModal(true);
   };
 
+  const openQuickAddWithRangeRef = useRef(openQuickAddWithRange);
+  openQuickAddWithRangeRef.current = openQuickAddWithRange;
+
+  const handleQuickAddForDay = (dayIdx: number, slotHour?: number, slotMinute: number = 0) => {
+    if (slotHour !== undefined && !isNaN(slotHour)) {
+      const startTotalMins = Math.max(0, Math.min(23 * 60 + 30, slotHour * 60 + slotMinute));
+      openQuickAddWithRange(dayIdx, startTotalMins, startTotalMins + 60);
+    } else {
+      openQuickAddWithRange(dayIdx, 9 * 60, 10 * 60);
+    }
+  };
+
   const CALENDAR_HOUR_HEIGHT = 76;
 
-  // Dynamic visible hour bounds for Weekly Calendar Grid (defaults to 06:00 - 20:00, auto-expands for early/late shifts)
+  // Full 24-hour day bounds (00:00 - 24:00) for the Weekly Calendar Grid
   const calendarHourBounds = useMemo(() => {
-    let minHour = 6;
-    let maxHour = 20;
+    const minHour = 0;
+    const maxHour = 24;
     let earliestShiftMins: number | null = null;
 
     templates.forEach(t => {
@@ -2828,26 +2849,123 @@ export default function ClientRosterTemplates({
       }
       if (!t.start_time || !t.end_time) return;
       const [sH, sM] = String(t.start_time).split(':').map(Number);
-      const [eH, eM] = String(t.end_time).split(':').map(Number);
-      if (isNaN(sH) || isNaN(eH)) return;
+      if (isNaN(sH)) return;
       const sMins = sH * 60 + (sM || 0);
-      let eMins = eH * 60 + (eM || 0);
-      if (eMins <= sMins) eMins = 24 * 60;
-
-      minHour = Math.min(minHour, Math.max(0, Math.floor(sMins / 60)));
-      maxHour = Math.max(maxHour, Math.min(24, Math.ceil(eMins / 60)));
       if (earliestShiftMins === null || sMins < earliestShiftMins) {
         earliestShiftMins = sMins;
       }
     });
 
-    if (maxHour <= minHour) maxHour = Math.min(24, minHour + 14);
     const hours: number[] = [];
     for (let h = minHour; h < maxHour; h++) {
       hours.push(h);
     }
     return { minHour, maxHour, hours, earliestShiftMins };
   }, [templates, todayStr]);
+
+  // Global mousemove / mouseup / Escape listeners for click-and-drag shift creation on the 24-hour calendar grid
+  useEffect(() => {
+    if (!dragSlotSelection) return;
+
+    const handleWindowMouseMove = (e: MouseEvent) => {
+      const activeDrag = dragSlotRef.current;
+      if (!activeDrag) return;
+
+      // Auto-scroll calendar container when dragging near top or bottom edge
+      const scrollEl = calendarGridScrollRef.current;
+      if (scrollEl) {
+        const sRect = scrollEl.getBoundingClientRect();
+        const topHeaderEdge = sRect.top + 42;
+        if (e.clientY > sRect.bottom - 36) {
+          scrollEl.scrollTop += 18;
+        } else if (e.clientY < topHeaderEdge + 36) {
+          scrollEl.scrollTop -= 18;
+        }
+      }
+
+      const colRect = activeDrag.colElement.getBoundingClientRect();
+      const relY = Math.max(0, Math.min(colRect.height, e.clientY - colRect.top));
+      const totalGridMins = (calendarHourBounds.maxHour - calendarHourBounds.minHour) * 60;
+      const rawMins = calendarHourBounds.minHour * 60 + (relY / Math.max(1, colRect.height)) * totalGridMins;
+      const snappedMins = Math.max(0, Math.min(1440, Math.round(rawMins / 15) * 15));
+      const movedNow = activeDrag.hasMoved || Math.abs(snappedMins - activeDrag.anchorMins) >= 15;
+
+      if (snappedMins !== activeDrag.currentMins || movedNow !== activeDrag.hasMoved) {
+        activeDrag.currentMins = snappedMins;
+        activeDrag.hasMoved = movedNow;
+        setDragSlotSelection({
+          dayIdx: activeDrag.dayIdx,
+          anchorMins: activeDrag.anchorMins,
+          currentMins: snappedMins,
+          hasMoved: movedNow
+        });
+      }
+    };
+
+    const handleWindowMouseUp = () => {
+      const activeDrag = dragSlotRef.current;
+      dragSlotRef.current = null;
+      setDragSlotSelection(null);
+      if (!activeDrag) return;
+
+      if (!activeDrag.hasMoved) {
+        // Simple click without dragging -> default 1-hour shift from clicked 15-min/30-min slot
+        const startM = Math.max(0, Math.min(23 * 60 + 30, activeDrag.anchorMins));
+        openQuickAddWithRangeRef.current(activeDrag.dayIdx, startM, Math.min(1439, startM + 60));
+      } else {
+        const rawStart = Math.min(activeDrag.anchorMins, activeDrag.currentMins);
+        const rawEnd = Math.max(activeDrag.anchorMins, activeDrag.currentMins);
+        const finalStart = Math.max(0, Math.min(23 * 60 + 45, rawStart));
+        const finalEnd = Math.max(finalStart + 15, rawEnd >= 1440 ? 1439 : rawEnd);
+        openQuickAddWithRangeRef.current(activeDrag.dayIdx, finalStart, finalEnd);
+      }
+    };
+
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        dragSlotRef.current = null;
+        setDragSlotSelection(null);
+      }
+    };
+
+    window.addEventListener('mousemove', handleWindowMouseMove);
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    window.addEventListener('keydown', handleWindowKeyDown);
+    return () => {
+      window.removeEventListener('mousemove', handleWindowMouseMove);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+      window.removeEventListener('keydown', handleWindowKeyDown);
+    };
+  }, [Boolean(dragSlotSelection), calendarHourBounds.minHour, calendarHourBounds.maxHour]);
+
+  const handleDayColumnMouseDown = (
+    e: React.MouseEvent<HTMLDivElement>,
+    dayIdx: number,
+    canQuickAddSlot: boolean
+  ) => {
+    if (!canQuickAddSlot || e.button !== 0) return;
+    e.preventDefault();
+    const colEl = e.currentTarget;
+    const colRect = colEl.getBoundingClientRect();
+    const relY = Math.max(0, Math.min(colRect.height, e.clientY - colRect.top));
+    const totalGridMins = (calendarHourBounds.maxHour - calendarHourBounds.minHour) * 60;
+    const rawMins = calendarHourBounds.minHour * 60 + (relY / Math.max(1, colRect.height)) * totalGridMins;
+    const snappedAnchor = Math.max(0, Math.min(1425, Math.floor(rawMins / 15) * 15));
+
+    dragSlotRef.current = {
+      dayIdx,
+      anchorMins: snappedAnchor,
+      currentMins: snappedAnchor + 15,
+      hasMoved: false,
+      colElement: colEl
+    };
+    setDragSlotSelection({
+      dayIdx,
+      anchorMins: snappedAnchor,
+      currentMins: snappedAnchor + 15,
+      hasMoved: false
+    });
+  };
 
   // Auto-scroll Weekly Calendar Grid to earliest shift (or 07:30) when opening a client's Roster Builder
   useEffect(() => {
@@ -3484,28 +3602,35 @@ export default function ClientRosterTemplates({
                               return (
                                 <div
                                   key={dayIdx}
-                                  className="flex-1 min-w-[150px] border-r last:border-r-0 border-white/[0.07] relative bg-[#09090b]"
+                                  onMouseDown={e => handleDayColumnMouseDown(e, dayIdx, canQuickAddSlot)}
+                                  className={`flex-1 min-w-[150px] border-r last:border-r-0 border-white/[0.07] relative bg-[#09090b] select-none ${
+                                    canQuickAddSlot ? 'cursor-crosshair' : ''
+                                  }`}
                                 >
-                                  {/* Background Hour & Half-Hour Gridlines + Click-to-Add Slots */}
+                                  {/* Background Hour & Half-Hour Gridlines + Hover Time Hints */}
                                   {calendarHourBounds.hours.map((hour24, hIdx) => {
                                     const slotTopHour = hIdx * CALENDAR_HOUR_HEIGHT;
                                     const slotHalfHeight = CALENDAR_HOUR_HEIGHT / 2;
                                     const hourStr = String(hour24).padStart(2, '0');
+                                    const isDraggingAny = Boolean(dragSlotSelection);
                                     return (
                                       <React.Fragment key={hour24}>
                                         <div
                                           style={{ top: `${slotTopHour}px`, height: `${slotHalfHeight}px` }}
-                                          onClick={() => canQuickAddSlot && handleQuickAddForDay(dayIdx, hour24, 0)}
-                                          title={canQuickAddSlot ? `Click to add shift on ${DAYS_OF_WEEK[dayIdx]} at ${hourStr}:00` : undefined}
+                                          title={
+                                            canQuickAddSlot && !isDraggingAny
+                                              ? `Click or drag to add shift on ${DAYS_OF_WEEK[dayIdx]} (${hourStr}:00)`
+                                              : undefined
+                                          }
                                           className={`absolute inset-x-0 ${
                                             hIdx > 0 ? 'border-t border-white/[0.06]' : ''
                                           } ${
-                                            canQuickAddSlot
-                                              ? 'hover:bg-brand-teal/[0.05] group/slot cursor-pointer transition-colors'
+                                            canQuickAddSlot && !isDraggingAny
+                                              ? 'hover:bg-brand-teal/[0.05] group/slot transition-colors'
                                               : ''
                                           }`}
                                         >
-                                          {canQuickAddSlot && (
+                                          {canQuickAddSlot && !isDraggingAny && (
                                             <span className="opacity-0 group-hover/slot:opacity-100 transition-opacity text-[9.5px] font-mono text-brand-teal/80 px-1.5 py-0.5 select-none pointer-events-none inline-flex items-center gap-0.5">
                                               <Plus className="w-2.5 h-2.5" />
                                               {hourStr}:00
@@ -3514,15 +3639,18 @@ export default function ClientRosterTemplates({
                                         </div>
                                         <div
                                           style={{ top: `${slotTopHour + slotHalfHeight}px`, height: `${slotHalfHeight}px` }}
-                                          onClick={() => canQuickAddSlot && handleQuickAddForDay(dayIdx, hour24, 30)}
-                                          title={canQuickAddSlot ? `Click to add shift on ${DAYS_OF_WEEK[dayIdx]} at ${hourStr}:30` : undefined}
+                                          title={
+                                            canQuickAddSlot && !isDraggingAny
+                                              ? `Click or drag to add shift on ${DAYS_OF_WEEK[dayIdx]} (${hourStr}:30)`
+                                              : undefined
+                                          }
                                           className={`absolute inset-x-0 border-t border-dashed border-white/[0.03] ${
-                                            canQuickAddSlot
-                                              ? 'hover:bg-brand-teal/[0.05] group/slot cursor-pointer transition-colors'
+                                            canQuickAddSlot && !isDraggingAny
+                                              ? 'hover:bg-brand-teal/[0.05] group/slot transition-colors'
                                               : ''
                                           }`}
                                         >
-                                          {canQuickAddSlot && (
+                                          {canQuickAddSlot && !isDraggingAny && (
                                             <span className="opacity-0 group-hover/slot:opacity-100 transition-opacity text-[9.5px] font-mono text-brand-teal/80 px-1.5 py-0.5 select-none pointer-events-none inline-flex items-center gap-0.5">
                                               <Plus className="w-2.5 h-2.5" />
                                               {hourStr}:30
@@ -3532,6 +3660,57 @@ export default function ClientRosterTemplates({
                                       </React.Fragment>
                                     );
                                   })}
+
+                                  {/* Live Click-and-Drag Selection Ghost Preview */}
+                                  {dragSlotSelection && dragSlotSelection.dayIdx === dayIdx && (() => {
+                                    const selStart = dragSlotSelection.hasMoved
+                                      ? Math.min(dragSlotSelection.anchorMins, dragSlotSelection.currentMins)
+                                      : dragSlotSelection.anchorMins;
+                                    const rawSelEnd = dragSlotSelection.hasMoved
+                                      ? Math.max(dragSlotSelection.anchorMins, dragSlotSelection.currentMins)
+                                      : Math.min(1440, dragSlotSelection.anchorMins + 60);
+                                    const selEnd = Math.max(selStart + 15, Math.min(1440, rawSelEnd));
+                                    const displayEndMins = selEnd >= 1440 ? 1439 : selEnd;
+                                    const sStr = `${String(Math.floor(selStart / 60)).padStart(2, '0')}:${String(selStart % 60).padStart(2, '0')}`;
+                                    const eStr = `${String(Math.floor(displayEndMins / 60)).padStart(2, '0')}:${String(displayEndMins % 60).padStart(2, '0')}`;
+                                    const durHrs = (selEnd - selStart) / 60;
+                                    const durLabel =
+                                      Number.isInteger(durHrs)
+                                        ? `${durHrs} ${durHrs === 1 ? 'hr' : 'hrs'}`
+                                        : `${durHrs.toFixed(2).replace(/\.?0+$/, '')} hrs`;
+                                    const ghostTopPx =
+                                      ((selStart - calendarHourBounds.minHour * 60) / 60) * CALENDAR_HOUR_HEIGHT;
+                                    const ghostHeightPx = Math.max(
+                                      22,
+                                      ((selEnd - selStart) / 60) * CALENDAR_HOUR_HEIGHT
+                                    );
+
+                                    return (
+                                      <div
+                                        style={{
+                                          top: `${ghostTopPx}px`,
+                                          height: `${ghostHeightPx}px`,
+                                          left: '3px',
+                                          width: 'calc(100% - 6px)'
+                                        }}
+                                        className="absolute z-30 rounded-lg border-2 border-brand-teal bg-brand-teal/20 backdrop-blur-[2px] px-2.5 py-1 pointer-events-none shadow-[0_0_16px_rgba(45,212,191,0.25)] flex flex-col justify-between overflow-hidden"
+                                      >
+                                        <div className="flex items-center justify-between gap-1">
+                                          <span className="text-xs font-bold font-mono text-white">
+                                            {sStr}–{eStr}
+                                          </span>
+                                          <span className="text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-brand-teal text-black shrink-0">
+                                            {durLabel}
+                                          </span>
+                                        </div>
+                                        {ghostHeightPx >= 46 && (
+                                          <span className="text-[10px] font-medium text-brand-teal truncate">
+                                            Release to add {DAYS_OF_WEEK[dayIdx]} shift
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
 
                                   {/* Positioned Shift Cards in Day/Time Slots */}
                                   {positionedShifts.map(item => {
@@ -3650,6 +3829,7 @@ export default function ClientRosterTemplates({
                                           left: `calc(${(item.laneIndex / item.totalLanes) * 100}% + 3px)`,
                                           width: `calc(${100 / item.totalLanes}% - 6px)`
                                         }}
+                                        onMouseDown={e => e.stopPropagation()}
                                         onClick={e => {
                                           e.stopPropagation();
                                           if (canClickEdit) handleEditTemplate(t);
