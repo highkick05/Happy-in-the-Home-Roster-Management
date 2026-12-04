@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Trash2, Calendar, AlertCircle, X, History, Download, Edit2, Layers, CheckCircle2, Flame, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, RotateCcw, Copy, Sparkles, Maximize2, Minimize2 } from 'lucide-react';
+import { Plus, Trash2, Calendar, AlertCircle, X, History, Download, Edit2, Layers, CheckCircle2, Flame, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, RotateCcw, Copy, Sparkles, Maximize2, Minimize2, Settings } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import CustomDatePicker from '../ui/CustomDatePicker';
 import CustomTimePicker from '../ui/CustomTimePicker';
@@ -17,6 +17,8 @@ interface ClientRosterTemplatesProps {
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
   onClose?: () => void;
+  glassSettings?: { transparency: number; blur: number };
+  onChangeGlassSettings?: (next: { transparency: number; blur: number }) => void;
 }
 
 interface ServiceFormEntry {
@@ -148,7 +150,9 @@ export default function ClientRosterTemplates({
   client,
   isMaximized = false,
   onToggleMaximize,
-  onClose
+  onClose,
+  glassSettings: externalGlassSettings,
+  onChangeGlassSettings
 }: ClientRosterTemplatesProps) {
   const clientId = client?.id;
   const { token, user, settings } = useAuth();
@@ -158,6 +162,67 @@ export default function ClientRosterTemplates({
   const [servicesList, setServicesList] = useState<any[]>([]);
   const [staff, setStaff] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Backdrop Transparency & Blur Settings (controlled by ClientRosterModal or local fallback)
+  const [internalGlassSettings, setInternalGlassSettings] = useState<{ transparency: number; blur: number }>(() => {
+    try {
+      const raw = localStorage.getItem('roster_builder_glass_settings');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          transparency: Math.min(85, Math.max(0, Number(parsed.transparency) || 0)),
+          blur: Math.min(24, Math.max(0, Number(parsed.blur) || 0))
+        };
+      }
+    } catch {
+      // Ignore storage read issues
+    }
+    return { transparency: 0, blur: 0 };
+  });
+  const [showGlassSettingsPopover, setShowGlassSettingsPopover] = useState(false);
+  const glassSettingsPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const activeGlassSettings = externalGlassSettings ?? internalGlassSettings;
+  const isGlassActive = activeGlassSettings.transparency > 0;
+  const updateGlassSettings = (next: { transparency: number; blur: number }) => {
+    const clamped = {
+      transparency: Math.min(85, Math.max(0, Math.round(next.transparency))),
+      blur: Math.min(24, Math.max(0, Math.round(next.blur)))
+    };
+    if (onChangeGlassSettings) {
+      onChangeGlassSettings(clamped);
+    } else {
+      setInternalGlassSettings(clamped);
+      try {
+        localStorage.setItem('roster_builder_glass_settings', JSON.stringify(clamped));
+      } catch {
+        // Ignore storage write issues
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!showGlassSettingsPopover) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (
+        glassSettingsPopoverRef.current &&
+        !glassSettingsPopoverRef.current.contains(e.target as Node)
+      ) {
+        setShowGlassSettingsPopover(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowGlassSettingsPopover(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showGlassSettingsPopover]);
 
   // Home Care Quarterly Budget State
   const [freshClient, setFreshClient] = useState<any>(client);
@@ -3183,9 +3248,9 @@ export default function ClientRosterTemplates({
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
-      <div className="flex-1 flex flex-col bg-[#09090b] overflow-hidden">
+      <div className={`flex-1 flex flex-col ${isGlassActive ? 'bg-transparent' : 'bg-[#09090b]'} overflow-hidden`}>
         {/* Unified Top Header Bar: ROSTER BUILDER TEMPLATE - CLIENT NAME + Quarter Date Toggles + Modal Controls */}
-        <div className="px-4 py-2.5 border-b border-white/[0.08] bg-[#09090b] flex flex-wrap justify-between items-center gap-3 shrink-0">
+        <div className={`px-4 py-2.5 border-b border-white/[0.08] ${isGlassActive ? 'bg-black/35' : 'bg-[#09090b]'} flex flex-wrap justify-between items-center gap-3 shrink-0`}>
           <div className="flex items-center flex-wrap gap-3">
             <h2 className="text-[20px] md:text-[22px] text-white magazine-day-header tracking-[0.06em]">
               ROSTER BUILDER TEMPLATE - {activeClient?.first_name || client?.first_name || ''} {activeClient?.last_name || client?.last_name || ''}
@@ -3431,6 +3496,137 @@ export default function ClientRosterTemplates({
                 {isMaximized ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
               </button>
             )}
+
+            {/* Backdrop Transparency & Blur Settings Cog (placed between Maximize & Close) */}
+            <div className="relative flex items-center" ref={glassSettingsPopoverRef}>
+              <button
+                type="button"
+                onClick={() => setShowGlassSettingsPopover(prev => !prev)}
+                className={`relative transition-colors cursor-pointer ${
+                  showGlassSettingsPopover || isGlassActive
+                    ? 'text-brand-teal hover:text-brand-teal/80'
+                    : 'text-zinc-500 hover:text-white'
+                }`}
+                title="Backdrop Transparency & Blur Settings"
+              >
+                <Settings className="w-5 h-5" />
+                {isGlassActive && (
+                  <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-brand-teal ring-2 ring-black" />
+                )}
+              </button>
+
+              {showGlassSettingsPopover && (
+                <div
+                  className="absolute right-0 top-full mt-2.5 w-72 rounded-xl bg-[#111318]/95 backdrop-blur-xl border border-white/[0.14] shadow-2xl p-3.5 z-[150] space-y-3.5 text-left"
+                  onClick={e => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-white tracking-wide">
+                      Transparency &amp; Blur
+                    </span>
+                    {(activeGlassSettings.transparency > 0 || activeGlassSettings.blur > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => updateGlassSettings({ transparency: 0, blur: 0 })}
+                        className="text-[11px] font-medium text-brand-teal hover:underline cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Quick Presets */}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[
+                      { label: 'Solid', transparency: 0, blur: 0 },
+                      { label: 'Frosted', transparency: 38, blur: 8 },
+                      { label: 'Live Peek', transparency: 62, blur: 2 }
+                    ].map(preset => {
+                      const isPresetSelected =
+                        activeGlassSettings.transparency === preset.transparency &&
+                        activeGlassSettings.blur === preset.blur;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            updateGlassSettings({
+                              transparency: preset.transparency,
+                              blur: preset.blur
+                            })
+                          }
+                          className={`px-2 py-1.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                            isPresetSelected
+                              ? 'bg-brand-teal/20 text-brand-teal border-brand-teal/40'
+                              : 'bg-white/[0.04] text-zinc-300 border-white/[0.08] hover:bg-white/[0.08] hover:text-white'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Transparency Slider */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-zinc-300 font-medium">Transparency</span>
+                      <span className="font-mono text-brand-teal font-semibold">
+                        {activeGlassSettings.transparency}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={85}
+                      step={1}
+                      value={activeGlassSettings.transparency}
+                      onChange={e =>
+                        updateGlassSettings({
+                          transparency: Number(e.target.value),
+                          blur: activeGlassSettings.blur
+                        })
+                      }
+                      className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-teal-400"
+                    />
+                  </div>
+
+                  {/* Blur Slider */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-zinc-300 font-medium">Background Blur</span>
+                      <span className="font-mono text-brand-teal font-semibold">
+                        {activeGlassSettings.blur}px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={24}
+                      step={1}
+                      value={activeGlassSettings.blur}
+                      onChange={e => {
+                        const nextBlur = Number(e.target.value);
+                        const nextTransparency =
+                          nextBlur > 0 && activeGlassSettings.transparency === 0
+                            ? 30
+                            : activeGlassSettings.transparency;
+                        updateGlassSettings({
+                          transparency: nextTransparency,
+                          blur: nextBlur
+                        });
+                      }}
+                      className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-teal-400"
+                    />
+                  </div>
+
+                  <p className="text-[10.5px] text-zinc-400 leading-snug pt-0.5 border-t border-white/[0.08]">
+                    Peek at the live Roster Calendar behind this window while running or reverting builds.
+                  </p>
+                </div>
+              )}
+            </div>
+
             {onClose && (
               <button
                 type="button"
@@ -3519,12 +3715,22 @@ export default function ClientRosterTemplates({
                     >
                       <div
                         ref={slideIdx === viewedTemplateIndex ? calendarGridScrollRef : undefined}
-                        className="flex-1 overflow-auto custom-scrollbar rounded-lg border border-white/[0.08] bg-[#09090b] relative"
+                        className={`flex-1 overflow-auto custom-scrollbar rounded-lg border border-white/[0.08] ${
+                          isGlassActive ? 'bg-transparent' : 'bg-[#09090b]'
+                        } relative`}
                       >
                         <div className="min-w-[1120px] flex flex-col relative">
                           {/* Sticky Weekly Header Row: Left Time Corner + Monday - Sunday Columns */}
-                          <div className="sticky top-0 z-30 flex bg-[#101217] border-b border-white/[0.1] shadow-md">
-                            <div className="sticky left-0 z-40 w-[64px] shrink-0 bg-[#101217] border-r border-white/[0.08] px-1.5 py-2 flex items-center justify-center">
+                          <div
+                            className={`sticky top-0 z-30 flex ${
+                              isGlassActive ? 'bg-[#101217]/75 backdrop-blur-md' : 'bg-[#101217]'
+                            } border-b border-white/[0.1] shadow-md`}
+                          >
+                            <div
+                              className={`sticky left-0 z-40 w-[64px] shrink-0 ${
+                                isGlassActive ? 'bg-[#101217]/80' : 'bg-[#101217]'
+                              } border-r border-white/[0.08] px-1.5 py-2 flex items-center justify-center`}
+                            >
                               <span className="text-[10px] font-mono font-semibold uppercase tracking-wider text-zinc-500">
                                 TIME
                               </span>
@@ -3535,7 +3741,9 @@ export default function ClientRosterTemplates({
                               return (
                                 <div
                                   key={dayIdx}
-                                  className="flex-1 min-w-[150px] px-2.5 py-2 border-r last:border-r-0 border-white/[0.08] flex items-center justify-between gap-1 bg-[#101217]"
+                                  className={`flex-1 min-w-[150px] px-2.5 py-2 border-r last:border-r-0 border-white/[0.08] flex items-center justify-between gap-1 ${
+                                    isGlassActive ? 'bg-transparent' : 'bg-[#101217]'
+                                  }`}
                                 >
                                   <span className="text-[12.5px] font-semibold text-zinc-100 truncate">
                                     {DAYS_OF_WEEK[dayIdx]}
@@ -3569,7 +3777,11 @@ export default function ClientRosterTemplates({
                           {/* Weekly Time-Grid Body: Left Time Axis + 7 Day Slot Columns */}
                           <div className="flex relative" style={{ height: `${totalGridHeightPx}px` }}>
                             {/* Left Time Axis Gutter */}
-                            <div className="sticky left-0 z-20 w-[64px] shrink-0 bg-[#0c0e13] border-r border-white/[0.08] select-none">
+                            <div
+                              className={`sticky left-0 z-20 w-[64px] shrink-0 ${
+                                isGlassActive ? 'bg-[#0c0e13]/60' : 'bg-[#0c0e13]'
+                              } border-r border-white/[0.08] select-none`}
+                            >
                               {calendarHourBounds.hours.map(hour24 => {
                                 const { primary, secondary } = formatHourAxisLabel(hour24);
                                 return (
@@ -3603,7 +3815,9 @@ export default function ClientRosterTemplates({
                                 <div
                                   key={dayIdx}
                                   onMouseDown={e => handleDayColumnMouseDown(e, dayIdx, canQuickAddSlot)}
-                                  className={`flex-1 min-w-[150px] border-r last:border-r-0 border-white/[0.07] relative bg-[#09090b] select-none ${
+                                  className={`flex-1 min-w-[150px] border-r last:border-r-0 border-white/[0.07] relative ${
+                                    isGlassActive ? 'bg-transparent' : 'bg-[#09090b]'
+                                  } select-none ${
                                     canQuickAddSlot ? 'cursor-crosshair' : ''
                                   }`}
                                 >
@@ -4519,7 +4733,9 @@ export default function ClientRosterTemplates({
 
           return (
             <div
-              className={`relative px-3 bg-[#0d1117] border-t border-white/[0.08] shrink-0 transition-all duration-200 ${
+              className={`relative px-3 ${
+                isGlassActive ? 'bg-[#0d1117]/60' : 'bg-[#0d1117]'
+              } border-t border-white/[0.08] shrink-0 transition-all duration-200 ${
                 isBottomSummaryExpanded ? 'pt-3 pb-2.5' : 'py-[7px]'
               }`}
             >
@@ -5377,7 +5593,7 @@ export default function ClientRosterTemplates({
         })()}
 
         {/* Weekly & Quarterly Total Footer */}
-        <div className="px-3 py-2 border-t border-white/[0.08] bg-[#09090b] flex flex-wrap justify-between items-center gap-2 shrink-0">
+        <div className={`px-3 py-2 border-t border-white/[0.08] ${isGlassActive ? 'bg-black/35' : 'bg-[#09090b]'} flex flex-wrap justify-between items-center gap-2 shrink-0`}>
           <div className="flex items-center flex-wrap gap-4">
             <div>
               <span className="text-xs font-medium text-zinc-400 mr-1.5">Total Weekly Value</span>
@@ -6021,7 +6237,7 @@ export default function ClientRosterTemplates({
 
       {/* Run Builder Modal */}
       {showRunBuilderModal && createPortal(
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[9999] flex items-center justify-center p-4" onClick={(e) => e.stopPropagation()}>
+        <div className={`fixed inset-0 ${isGlassActive ? 'bg-black/20' : 'bg-black/60 backdrop-blur-sm'} z-[9999] flex items-center justify-center p-4`} onClick={(e) => e.stopPropagation()}>
           <div className="bg-[#09090b] border border-white/[0.08] rounded-xl shadow-2xl max-w-md w-full flex flex-col" onClick={(e) => e.stopPropagation()}>
             <div className="p-5 border-b border-white/[0.08] flex justify-between items-center bg-[#121214] rounded-t-xl">
               <div className="flex items-center">
@@ -6203,7 +6419,7 @@ export default function ClientRosterTemplates({
       )}
 
       {showConflictsModal && createPortal(
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[9999] flex items-center justify-center p-4">
+        <div className={`fixed inset-0 ${isGlassActive ? 'bg-black/20' : 'bg-black/70 backdrop-blur-sm'} z-[9999] flex items-center justify-center p-4`}>
           <div className="bg-[#121214] border border-white/[0.08] rounded-xl shadow-2xl max-w-2xl w-full flex flex-col max-h-[90vh]">
             <div className="p-5 border-b border-white/[0.08] flex justify-between items-center bg-[#18181b] rounded-t-xl shrink-0">
               <div className="flex items-center">
@@ -6441,7 +6657,7 @@ export default function ClientRosterTemplates({
       {/* Revert Build Confirmation Modal (Safety Measure) */}
       {showRevertBuildModal && createPortal(
         <div
-          className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[9999] flex items-center justify-center p-4"
+          className={`fixed inset-0 ${isGlassActive ? 'bg-black/20' : 'bg-black/70 backdrop-blur-sm'} z-[9999] flex items-center justify-center p-4`}
           onClick={() => !revertingBuild && setShowRevertBuildModal(false)}
         >
           <div
