@@ -3184,11 +3184,11 @@ export default function ClientRosterTemplates({
   return (
     <div className="flex flex-col h-full overflow-hidden">
       <div className="flex-1 flex flex-col bg-[#09090b] overflow-hidden">
-        {/* Unified Top Header Bar: ROSTER BUILDER - CLIENT NAME + Quarter Date Toggles + Modal Controls */}
+        {/* Unified Top Header Bar: ROSTER BUILDER TEMPLATE - CLIENT NAME + Quarter Date Toggles + Modal Controls */}
         <div className="px-4 py-2.5 border-b border-white/[0.08] bg-[#09090b] flex flex-wrap justify-between items-center gap-3 shrink-0">
           <div className="flex items-center flex-wrap gap-3">
             <h2 className="text-[20px] md:text-[22px] text-white magazine-day-header tracking-[0.06em]">
-              ROSTER BUILDER - {activeClient?.first_name || client?.first_name || ''} {activeClient?.last_name || client?.last_name || ''}
+              ROSTER BUILDER TEMPLATE - {activeClient?.first_name || client?.first_name || ''} {activeClient?.last_name || client?.last_name || ''}
             </h2>
             {isClientHomeCare && (
               <div className="relative inline-flex items-center gap-1.5">
