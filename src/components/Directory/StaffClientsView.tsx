@@ -667,15 +667,20 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                     <th className="px-4 py-2 font-semibold">{activeTab === 'PROVIDERS' || activeTab === 'CONTRACTORS' ? 'Company Name' : 'Name'}</th>
                     {(activeTab === 'PROVIDERS' || activeTab === 'CONTRACTORS') && <th className="px-4 py-2 font-semibold">Type</th>}
                     
-                    {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Provider</th>}
                     {activeTab === 'CLIENTS' && clientTab === 'HOME_CARE' ? (
                       <>
                         <th className="px-4 py-2 font-semibold">Funding Model</th>
                         <th className="px-4 py-2 font-semibold">Level</th>
                         <th className="px-4 py-2 font-semibold">Billing / Contribution Tier</th>
+                        <th className="px-4 py-2 font-semibold">Provider</th>
                       </>
                     ) : (
-                      activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Funding</th>
+                      activeTab === 'CLIENTS' && (
+                        <>
+                          <th className="px-4 py-2 font-semibold">Provider</th>
+                          <th className="px-4 py-2 font-semibold">Funding</th>
+                        </>
+                      )
                     )}
                     {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Care Coordinator</th>}
                     <th className="px-4 py-2 font-semibold">Contact Info</th>
@@ -876,35 +881,6 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                         </div>
                       </div>
                     </td>
-                    <td className="px-4 py-2">
-                      <div className="text-[#E6EDF3]">{c.provider_name || 'No Provider'}</div>
-                      {clientTab === 'HOME_CARE' && (() => {
-                        const rawHcId = (c.my_aged_care_id || c.ndis_number || '').trim();
-                        const displayHcId = rawHcId || 'N/A';
-                        const isCopied = copiedHomeCareIdClientId === c.id;
-                        return (
-                          <div className="text-[#8B949E] font-mono text-[11px] mt-0.5 inline-flex items-center gap-1.5">
-                            <span>
-                              Home Care ID: <span className="text-[#E6EDF3]">{displayHcId}</span>
-                            </span>
-                            {rawHcId && (
-                              <button
-                                type="button"
-                                onClick={(e) => handleCopyHomeCareId(e, c.id, rawHcId)}
-                                title={isCopied ? 'Copied!' : `Copy ${rawHcId}`}
-                                className="p-0.5 rounded hover:bg-white/[0.08] text-[#8B949E] hover:text-brand-teal transition-colors cursor-pointer"
-                              >
-                                {isCopied ? (
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
-                                )}
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </td>
                     {clientTab === 'HOME_CARE' ? (
                       <>
                         {/* Column 1: Funding Model */}
@@ -1008,22 +984,58 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                             );
                           })()}
                         </td>
+
+                        {/* Column 4: Provider */}
+                        <td className="px-4 py-2">
+                          <div className="text-[#E6EDF3]">{c.provider_name || 'No Provider'}</div>
+                          {(() => {
+                            const rawHcId = (c.my_aged_care_id || c.ndis_number || '').trim();
+                            const displayHcId = rawHcId || 'N/A';
+                            const isCopied = copiedHomeCareIdClientId === c.id;
+                            return (
+                              <div className="text-[#8B949E] font-mono text-[11px] mt-0.5 inline-flex items-center gap-1.5">
+                                <span>
+                                  Home Care ID: <span className="text-[#E6EDF3]">{displayHcId}</span>
+                                </span>
+                                {rawHcId && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleCopyHomeCareId(e, c.id, rawHcId)}
+                                    title={isCopied ? 'Copied!' : `Copy ${rawHcId}`}
+                                    className="p-0.5 rounded hover:bg-white/[0.08] text-[#8B949E] hover:text-brand-teal transition-colors cursor-pointer"
+                                  >
+                                    {isCopied ? (
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </td>
                       </>
                     ) : (
-                      <td className="px-4 py-2">
-                        <div className="flex items-center gap-1.5 mb-1">
-                          <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider ${isHomeCare(c) ? 'bg-brand-green/10 text-brand-green border border-brand-green/20' : 'bg-brand-teal/10 text-brand-teal border border-brand-teal/20'}`}>
-                            {isHomeCare(c) ? 'Home Care' : 'NDIS'}
-                          </span>
-                        </div>
-                        <div className="text-[#E6EDF3] font-mono text-xs">
-                          {isHomeCare(c) ? (
-                            <>Home Care ID: {c.my_aged_care_id || c.ndis_number || 'N/A'}</>
-                          ) : (
-                            <>NDIS Number: {c.ndis_number || 'N/A'}</>
-                          )}
-                        </div>
-                      </td>
+                      <>
+                        <td className="px-4 py-2">
+                          <div className="text-[#E6EDF3]">{c.provider_name || 'No Provider'}</div>
+                        </td>
+                        <td className="px-4 py-2">
+                          <div className="flex items-center gap-1.5 mb-1">
+                            <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider ${isHomeCare(c) ? 'bg-brand-green/10 text-brand-green border border-brand-green/20' : 'bg-brand-teal/10 text-brand-teal border border-brand-teal/20'}`}>
+                              {isHomeCare(c) ? 'Home Care' : 'NDIS'}
+                            </span>
+                          </div>
+                          <div className="text-[#E6EDF3] font-mono text-xs">
+                            {isHomeCare(c) ? (
+                              <>Home Care ID: {c.my_aged_care_id || c.ndis_number || 'N/A'}</>
+                            ) : (
+                              <>NDIS Number: {c.ndis_number || 'N/A'}</>
+                            )}
+                          </div>
+                        </td>
+                      </>
                     )}
                     <td className="px-4 py-2" onClick={(e) => e.stopPropagation()}>
                       <div className="space-y-1">
