@@ -166,24 +166,31 @@ export default function ClientRosterTemplates({
   // Backdrop Transparency & Blur Settings (controlled by ClientRosterModal or local fallback)
   const [internalGlassSettings, setInternalGlassSettings] = useState<{ transparency: number; blur: number }>(() => {
     try {
-      const raw = localStorage.getItem('roster_builder_glass_settings');
+      const raw = localStorage.getItem('roster_builder_glass_settings_v2');
       if (raw) {
         const parsed = JSON.parse(raw);
+        const parsedTransparency = Number(parsed.transparency);
+        const parsedBlur = Number(parsed.blur);
         return {
-          transparency: Math.min(85, Math.max(0, Number(parsed.transparency) || 0)),
-          blur: Math.min(24, Math.max(0, Number(parsed.blur) || 0))
+          transparency: Math.min(
+            85,
+            Math.max(0, Number.isFinite(parsedTransparency) ? parsedTransparency : 10)
+          ),
+          blur: Math.min(24, Math.max(0, Number.isFinite(parsedBlur) ? parsedBlur : 0))
         };
       }
     } catch {
       // Ignore storage read issues
     }
-    return { transparency: 0, blur: 0 };
+    return { transparency: 10, blur: 0 };
   });
   const [showGlassSettingsPopover, setShowGlassSettingsPopover] = useState(false);
   const glassSettingsPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const activeGlassSettings = externalGlassSettings ?? internalGlassSettings;
   const isGlassActive = activeGlassSettings.transparency > 0;
+  const isGlassNonDefault =
+    activeGlassSettings.transparency !== 10 || activeGlassSettings.blur !== 0;
   const updateGlassSettings = (next: { transparency: number; blur: number }) => {
     const clamped = {
       transparency: Math.min(85, Math.max(0, Math.round(next.transparency))),
@@ -194,7 +201,7 @@ export default function ClientRosterTemplates({
     } else {
       setInternalGlassSettings(clamped);
       try {
-        localStorage.setItem('roster_builder_glass_settings', JSON.stringify(clamped));
+        localStorage.setItem('roster_builder_glass_settings_v2', JSON.stringify(clamped));
       } catch {
         // Ignore storage write issues
       }
@@ -2688,11 +2695,11 @@ export default function ClientRosterTemplates({
         await fetchData();
         window.dispatchEvent(new CustomEvent('offline-sync-completed'));
       } else {
-        alert(data.error || 'Failed to revert uncompleted roster shifts.');
+        alert(data.error || 'Failed to clear uncompleted roster shifts.');
       }
     } catch (err) {
-      console.error('Error reverting build:', err);
-      alert('Error reverting uncompleted roster shifts.');
+      console.error('Error clearing uncompleted roster shifts:', err);
+      alert('Error clearing uncompleted roster shifts.');
     } finally {
       setRevertingBuild(false);
     }
@@ -3503,14 +3510,14 @@ export default function ClientRosterTemplates({
                 type="button"
                 onClick={() => setShowGlassSettingsPopover(prev => !prev)}
                 className={`relative transition-colors cursor-pointer ${
-                  showGlassSettingsPopover || isGlassActive
+                  showGlassSettingsPopover || isGlassNonDefault
                     ? 'text-brand-teal hover:text-brand-teal/80'
                     : 'text-zinc-500 hover:text-white'
                 }`}
                 title="Backdrop Transparency & Blur Settings"
               >
                 <Settings className="w-5 h-5" />
-                {isGlassActive && (
+                {isGlassNonDefault && (
                   <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-brand-teal ring-2 ring-black" />
                 )}
               </button>
@@ -3524,13 +3531,13 @@ export default function ClientRosterTemplates({
                     <span className="text-xs font-semibold text-white tracking-wide">
                       Transparency &amp; Blur
                     </span>
-                    {(activeGlassSettings.transparency > 0 || activeGlassSettings.blur > 0) && (
+                    {isGlassNonDefault && (
                       <button
                         type="button"
-                        onClick={() => updateGlassSettings({ transparency: 0, blur: 0 })}
+                        onClick={() => updateGlassSettings({ transparency: 10, blur: 0 })}
                         className="text-[11px] font-medium text-brand-teal hover:underline cursor-pointer"
                       >
-                        Reset
+                        Reset (10%)
                       </button>
                     )}
                   </div>
@@ -3621,7 +3628,7 @@ export default function ClientRosterTemplates({
                   </div>
 
                   <p className="text-[10.5px] text-zinc-400 leading-snug pt-0.5 border-t border-white/[0.08]">
-                    Peek at the live Roster Calendar behind this window while running or reverting builds.
+                    Peek at the live Roster Calendar behind this window while running builds or clearing the roster.
                   </p>
                 </div>
               )}
@@ -5668,15 +5675,15 @@ export default function ClientRosterTemplates({
                   </>
                 )}
 
-                {/* 4. Revert Build (Safety Measure: Clears all client calendar shifts except COMPLETED, IN_PROGRESS, and CANCELLED) */}
+                {/* 4. Clear Roster (Safety Measure: Clears all client calendar shifts except COMPLETED, IN_PROGRESS, and CANCELLED) */}
                 <button
                   type="button"
                   onClick={() => setShowRevertBuildModal(true)}
                   className="px-3 py-1 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 rounded-md text-xs font-medium transition-colors flex items-center cursor-pointer"
-                  title="Backup safety measure: Clear all calendar shifts for this client except Completed, In-Progress, and Cancelled shifts"
+                  title="Clear all uncompleted calendar shifts for this client (Completed, In-Progress, and Cancelled shifts remain untouched)"
                 >
                   <RotateCcw className="w-3.5 h-3.5 mr-1 text-amber-400" />
-                  Revert Build
+                  Clear Roster
                 </button>
 
                 <div className="h-4 w-[1px] bg-white/[0.1] mx-0.5 hidden sm:block" />
@@ -6654,7 +6661,7 @@ export default function ClientRosterTemplates({
         document.body
       )}
 
-      {/* Revert Build Confirmation Modal (Safety Measure) */}
+      {/* Clear Roster Confirmation Modal (Safety Measure) */}
       {showRevertBuildModal && createPortal(
         <div
           className={`fixed inset-0 ${isGlassActive ? 'bg-black/20' : 'bg-black/70 backdrop-blur-sm'} z-[9999] flex items-center justify-center p-4`}
@@ -6670,7 +6677,7 @@ export default function ClientRosterTemplates({
                   <RotateCcw className="w-5 h-5 text-amber-400" />
                 </div>
                 <div>
-                  <h3 className="text-lg font-semibold text-white">Revert Build (Clear Uncompleted Shifts)</h3>
+                  <h3 className="text-lg font-semibold text-white">Clear Roster (Clear Uncompleted Shifts)</h3>
                   <p className="text-xs text-zinc-400 mt-0.5">
                     Safety measure for {activeClient?.first_name} {activeClient?.last_name}
                   </p>
@@ -6690,10 +6697,10 @@ export default function ClientRosterTemplates({
               <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3.5 text-xs text-zinc-200 space-y-2 leading-relaxed">
                 <div className="font-semibold text-amber-300 flex items-center gap-1.5">
                   <AlertCircle className="w-4 h-4 shrink-0" />
-                  Confirm Roster Build Revert
+                  Confirm Clear Roster
                 </div>
                 <p className="text-zinc-300">
-                  This backup action will immediately clear <strong className="text-white">all uncompleted calendar shifts</strong> (<span className="text-amber-200 font-medium">Draft, Published, Scheduled</span>) for this client across the calendar, including any uncompleted shifts on prior dates.
+                  This action will immediately clear <strong className="text-white">all uncompleted calendar shifts</strong> (<span className="text-amber-200 font-medium">Draft, Published, Scheduled</span>) for this client across the live Roster calendar, including any uncompleted shifts on prior dates.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-zinc-300 pt-1">
                   <li>
@@ -6747,7 +6754,7 @@ export default function ClientRosterTemplates({
                   className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-black font-semibold rounded-md text-xs transition-all flex items-center gap-1.5 shadow-md cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  {revertingBuild ? 'Reverting Build...' : 'Confirm & Revert Uncompleted Shifts'}
+                  {revertingBuild ? 'Clearing Roster...' : 'Confirm & Clear Roster'}
                 </button>
               </div>
             </div>

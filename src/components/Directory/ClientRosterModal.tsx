@@ -7,21 +7,26 @@ export interface RosterGlassSettings {
   blur: number;         // 0 to 24 (px)
 }
 
-const GLASS_STORAGE_KEY = 'roster_builder_glass_settings';
+const GLASS_STORAGE_KEY = 'roster_builder_glass_settings_v2';
 
 const loadInitialGlassSettings = (): RosterGlassSettings => {
   try {
     const raw = localStorage.getItem(GLASS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      const transparency = Math.min(85, Math.max(0, Number(parsed.transparency) || 0));
-      const blur = Math.min(24, Math.max(0, Number(parsed.blur) || 0));
+      const parsedTransparency = Number(parsed.transparency);
+      const parsedBlur = Number(parsed.blur);
+      const transparency = Math.min(
+        85,
+        Math.max(0, Number.isFinite(parsedTransparency) ? parsedTransparency : 10)
+      );
+      const blur = Math.min(24, Math.max(0, Number.isFinite(parsedBlur) ? parsedBlur : 0));
       return { transparency, blur };
     }
   } catch {
     // Ignore storage read issues
   }
-  return { transparency: 0, blur: 0 };
+  return { transparency: 10, blur: 0 };
 };
 
 interface ClientRosterModalProps {
