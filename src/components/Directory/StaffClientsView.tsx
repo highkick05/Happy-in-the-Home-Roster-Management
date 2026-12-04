@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { motion } from 'motion/react';
-import { Plus, Edit2, Ban, CheckCircle, UsersIcon, UserPlus, Calendar, FileText, Tractor, Sparkles, Zap, Wrench, Activity, Droplet, Apple, Footprints, Smile, Mic, Mail } from 'lucide-react';
+import { Plus, Edit2, Ban, CheckCircle, UsersIcon, UserPlus, Calendar, FileText, Tractor, Sparkles, Zap, Wrench, Activity, Droplet, Apple, Footprints, Smile, Mic, Mail, Copy, Check } from 'lucide-react';
 import StaffModal from './StaffModal';
 import InviteStaffModal from './InviteStaffModal';
 import ClientModal from './ClientModal';
@@ -189,7 +189,18 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
   const [coordinatorFilter, setCoordinatorFilter] = useState<string>('');
   const [clientBudgetHealthMap, setClientBudgetHealthMap] = useState<Record<number, any>>({});
   const [budgetHealthLoaded, setBudgetHealthLoaded] = useState<boolean>(false);
+  const [copiedHomeCareIdClientId, setCopiedHomeCareIdClientId] = useState<number | null>(null);
   const hasInitializedCoordinatorDefaultRef = React.useRef(false);
+
+  const handleCopyHomeCareId = (e: React.MouseEvent, clientId: number, hcId: string) => {
+    e.stopPropagation();
+    if (!hcId || hcId === 'N/A') return;
+    navigator.clipboard.writeText(hcId).catch(() => {});
+    setCopiedHomeCareIdClientId(clientId);
+    setTimeout(() => {
+      setCopiedHomeCareIdClientId(prev => (prev === clientId ? null : prev));
+    }, 1500);
+  };
 
   const isStaffCareCoordinator = (s: any): boolean => {
     if (!s || s.status === 'SUSPENDED') return false;
@@ -656,7 +667,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                     <th className="px-4 py-2 font-semibold">{activeTab === 'PROVIDERS' || activeTab === 'CONTRACTORS' ? 'Company Name' : 'Name'}</th>
                     {(activeTab === 'PROVIDERS' || activeTab === 'CONTRACTORS') && <th className="px-4 py-2 font-semibold">Type</th>}
                     
-                    {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Provider &amp; Services</th>}
+                    {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Provider</th>}
                     {activeTab === 'CLIENTS' && clientTab === 'HOME_CARE' ? (
                       <>
                         <th className="px-4 py-2 font-semibold">Funding Model</th>
@@ -862,19 +873,37 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                               return c.funding_type ? `${c.funding_type} Client` : 'Active Client';
                             })()}
                           </div>
-                          {clientTab === 'HOME_CARE' && (
-                            <div className="text-[#8B949E] font-mono text-[11px] mt-0.5">
-                              Home Care ID: <span className="text-[#E6EDF3]">{c.my_aged_care_id || c.ndis_number || 'N/A'}</span>
-                            </div>
-                          )}
                         </div>
                       </div>
                     </td>
                     <td className="px-4 py-2">
                       <div className="text-[#E6EDF3]">{c.provider_name || 'No Provider'}</div>
-                      {c.service_ids && c.service_ids.length > 0 && (
-                        <div className="text-[11px] text-[#8B949E] mt-0.5 font-medium">{c.service_ids.length} service(s) configured</div>
-                      )}
+                      {clientTab === 'HOME_CARE' && (() => {
+                        const rawHcId = (c.my_aged_care_id || c.ndis_number || '').trim();
+                        const displayHcId = rawHcId || 'N/A';
+                        const isCopied = copiedHomeCareIdClientId === c.id;
+                        return (
+                          <div className="text-[#8B949E] font-mono text-[11px] mt-0.5 inline-flex items-center gap-1.5">
+                            <span>
+                              Home Care ID: <span className="text-[#E6EDF3]">{displayHcId}</span>
+                            </span>
+                            {rawHcId && (
+                              <button
+                                type="button"
+                                onClick={(e) => handleCopyHomeCareId(e, c.id, rawHcId)}
+                                title={isCopied ? 'Copied!' : `Copy ${rawHcId}`}
+                                className="p-0.5 rounded hover:bg-white/[0.08] text-[#8B949E] hover:text-brand-teal transition-colors cursor-pointer"
+                              >
+                                {isCopied ? (
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     {clientTab === 'HOME_CARE' ? (
                       <>
