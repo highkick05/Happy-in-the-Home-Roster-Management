@@ -656,8 +656,16 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                     <th className="px-4 py-2 font-semibold">{activeTab === 'PROVIDERS' || activeTab === 'CONTRACTORS' ? 'Company Name' : 'Name'}</th>
                     {(activeTab === 'PROVIDERS' || activeTab === 'CONTRACTORS') && <th className="px-4 py-2 font-semibold">Type</th>}
                     
-                    {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Provider & Services</th>}
-                    {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Funding</th>}
+                    {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Provider &amp; Services</th>}
+                    {activeTab === 'CLIENTS' && clientTab === 'HOME_CARE' ? (
+                      <>
+                        <th className="px-4 py-2 font-semibold">Funding Model</th>
+                        <th className="px-4 py-2 font-semibold">Level</th>
+                        <th className="px-4 py-2 font-semibold">Billing / Contribution Tier</th>
+                      </>
+                    ) : (
+                      activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Funding</th>
+                    )}
                     {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Care Coordinator</th>}
                     <th className="px-4 py-2 font-semibold">Contact Info</th>
                     {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Budget Health</th>}
@@ -854,6 +862,11 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                               return c.funding_type ? `${c.funding_type} Client` : 'Active Client';
                             })()}
                           </div>
+                          {clientTab === 'HOME_CARE' && (
+                            <div className="text-[#8B949E] font-mono text-[11px] mt-0.5">
+                              Home Care ID: <span className="text-[#E6EDF3]">{c.my_aged_care_id || c.ndis_number || 'N/A'}</span>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </td>
@@ -863,20 +876,126 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                         <div className="text-[11px] text-[#8B949E] mt-0.5 font-medium">{c.service_ids.length} service(s) configured</div>
                       )}
                     </td>
-                    <td className="px-4 py-2">
-                      <div className="flex items-center gap-1.5 mb-1">
-                        <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider ${isHomeCare(c) ? 'bg-brand-green/10 text-brand-green border border-brand-green/20' : 'bg-brand-teal/10 text-brand-teal border border-brand-teal/20'}`}>
-                          {isHomeCare(c) ? 'Home Care' : 'NDIS'}
-                        </span>
-                      </div>
-                      <div className="text-[#E6EDF3] font-mono text-xs">
-                        {isHomeCare(c) ? (
-                          <>Home Care ID: {c.my_aged_care_id || c.ndis_number || 'N/A'}</>
-                        ) : (
-                          <>NDIS Number: {c.ndis_number || 'N/A'}</>
-                        )}
-                      </div>
-                    </td>
+                    {clientTab === 'HOME_CARE' ? (
+                      <>
+                        {/* Column 1: Funding Model */}
+                        <td className="px-4 py-2">
+                          {(() => {
+                            const subType = String(c.home_care_sub_type || 'HCP').toUpperCase();
+                            const isSah = subType === 'SAH';
+                            return (
+                              <div className="flex flex-col items-start gap-0.5">
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
+                                    isSah
+                                      ? 'bg-sky-500/10 text-sky-300 border-sky-500/25'
+                                      : 'bg-brand-green/10 text-brand-green border-brand-green/25'
+                                  }`}
+                                >
+                                  {isSah ? 'Support at Home' : 'HCP Package'}
+                                </span>
+                                <span className="text-[11px] text-[#8B949E]">
+                                  {isSah ? 'My Aged Care SaH' : 'Home Care Package'}
+                                </span>
+                              </div>
+                            );
+                          })()}
+                        </td>
+
+                        {/* Column 2: Level */}
+                        <td className="px-4 py-2">
+                          {(() => {
+                            const subType = String(c.home_care_sub_type || 'HCP').toUpperCase();
+                            const levelLabel =
+                              c.home_care_level_or_class || (subType === 'SAH' ? 'Class 1' : 'Level 1');
+                            return (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-white/[0.04] text-[#E6EDF3] border border-white/[0.1]">
+                                {levelLabel}
+                              </span>
+                            );
+                          })()}
+                        </td>
+
+                        {/* Column 3: Billing / Contribution Tier */}
+                        <td className="px-4 py-2">
+                          {(() => {
+                            const tier = c.billing_tier || 'SAH_Full_Pensioner';
+                            const indPct =
+                              tier === 'Grandfathered'
+                                ? 0
+                                : tier === 'SAH_Full_Pensioner'
+                                ? 5
+                                : tier === 'SAH_Self_Funded'
+                                ? 50
+                                : c.assessed_independence_pct !== undefined &&
+                                  c.assessed_independence_pct !== null &&
+                                  Number(c.assessed_independence_pct) > 0
+                                ? Number(c.assessed_independence_pct)
+                                : 5;
+                            const evPct =
+                              tier === 'Grandfathered'
+                                ? 0
+                                : tier === 'SAH_Full_Pensioner'
+                                ? 17.5
+                                : tier === 'SAH_Self_Funded'
+                                ? 80
+                                : c.assessed_everyday_living_pct !== undefined &&
+                                  c.assessed_everyday_living_pct !== null &&
+                                  Number(c.assessed_everyday_living_pct) > 0
+                                ? Number(c.assessed_everyday_living_pct)
+                                : 17.5;
+                            const cap = Number(c.historical_monthly_cap || 0);
+
+                            let tierLabel = 'Full Pensioner';
+                            let badgeClass = 'bg-brand-teal/10 text-brand-teal border-brand-teal/25';
+                            let subLabel = `${indPct}% Ind. / ${evPct}% Everyday`;
+
+                            if (tier === 'Grandfathered') {
+                              tierLabel = 'Grandfathered';
+                              badgeClass = 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25';
+                              subLabel = '0% Co-pay (Transitional)';
+                            } else if (tier === 'Hybrid') {
+                              tierLabel = 'Hybrid (Capped)';
+                              badgeClass = 'bg-amber-500/10 text-amber-300 border-amber-500/25';
+                              subLabel =
+                                cap > 0
+                                  ? `${indPct}% / ${evPct}% • $${cap.toFixed(0)}/mo cap`
+                                  : `${indPct}% Ind. / ${evPct}% Everyday`;
+                            } else if (tier === 'SAH_Part_Pensioner') {
+                              tierLabel = 'Part Pensioner / CSHC';
+                              badgeClass = 'bg-indigo-500/10 text-indigo-300 border-indigo-500/25';
+                            } else if (tier === 'SAH_Self_Funded') {
+                              tierLabel = 'Self-Funded';
+                              badgeClass = 'bg-purple-500/10 text-purple-300 border-purple-500/25';
+                            }
+
+                            return (
+                              <div className="flex flex-col items-start gap-0.5">
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${badgeClass}`}>
+                                  {tierLabel}
+                                </span>
+                                <span className="text-[11px] font-mono text-[#8B949E]">{subLabel}</span>
+                              </div>
+                            );
+                          })()}
+                        </td>
+                      </>
+                    ) : (
+                      <td className="px-4 py-2">
+                        <div className="flex items-center gap-1.5 mb-1">
+                          <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider ${isHomeCare(c) ? 'bg-brand-green/10 text-brand-green border border-brand-green/20' : 'bg-brand-teal/10 text-brand-teal border border-brand-teal/20'}`}>
+                            {isHomeCare(c) ? 'Home Care' : 'NDIS'}
+                          </span>
+                        </div>
+                        <div className="text-[#E6EDF3] font-mono text-xs">
+                          {isHomeCare(c) ? (
+                            <>Home Care ID: {c.my_aged_care_id || c.ndis_number || 'N/A'}</>
+                          ) : (
+                            <>NDIS Number: {c.ndis_number || 'N/A'}</>
+                          )}
+                        </div>
+                      </td>
+                    )}
                     <td className="px-4 py-2" onClick={(e) => e.stopPropagation()}>
                       <div className="space-y-1">
                         <div className="flex items-center gap-1.5">
