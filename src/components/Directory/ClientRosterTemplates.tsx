@@ -350,6 +350,31 @@ export default function ClientRosterTemplates({
     colElement: HTMLDivElement;
   } | null>(null);
   const [cancelledShiftsInQuarter, setCancelledShiftsInQuarter] = useState<any[]>([]);
+  const [quarterCalendarShifts, setQuarterCalendarShifts] = useState<
+    Array<{
+      id: number;
+      date: string;
+      startTime: string;
+      endTime: string;
+      status: string;
+      staffName: string;
+      serviceName: string;
+    }>
+  >([]);
+  const [hoveredMiniCalDay, setHoveredMiniCalDay] = useState<{
+    dateStr: string;
+    x: number;
+    y: number;
+    shifts: Array<{
+      id: number;
+      date: string;
+      startTime: string;
+      endTime: string;
+      status: string;
+      staffName: string;
+      serviceName: string;
+    }>;
+  } | null>(null);
   const [rightSummaryTab, setRightSummaryTab] = useState<'ONE_OFF' | 'CANCELLED' | 'EXPIRED_FIXED'>('ONE_OFF');
   const [shiftStatusSummary, setShiftStatusSummary] = useState<{
     uncompletedShiftsCount: number;
@@ -682,6 +707,11 @@ export default function ClientRosterTemplates({
         setCancelledShiftsInQuarter(
           Array.isArray(summaryData?.cancelledShiftsInQuarter)
             ? summaryData.cancelledShiftsInQuarter
+            : []
+        );
+        setQuarterCalendarShifts(
+          Array.isArray(summaryData?.quarterCalendarShifts)
+            ? summaryData.quarterCalendarShifts
             : []
         );
       }
@@ -4730,14 +4760,6 @@ export default function ClientRosterTemplates({
             return String(b.start_time || '').localeCompare(String(a.start_time || ''));
           });
 
-          if (
-            !(isClientHomeCare && homeCareQuarterlySummary) &&
-            condensedOneOffAndExpiredShifts.length === 0 &&
-            cancelledShiftsInQuarter.length === 0
-          ) {
-            return null;
-          }
-
           return (
             <div
               className={`relative px-3 ${
@@ -4761,13 +4783,14 @@ export default function ClientRosterTemplates({
               </button>
 
               <div className="flex items-start justify-between gap-2.5">
-                {/* Left Area: Funding Stream Summary Cards (uniform height, wraps/stacks when multiple cards exceed horizontal free space) */}
-                {isClientHomeCare && homeCareQuarterlySummary && (
-                  <div
-                    className={`flex flex-wrap items-start content-start gap-2.5 min-w-0 flex-1 overflow-y-auto custom-scrollbar transition-all duration-200 ${
-                      isBottomSummaryExpanded ? 'max-h-[275px]' : 'max-h-[116px]'
-                    }`}
-                  >
+                {/* Left Area: Funding Stream Summary Cards + One-Off / Cancelled / Expired Fixed Summary Card */}
+                <div
+                  className={`flex flex-wrap items-start content-start gap-2.5 min-w-0 flex-1 overflow-y-auto custom-scrollbar transition-all duration-200 ${
+                    isBottomSummaryExpanded ? 'max-h-[275px]' : 'max-h-[116px]'
+                  }`}
+                >
+                  {isClientHomeCare && homeCareQuarterlySummary && (
+                    <>
                     {/* Card 1: ON — Ongoing Funds Summary Card */}
                     {(() => {
                       const alloc = Math.max(0.01, homeCareQuarterlySummary.totalOnAllocation);
@@ -5138,11 +5161,11 @@ export default function ClientRosterTemplates({
                         </div>
                       );
                     })}
-                  </div>
-                )}
+                    </>
+                  )}
 
-                {/* Bottom-Right Tabbed Summary Panel: ONE-OFF | CANCELLED | EXPIRED FIXED */}
-                {(() => {
+                  {/* Moved Left Next to Funding Stream Cards: ONE-OFF | CANCELLED | EXPIRED FIXED */}
+                  {(() => {
                   const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
                   let totalOneOffQtrDrawdown = 0;
@@ -5241,10 +5264,10 @@ export default function ClientRosterTemplates({
 
                   return (
                     <div
-                      className={`ml-auto shrink-0 bg-[#121214] border ${cardBorderClass} rounded-lg px-2.5 py-[7px] flex flex-col transition-all duration-200 ${
+                      className={`shrink-0 bg-[#121214] border ${cardBorderClass} rounded-lg px-2.5 py-[7px] flex flex-col transition-all duration-200 ${
                         isBottomSummaryExpanded
-                          ? 'w-[780px] max-w-full h-[275px]'
-                          : 'w-[680px] max-w-full h-[116px]'
+                          ? 'w-[650px] max-w-full h-[275px]'
+                          : 'w-[590px] max-w-full h-[116px]'
                       }`}
                     >
                       {/* Top Header Row with 3 Category Tabs */}
@@ -5591,6 +5614,338 @@ export default function ClientRosterTemplates({
                           })}
                         </div>
                       )}
+                    </div>
+                  );
+                  })()}
+                </div>
+
+                {/* Bottom-Right Quarter Strip: 3 Separate Live Month Calendar Cards (Strictly Locked to Active Quarter) */}
+                {(() => {
+                  const MONTH_NAMES_SHORT = [
+                    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+                  ];
+                  const WEEKDAY_HEADERS_MON_FIRST = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+
+                  const [qStartYear, qStartMonth] = String(activeQuarter.startDateStr || '2026-10-01')
+                    .split('-')
+                    .map(Number);
+
+                  const shiftsByDateMap = new Map<string, typeof quarterCalendarShifts>();
+                  for (const s of quarterCalendarShifts) {
+                    if (!s.date) continue;
+                    const existing = shiftsByDateMap.get(s.date);
+                    if (existing) {
+                      existing.push(s);
+                    } else {
+                      shiftsByDateMap.set(s.date, [s]);
+                    }
+                  }
+
+                  const quarterMonths = [0, 1, 2].map(offset => {
+                    const firstOfMonth = new Date(qStartYear, (qStartMonth - 1) + offset, 1, 12, 0, 0);
+                    const year = firstOfMonth.getFullYear();
+                    const monthIndex = firstOfMonth.getMonth(); // 0..11
+                    const daysInMonth = new Date(year, monthIndex + 1, 0, 12, 0, 0).getDate();
+                    // Monday = 0 .. Sunday = 6
+                    const leadingBlanks = (firstOfMonth.getDay() + 6) % 7;
+                    const totalCells = Math.ceil((leadingBlanks + daysInMonth) / 7) * 7;
+                    const numWeeks = Math.max(4, totalCells / 7);
+
+                    let schedTotal = 0;
+                    let compTotal = 0;
+                    let inProgTotal = 0;
+                    let cancTotal = 0;
+
+                    const cells: Array<{
+                      key: string;
+                      dayNum: number | null;
+                      dateStr: string;
+                      shifts: typeof quarterCalendarShifts;
+                      schedCount: number;
+                      compCount: number;
+                      inProgCount: number;
+                      cancCount: number;
+                    }> = [];
+
+                    for (let idx = 0; idx < totalCells; idx++) {
+                      const dayNum = idx - leadingBlanks + 1;
+                      if (dayNum < 1 || dayNum > daysInMonth) {
+                        cells.push({
+                          key: `blank_${year}_${monthIndex}_${idx}`,
+                          dayNum: null,
+                          dateStr: '',
+                          shifts: [],
+                          schedCount: 0,
+                          compCount: 0,
+                          inProgCount: 0,
+                          cancCount: 0
+                        });
+                      } else {
+                        const dateStr = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+                        const dayShifts = shiftsByDateMap.get(dateStr) || [];
+                        let schedCount = 0;
+                        let compCount = 0;
+                        let inProgCount = 0;
+                        let cancCount = 0;
+                        for (const ds of dayShifts) {
+                          const st = String(ds.status || '').toUpperCase();
+                          if (st === 'COMPLETED') {
+                            compCount++;
+                            compTotal++;
+                          } else if (st === 'IN_PROGRESS') {
+                            inProgCount++;
+                            inProgTotal++;
+                          } else if (st === 'CANCELLED') {
+                            cancCount++;
+                            cancTotal++;
+                          } else {
+                            schedCount++;
+                            schedTotal++;
+                          }
+                        }
+                        cells.push({
+                          key: dateStr,
+                          dayNum,
+                          dateStr,
+                          shifts: dayShifts,
+                          schedCount,
+                          compCount,
+                          inProgCount,
+                          cancCount
+                        });
+                      }
+                    }
+
+                    const currentYearMonth = todayStr.slice(0, 7);
+                    const thisYearMonth = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+
+                    return {
+                      key: thisYearMonth,
+                      label: `${MONTH_NAMES_SHORT[monthIndex]} ${year}`,
+                      isCurrentMonth: thisYearMonth === currentYearMonth,
+                      numWeeks,
+                      cells,
+                      schedTotal,
+                      compTotal,
+                      inProgTotal,
+                      cancTotal,
+                      totalShifts: schedTotal + compTotal + inProgTotal + cancTotal
+                    };
+                  });
+
+                  return (
+                    <div
+                      className="ml-auto shrink-0 flex items-stretch gap-2"
+                      onMouseLeave={() => setHoveredMiniCalDay(null)}
+                    >
+                      {quarterMonths.map(m => (
+                        <div
+                          key={m.key}
+                          className={`bg-[#121214] border ${
+                            m.isCurrentMonth ? 'border-brand-teal/35' : 'border-white/[0.1]'
+                          } rounded-lg px-2 py-[5px] flex flex-col justify-between transition-all duration-200 ${
+                            isBottomSummaryExpanded
+                              ? 'w-[242px] h-[275px]'
+                              : 'w-[222px] h-[116px]'
+                          }`}
+                        >
+                          {/* Month Header + Live Status Tallies */}
+                          <div className="flex items-center justify-between gap-1 pb-[3px] mb-[2px] border-b border-white/[0.06] shrink-0">
+                            <span
+                              className={`text-[10px] font-semibold tracking-wide whitespace-nowrap ${
+                                m.isCurrentMonth ? 'text-brand-teal' : 'text-zinc-200'
+                              }`}
+                            >
+                              {m.label}
+                            </span>
+                            <div className="flex items-center gap-1 text-[8.5px] font-mono tabular-nums whitespace-nowrap">
+                              {m.totalShifts === 0 ? (
+                                <span className="text-zinc-500">0 shifts</span>
+                              ) : (
+                                <>
+                                  <span
+                                    className={m.schedTotal > 0 ? 'text-sky-300 font-semibold' : 'text-zinc-600'}
+                                    title="Scheduled / Uncompleted shifts (cleared by Clear Roster)"
+                                  >
+                                    {m.schedTotal}S
+                                  </span>
+                                  <span className="text-zinc-600" aria-hidden="true">·</span>
+                                  <span
+                                    className={m.compTotal > 0 ? 'text-emerald-400 font-semibold' : 'text-zinc-600'}
+                                    title="Completed shifts (protected)"
+                                  >
+                                    {m.compTotal}C
+                                  </span>
+                                  {m.inProgTotal > 0 && (
+                                    <>
+                                      <span className="text-zinc-600" aria-hidden="true">·</span>
+                                      <span
+                                        className="text-brand-teal font-semibold"
+                                        title="In-Progress shifts (protected)"
+                                      >
+                                        {m.inProgTotal}L
+                                      </span>
+                                    </>
+                                  )}
+                                  {m.cancTotal > 0 && (
+                                    <>
+                                      <span className="text-zinc-600" aria-hidden="true">·</span>
+                                      <span
+                                        className="text-red-400 font-semibold"
+                                        title="Cancelled shifts (protected)"
+                                      >
+                                        {m.cancTotal}X
+                                      </span>
+                                    </>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Mon-Sun Column Header */}
+                          <div className="grid grid-cols-7 gap-[2px] mb-[2px] shrink-0">
+                            {WEEKDAY_HEADERS_MON_FIRST.map((wd, wIdx) => (
+                              <div
+                                key={wIdx}
+                                className="text-center text-[7.5px] font-mono font-semibold text-zinc-500 leading-none"
+                              >
+                                {wd}
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Live Month Calendar Cells Grid */}
+                          <div
+                            className="grid grid-cols-7 gap-[1.5px] flex-1 min-h-0"
+                            style={{
+                              gridTemplateRows: `repeat(${m.numWeeks}, minmax(0, 1fr))`
+                            }}
+                          >
+                            {m.cells.map(cell => {
+                              if (cell.dayNum === null) {
+                                return <div key={cell.key} className="rounded-[2px]" />;
+                              }
+
+                              const hasShifts = cell.shifts.length > 0;
+                              const isToday = cell.dateStr === todayStr;
+
+                              // Dominant surface color by live status priority
+                              let cellClass = 'bg-white/[0.02] text-zinc-500 border border-transparent';
+                              if (cell.inProgCount > 0) {
+                                cellClass = 'bg-brand-teal/25 text-white border border-brand-teal/60 font-semibold';
+                              } else if (cell.schedCount > 0 && cell.compCount > 0) {
+                                cellClass = 'bg-sky-500/20 text-white border border-emerald-400/55 font-semibold';
+                              } else if (cell.schedCount > 0) {
+                                cellClass = 'bg-sky-500/25 text-sky-100 border border-sky-400/50 font-semibold';
+                              } else if (cell.compCount > 0) {
+                                cellClass = 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/50 font-semibold';
+                              } else if (cell.cancCount > 0) {
+                                cellClass = 'bg-red-500/20 text-red-200 border border-red-400/45 font-medium';
+                              }
+
+                              const distinctStatusesCount =
+                                (cell.schedCount > 0 ? 1 : 0) +
+                                (cell.compCount > 0 ? 1 : 0) +
+                                (cell.inProgCount > 0 ? 1 : 0) +
+                                (cell.cancCount > 0 ? 1 : 0);
+
+                              return (
+                                <div
+                                  key={cell.key}
+                                  onMouseEnter={e => {
+                                    if (!hasShifts) {
+                                      setHoveredMiniCalDay(null);
+                                      return;
+                                    }
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    setHoveredMiniCalDay({
+                                      dateStr: cell.dateStr,
+                                      x: rect.left + rect.width / 2,
+                                      y: rect.top,
+                                      shifts: cell.shifts
+                                    });
+                                  }}
+                                  className={`relative rounded-[3px] flex flex-col overflow-hidden transition-colors duration-150 select-none ${cellClass} ${
+                                    isToday ? 'ring-1 ring-white/60' : ''
+                                  } ${
+                                    isBottomSummaryExpanded
+                                      ? 'px-1 py-0.5 justify-start'
+                                      : 'items-center justify-center'
+                                  }`}
+                                >
+                                  <div
+                                    className={`font-mono tabular-nums leading-none ${
+                                      isBottomSummaryExpanded
+                                        ? 'text-[8.5px] flex items-center justify-between w-full'
+                                        : 'text-[8px]'
+                                    }`}
+                                  >
+                                    <span
+                                      className={
+                                        cell.cancCount > 0 &&
+                                        cell.schedCount === 0 &&
+                                        cell.compCount === 0 &&
+                                        cell.inProgCount === 0
+                                          ? 'line-through decoration-red-400/80'
+                                          : ''
+                                      }
+                                    >
+                                      {cell.dayNum}
+                                    </span>
+                                    {isBottomSummaryExpanded && cell.shifts.length > 1 && (
+                                      <span className="text-[7px] text-zinc-300/90">
+                                        ×{cell.shifts.length}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {/* Expanded Mode: Show compact shift start times color-coded by live status */}
+                                  {isBottomSummaryExpanded && hasShifts && (
+                                    <div className="mt-0.5 space-y-[1px] w-full overflow-hidden">
+                                      {cell.shifts.slice(0, 2).map(sh => {
+                                        const st = String(sh.status || '').toUpperCase();
+                                        const barColor =
+                                          st === 'COMPLETED'
+                                            ? 'bg-emerald-500/35 text-emerald-100'
+                                            : st === 'IN_PROGRESS'
+                                            ? 'bg-brand-teal/40 text-white'
+                                            : st === 'CANCELLED'
+                                            ? 'bg-red-500/35 text-red-200 line-through'
+                                            : 'bg-sky-500/35 text-sky-100';
+                                        return (
+                                          <div
+                                            key={sh.id}
+                                            className={`text-[7px] font-mono tabular-nums leading-tight px-0.5 rounded-[2px] truncate ${barColor}`}
+                                          >
+                                            {sh.startTime}
+                                          </div>
+                                        );
+                                      })}
+                                      {cell.shifts.length > 2 && (
+                                        <div className="text-[6.5px] font-mono tabular-nums text-zinc-300 leading-none text-center">
+                                          +{cell.shifts.length - 2}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {/* Collapsed Mode Multi-Status Split Bar (e.g. Completed + Scheduled on same day) */}
+                                  {!isBottomSummaryExpanded && distinctStatusesCount > 1 && (
+                                    <div className="absolute bottom-0 inset-x-0 h-[2px] flex">
+                                      {cell.compCount > 0 && <span className="flex-1 bg-emerald-400" />}
+                                      {cell.inProgCount > 0 && <span className="flex-1 bg-brand-teal" />}
+                                      {cell.schedCount > 0 && <span className="flex-1 bg-sky-400" />}
+                                      {cell.cancCount > 0 && <span className="flex-1 bg-red-400" />}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   );
                 })()}
@@ -6822,6 +7177,74 @@ export default function ClientRosterTemplates({
         </div>,
         document.body
       )}
+
+      {/* Hover Tooltip for Live Quarter Month Calendar Day Cells */}
+      {hoveredMiniCalDay &&
+        hoveredMiniCalDay.shifts.length > 0 &&
+        createPortal(
+          <div
+            style={{
+              left: `${Math.min(
+                typeof window !== 'undefined' ? window.innerWidth - 145 : hoveredMiniCalDay.x,
+                Math.max(145, hoveredMiniCalDay.x)
+              )}px`,
+              top: `${Math.max(12, hoveredMiniCalDay.y - 8)}px`
+            }}
+            className="fixed z-[10000] -translate-x-1/2 -translate-y-full pointer-events-none w-[270px] bg-[#09090b] border border-white/[0.15] rounded-lg shadow-2xl px-2.5 py-2 text-[10.5px]"
+          >
+            <div className="flex items-center justify-between gap-2 pb-1 mb-1.5 border-b border-white/[0.08]">
+              <span className="font-mono tabular-nums font-semibold text-white">
+                {formatDisplayDate(hoveredMiniCalDay.dateStr)}
+              </span>
+              <span className="font-mono tabular-nums text-[9.5px] text-zinc-400">
+                {hoveredMiniCalDay.shifts.length} shift{hoveredMiniCalDay.shifts.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            <div className="space-y-1 max-h-[160px] overflow-hidden">
+              {hoveredMiniCalDay.shifts.slice(0, 6).map(sh => {
+                const st = String(sh.status || '').toUpperCase();
+                const statusLabel =
+                  st === 'COMPLETED'
+                    ? 'Completed'
+                    : st === 'IN_PROGRESS'
+                    ? 'In Progress'
+                    : st === 'CANCELLED'
+                    ? 'Cancelled'
+                    : 'Scheduled';
+                const statusTextClass =
+                  st === 'COMPLETED'
+                    ? 'text-emerald-400'
+                    : st === 'IN_PROGRESS'
+                    ? 'text-brand-teal'
+                    : st === 'CANCELLED'
+                    ? 'text-red-400'
+                    : 'text-sky-300';
+                return (
+                  <div
+                    key={sh.id}
+                    className="flex items-center justify-between gap-2 text-[10px] leading-snug"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-mono tabular-nums font-semibold text-zinc-100 shrink-0">
+                        {sh.startTime}{sh.endTime ? `–${sh.endTime}` : ''}
+                      </span>
+                      <span className="text-zinc-400 truncate">{sh.staffName}</span>
+                    </div>
+                    <span className={`font-mono text-[9px] font-semibold shrink-0 ${statusTextClass}`}>
+                      {statusLabel}
+                    </span>
+                  </div>
+                );
+              })}
+              {hoveredMiniCalDay.shifts.length > 6 && (
+                <div className="text-[9.5px] font-mono tabular-nums text-zinc-500 pt-0.5">
+                  +{hoveredMiniCalDay.shifts.length - 6} more shifts
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

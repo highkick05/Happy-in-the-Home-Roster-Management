@@ -20530,6 +20530,54 @@ app.get("/api/health", (req, res) => {
           } catch {}
         }
 
+        const allClientShiftsRaw = db
+          .prepare(
+            `SELECT s.id, s.start_time, s.end_time, s.status, s.custom_staff_name,
+                    u.first_name AS staff_first_name, u.last_name AS staff_last_name,
+                    srv.name AS service_name
+             FROM shifts s
+             LEFT JOIN users u ON s.staff_id = u.id
+             LEFT JOIN services srv ON s.service_id = srv.id
+             WHERE s.client_id = ?
+               AND COALESCE(s.notes, '') != 'Manually generated invoice'
+             ORDER BY s.start_time ASC`,
+          )
+          .all(clientId) as any[];
+
+        const quarterCalendarShifts: Array<{
+          id: number;
+          date: string;
+          startTime: string;
+          endTime: string;
+          status: string;
+          staffName: string;
+          serviceName: string;
+        }> = [];
+
+        for (const s of allClientShiftsRaw) {
+          if (!s.start_time) continue;
+          try {
+            const startDt = new Date(s.start_time);
+            const shiftDateStr = formatInTimeZone(startDt, timezone, "yyyy-MM-dd");
+            if (quarterStart && shiftDateStr < quarterStart) continue;
+            if (quarterEnd && shiftDateStr > quarterEnd) continue;
+            const localStartTime = formatInTimeZone(startDt, timezone, "HH:mm");
+            const localEndTime = s.end_time
+              ? formatInTimeZone(new Date(s.end_time), timezone, "HH:mm")
+              : "";
+            const fullStaff = `${s.staff_first_name || ""} ${s.staff_last_name || ""}`.trim();
+            quarterCalendarShifts.push({
+              id: Number(s.id),
+              date: shiftDateStr,
+              startTime: localStartTime,
+              endTime: localEndTime,
+              status: String(s.status || "PUBLISHED").toUpperCase(),
+              staffName: fullStaff || s.custom_staff_name || "Unassigned",
+              serviceName: s.service_name || "Shift",
+            });
+          } catch {}
+        }
+
         res.json({
           uncompletedShiftsCount: Number(uncompletedRow?.cnt) || 0,
           lockedShiftsCount: lockedShifts.length,
@@ -20537,6 +20585,7 @@ app.get("/api/health", (req, res) => {
           lastLockedShiftDateInQuarter,
           lastLockedShiftDateOverall,
           cancelledShiftsInQuarter,
+          quarterCalendarShifts,
         });
       } catch (e: any) {
         logger.error(`API Error fetching shift status summary: ${e}`, { error: "Internal Server Error" });
