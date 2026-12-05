@@ -1639,7 +1639,82 @@ export default function RosterCalendar() {
                 {clientInitials}
               </span>
             )}
-            <span className="truncate font-bold uppercase tracking-wide text-black">{title}</span>
+            {(() => {
+              const rawTitle = String(title || '');
+              const parenMatch = rawTitle.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
+              const clientPart = parenMatch ? parenMatch[1] : rawTitle;
+              const staffPart = parenMatch ? parenMatch[2] : null;
+              const resolvedStaffId =
+                event.staffId ??
+                (event.isRespiteWrapper && Array.isArray(event.respiteData?.shifts)
+                  ? event.respiteData.shifts.find((s: any) => s.staff_id != null)?.staff_id
+                  : null);
+              const canOpenClient = Boolean(user?.role === 'ADMIN' && !multiSelectMode && event.clientId);
+              const canOpenStaff = Boolean(user?.role === 'ADMIN' && !multiSelectMode && resolvedStaffId);
+
+              return (
+                <span className="truncate font-bold uppercase tracking-wide text-black">
+                  {canOpenClient ? (
+                    <span
+                      role="link"
+                      tabIndex={0}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        navigate(`/clients/${event.clientId}`);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          navigate(`/clients/${event.clientId}`);
+                        }
+                      }}
+                      title={`Open Client Dashboard — ${event.clientName || clientPart}`}
+                      className="cursor-pointer hover:underline hover:text-emerald-950 decoration-2 underline-offset-2 transition-colors"
+                    >
+                      {clientPart}
+                    </span>
+                  ) : (
+                    <span>{clientPart}</span>
+                  )}
+                  {staffPart !== null && (
+                    <>
+                      {' ('}
+                      {canOpenStaff ? (
+                        <span
+                          role="link"
+                          tabIndex={0}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onTouchStart={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            navigate(`/staff/${resolvedStaffId}`);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              navigate(`/staff/${resolvedStaffId}`);
+                            }
+                          }}
+                          title={`Open Staff Dashboard — ${event.staffName || staffPart}`}
+                          className="cursor-pointer hover:underline hover:text-sky-950 decoration-2 underline-offset-2 transition-colors"
+                        >
+                          {staffPart}
+                        </span>
+                      ) : (
+                        <span>{staffPart}</span>
+                      )}
+                      {')'}
+                    </>
+                  )}
+                </span>
+              );
+            })()}
             {serviceBadge && (
               <span
                 className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-slate-950/85 border border-black/25 ml-1.5 shrink-0 shadow-xs"
@@ -2016,9 +2091,32 @@ export default function RosterCalendar() {
 
                 {/* Client Name & Funding Type */}
                 <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 truncate">
-                  <span className="font-extrabold text-zinc-100 text-sm sm:text-base leading-tight tracking-tight uppercase truncate" title={clientDisplayName}>
-                    {clientDisplayName}
-                  </span>
+                  {user?.role === 'ADMIN' && !multiSelectMode && event.clientId ? (
+                    <span
+                      role="link"
+                      tabIndex={0}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        navigate(`/clients/${event.clientId}`);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          navigate(`/clients/${event.clientId}`);
+                        }
+                      }}
+                      className="font-extrabold text-zinc-100 hover:text-brand-teal hover:underline decoration-2 underline-offset-2 text-sm sm:text-base leading-tight tracking-tight uppercase truncate cursor-pointer transition-colors"
+                      title={`Open Client Dashboard — ${clientDisplayName}`}
+                    >
+                      {clientDisplayName}
+                    </span>
+                  ) : (
+                    <span className="font-extrabold text-zinc-100 text-sm sm:text-base leading-tight tracking-tight uppercase truncate" title={clientDisplayName}>
+                      {clientDisplayName}
+                    </span>
+                  )}
                   {fundingBadgeLabel && (
                     <span className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] font-extrabold tracking-wider uppercase border shrink-0 shadow-xs ${
                       fundingBadgeLabel === 'HCP'
@@ -2038,6 +2136,28 @@ export default function RosterCalendar() {
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[10px] sm:text-[10.5px] font-medium shrink-0 shadow-xs">
                     <Bed className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-violet-400 shrink-0 animate-service-float" />
                     <span>STA / Respite</span>
+                  </div>
+                ) : user?.role === 'ADMIN' && !multiSelectMode && event.staffId ? (
+                  <div
+                    role="link"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      navigate(`/staff/${event.staffId}`);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        navigate(`/staff/${event.staffId}`);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-zinc-800/80 hover:bg-zinc-700/90 border border-zinc-700/60 hover:border-brand-teal/50 text-zinc-300 hover:text-brand-teal text-[10px] sm:text-[10.5px] font-medium min-w-0 truncate shadow-xs max-w-[45%] cursor-pointer transition-colors"
+                    title={`Open Staff Dashboard — ${event.staffName || 'Staff'}`}
+                  >
+                    <User className="w-3 h-3 text-zinc-400 shrink-0" />
+                    <span className="truncate hover:underline underline-offset-2">{event.staffName || 'Unassigned'}</span>
                   </div>
                 ) : (
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-zinc-800/80 border border-zinc-700/60 text-zinc-300 text-[10px] sm:text-[10.5px] font-medium min-w-0 truncate shadow-xs max-w-[45%]" title={event.staffName || 'Unassigned'}>
@@ -2301,7 +2421,7 @@ export default function RosterCalendar() {
         date: AgendaDate,
       }
     };
-  }, [multiSelectMode, holidays, servicesList, staffList, clientList, isMobileOrTablet, user?.role]);
+  }, [multiSelectMode, holidays, servicesList, staffList, clientList, isMobileOrTablet, user?.role, navigate]);
 
   const customDayPropGetter = (date: Date) => {
     const dateStr = format(date, 'yyyy-MM-dd');
