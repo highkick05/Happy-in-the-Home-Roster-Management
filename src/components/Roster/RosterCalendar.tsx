@@ -514,10 +514,18 @@ export default function RosterCalendar() {
     const handleSyncComplete = () => {
       fetchData();
     };
+    const handleTabActivated = () => {
+      requestAnimationFrame(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      fetchData();
+    };
   
     window.addEventListener('offline-sync-completed', handleSyncComplete);
+    window.addEventListener('roster-tab-activated', handleTabActivated);
     return () => {
       window.removeEventListener('offline-sync-completed', handleSyncComplete);
+      window.removeEventListener('roster-tab-activated', handleTabActivated);
     };
   }, [fetchData]);
 
@@ -1496,6 +1504,7 @@ export default function RosterCalendar() {
   const calendarComponents = React.useMemo(() => {
     const CustomEvent = ({ event, title }: any) => {
       const timerRef = React.useRef<any>(null);
+      const [isCardHovered, setIsCardHovered] = React.useState(false);
       
       React.useEffect(() => {
         return () => {
@@ -1545,6 +1554,9 @@ export default function RosterCalendar() {
       const serviceBgUrl = getServiceCardBackgroundImage(resolvedServiceName);
       const serviceVideoUrl = getServiceCardBackgroundVideo(resolvedServiceName);
       const statusGradient = getShiftStatusGradient(event);
+      const shouldPlayVideo = Boolean(
+        event.status === 'IN_PROGRESS' || (!isMobileOrTablet && isCardHovered)
+      );
 
       return (
         <div 
@@ -1552,27 +1564,44 @@ export default function RosterCalendar() {
           title={resolvedServiceName ? `${title} — ${resolvedServiceName}` : title}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
+          onMouseEnter={() => {
+            if (!isMobileOrTablet) setIsCardHovered(true);
+          }}
+          onMouseLeave={() => {
+            handleMouseUp();
+            if (isCardHovered) setIsCardHovered(false);
+          }}
           onTouchStart={handleMouseDown}
           onTouchEnd={handleMouseUp}
         >
-          {/* Always-on full-card realistic service video with poster fallback + status tint */}
+          {/* Poster background by default; decode live MP4 video only on hover (desktop) or LIVE shifts */}
           <div className="absolute inset-0 pointer-events-none overflow-hidden z-0">
-            <video
-              src={serviceVideoUrl}
-              poster={serviceBgUrl}
-              autoPlay
-              loop
-              muted
-              playsInline
-              preload="auto"
-              onLoadedMetadata={(e) => {
-                e.currentTarget.muted = true;
-                e.currentTarget.play().catch(() => {});
-              }}
-              style={{ objectPosition: serviceVideoUrl === showerRunningVideo ? 'center 32%' : 'center center' }}
-              className="w-full h-full object-cover"
-            />
+            {shouldPlayVideo ? (
+              <video
+                src={serviceVideoUrl}
+                poster={serviceBgUrl}
+                autoPlay
+                loop
+                muted
+                playsInline
+                preload="metadata"
+                onLoadedMetadata={(e) => {
+                  e.currentTarget.muted = true;
+                  e.currentTarget.play().catch(() => {});
+                }}
+                style={{ objectPosition: serviceVideoUrl === showerRunningVideo ? 'center 32%' : 'center center' }}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <img
+                src={serviceBgUrl}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                style={{ objectPosition: serviceBgUrl === showerRunningImg ? 'center 32%' : 'center 42%' }}
+                className="w-full h-full object-cover"
+              />
+            )}
             <div
               className="absolute inset-0"
               style={{ background: statusGradient }}
@@ -1888,6 +1917,7 @@ export default function RosterCalendar() {
     };
 
     const AgendaEvent = ({ event }: any) => {
+      const [isAgendaHovered, setIsAgendaHovered] = React.useState(false);
       if (!event) return null;
 
       let containerClass = 'transition-all duration-150 rounded-xl border border-zinc-700/80 p-2.5 sm:p-3 lg:p-3.5 backdrop-blur-md relative overflow-hidden shadow-lg shadow-black/40 hover:shadow-xl hover:border-zinc-500 hover:-translate-y-px ';
@@ -2026,12 +2056,21 @@ export default function RosterCalendar() {
       const resolvedServiceName = resolvePrimaryShiftServiceName(event);
       const serviceBgUrl = getServiceCardBackgroundImage(resolvedServiceName);
       const serviceVideoUrl = getServiceCardBackgroundVideo(resolvedServiceName);
+      const shouldPlayAgendaVideo = Boolean(
+        isInProgress || (!isMobileOrTablet && isAgendaHovered)
+      );
 
       return (
         <div 
-           className={`${containerClass} cursor-pointer w-full group relative`}
+          className={`${containerClass} cursor-pointer w-full group relative`}
+          onMouseEnter={() => {
+            if (!isMobileOrTablet) setIsAgendaHovered(true);
+          }}
+          onMouseLeave={() => {
+            if (isAgendaHovered) setIsAgendaHovered(false);
+          }}
         >
-          {/* Right-side realistic service background video with smooth left fadeout */}
+          {/* Right-side realistic service background (poster by default; video on desktop hover or LIVE shift) */}
           <div
             className="absolute inset-y-0 right-0 w-[56%] sm:w-[50%] lg:w-[46%] pointer-events-none z-0 overflow-hidden"
             style={{
@@ -2039,21 +2078,32 @@ export default function RosterCalendar() {
               maskImage: 'linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.35) 22%, rgba(0, 0, 0, 0.85) 52%, black 75%)',
             }}
           >
-            <video
-              src={serviceVideoUrl}
-              poster={serviceBgUrl}
-              autoPlay
-              loop
-              muted
-              playsInline
-              preload="auto"
-              onLoadedMetadata={(e) => {
-                e.currentTarget.muted = true;
-                e.currentTarget.play().catch(() => {});
-              }}
-              style={{ objectPosition: serviceVideoUrl === showerRunningVideo ? 'center 32%' : 'center center' }}
-              className="w-full h-full object-cover opacity-85 group-hover:opacity-95 transition-opacity duration-200"
-            />
+            {shouldPlayAgendaVideo ? (
+              <video
+                src={serviceVideoUrl}
+                poster={serviceBgUrl}
+                autoPlay
+                loop
+                muted
+                playsInline
+                preload="metadata"
+                onLoadedMetadata={(e) => {
+                  e.currentTarget.muted = true;
+                  e.currentTarget.play().catch(() => {});
+                }}
+                style={{ objectPosition: serviceVideoUrl === showerRunningVideo ? 'center 32%' : 'center center' }}
+                className="w-full h-full object-cover opacity-85 group-hover:opacity-95 transition-opacity duration-200"
+              />
+            ) : (
+              <img
+                src={serviceBgUrl}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                style={{ objectPosition: serviceBgUrl === showerRunningImg ? 'center 32%' : 'center center' }}
+                className="w-full h-full object-cover opacity-85 group-hover:opacity-95 transition-opacity duration-200"
+              />
+            )}
             <div
               className="absolute inset-0"
               style={{

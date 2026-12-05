@@ -5,9 +5,9 @@ import ErrorBoundary from './components/ErrorBoundary';
  */
 
 import React from 'react';
-import { BrowserRouter, Routes, Route, NavLink, useLocation, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, NavLink, useLocation, useNavigate, Navigate, Outlet } from 'react-router-dom';
 import RosterCalendar from './components/Roster/RosterCalendar';
-import { Briefcase, MessageSquare,  Map, Calendar, Users, FileText, Settings, Home, LogOut, FolderOpen, User, UserCheck, FileCheck , Bell, ChevronLeft, ChevronRight, Activity, Building, Heart, ClipboardEdit, RefreshCw, Bookmark, CheckSquare , Car, GraduationCap, Mail, Landmark  } from 'lucide-react';
+import { Briefcase, MessageSquare, Map, Calendar, Users, FileText, Settings, Home, LogOut, FolderOpen, User, UserCheck, FileCheck, Bell, ChevronLeft, ChevronRight, Activity, Building, Heart, ClipboardEdit, RefreshCw, Bookmark, CheckSquare, Car, GraduationCap, Mail, Landmark, X, DollarSign } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ChatNotificationProvider } from './context/ChatNotificationContext';
 import QuickLinksDrawer from './components/QuickLinksDrawer';
@@ -17,37 +17,110 @@ import ForgotPasswordView from './components/Auth/ForgotPasswordView';
 import ResetPasswordView from './components/Auth/ResetPasswordView';
 import StaffInviteAcceptView from './components/Auth/StaffInviteAcceptView';
 
-import StaffClientsView from './components/Directory/StaffClientsView';
-import StaffDashboardView from './components/Directory/StaffDashboardView';
-import StaffDocumentsView from './components/StaffDocuments/StaffDocumentsView';
-import ClientDashboardView from './components/Directory/ClientDashboardView';
-import ClientBudgetSwitchboard from './components/Directory/ClientBudgetSwitchboard';
-import ClientDocumentsView from './components/ClientDocuments/ClientDocumentsView';
+// Core Staff & Shared PWA Views (kept 100% eagerly loaded so Staff Mobile PWAs never wait on or fail dynamic chunk loads)
 import ProgressNotesView from './components/ProgressNotes/ProgressNotesView';
-import SettingsView from './components/Settings/SettingsView';
-import InvoicingView from './components/Invoicing/InvoicingView';
 import FilesView from './components/Files/FilesView';
 import TrainingView from './components/Training/TrainingView';
-import StaffActivityReport from './components/Dashboard/StaffActivityReport';
 import ProfileView from './components/Profile/ProfileView';
-import ComplianceDashboard from './components/Compliance/ComplianceDashboard';
-import CareManagementView from './components/CareManagement/CareManagementView';
 import ActiveShiftModal from './components/Roster/ActiveShiftModal';
 import OnboardingView from './components/Onboarding/OnboardingView';
-import AdminOnboardingHub from './components/AdminOnboarding/AdminOnboardingHub';
 import UniversalPWAInstall from './components/UniversalPWAInstall';
 import NotificationsDropdown from './components/NotificationsDropdown';
 import LiveChatIcon from './components/LiveChatIcon';
-import WallboardView from './components/Kiosk/WallboardView';
 import TravelLogsView from './components/TravelLogsView';
 import ChatView from './components/Chat/ChatView';
 import VehiclesView from './components/VehiclesView';
-import EmailView from './components/Email/EmailView';
 import EmailFloatingWidget from './components/Email/EmailFloatingWidget';
 import AiChatWidget from './components/AiChat/AiChatWidget';
 import ClaimShiftView from './components/Roster/ClaimShiftView';
 import { getAvatarUrl } from './utils/avatar';
 import { generateCycles } from './utils/cycles';
+
+// Deploy-safe lazy loader for Admin-only modules (auto-recovers cleanly if a new build deployed before the 60s version poll)
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>,
+  moduleKey: string
+) {
+  return React.lazy(async () => {
+    try {
+      return await importer();
+    } catch (err) {
+      const retryKey = `lazy_chunk_retry_${moduleKey}`;
+      const lastRetry = Number(sessionStorage.getItem(retryKey) || 0);
+      if (Date.now() - lastRetry > 60_000) {
+        sessionStorage.setItem(retryKey, String(Date.now()));
+        try {
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map(k => caches.delete(k)));
+          }
+        } catch {
+          // Ignore cache cleanup errors
+        }
+        window.location.reload();
+      }
+      throw err;
+    }
+  });
+}
+
+// Heavy Admin-Only Modules (lazy-loaded on demand + pre-warmed in idle time for Admins)
+const loadStaffClientsView = () => import('./components/Directory/StaffClientsView');
+const loadStaffDashboardView = () => import('./components/Directory/StaffDashboardView');
+const loadStaffDocumentsView = () => import('./components/StaffDocuments/StaffDocumentsView');
+const loadClientDashboardView = () => import('./components/Directory/ClientDashboardView');
+const loadClientBudgetSwitchboard = () => import('./components/Directory/ClientBudgetSwitchboard');
+const loadClientDocumentsView = () => import('./components/ClientDocuments/ClientDocumentsView');
+const loadSettingsView = () => import('./components/Settings/SettingsView');
+const loadInvoicingView = () => import('./components/Invoicing/InvoicingView');
+const loadStaffActivityReport = () => import('./components/Dashboard/StaffActivityReport');
+const loadComplianceDashboard = () => import('./components/Compliance/ComplianceDashboard');
+const loadCareManagementView = () => import('./components/CareManagement/CareManagementView');
+const loadAdminOnboardingHub = () => import('./components/AdminOnboarding/AdminOnboardingHub');
+const loadWallboardView = () => import('./components/Kiosk/WallboardView');
+const loadEmailView = () => import('./components/Email/EmailView');
+
+const StaffClientsView = lazyWithRetry(loadStaffClientsView, 'StaffClientsView');
+const StaffDashboardView = lazyWithRetry(loadStaffDashboardView, 'StaffDashboardView');
+const StaffDocumentsView = lazyWithRetry(loadStaffDocumentsView, 'StaffDocumentsView');
+const ClientDashboardView = lazyWithRetry(loadClientDashboardView, 'ClientDashboardView');
+const ClientBudgetSwitchboard = lazyWithRetry(loadClientBudgetSwitchboard, 'ClientBudgetSwitchboard');
+const ClientDocumentsView = lazyWithRetry(loadClientDocumentsView, 'ClientDocumentsView');
+const SettingsView = lazyWithRetry(loadSettingsView, 'SettingsView');
+const InvoicingView = lazyWithRetry(loadInvoicingView, 'InvoicingView');
+const StaffActivityReport = lazyWithRetry(loadStaffActivityReport, 'StaffActivityReport');
+const ComplianceDashboard = lazyWithRetry(loadComplianceDashboard, 'ComplianceDashboard');
+const CareManagementView = lazyWithRetry(loadCareManagementView, 'CareManagementView');
+const AdminOnboardingHub = lazyWithRetry(loadAdminOnboardingHub, 'AdminOnboardingHub');
+const WallboardView = lazyWithRetry(loadWallboardView, 'WallboardView');
+const EmailView = lazyWithRetry(loadEmailView, 'EmailView');
+
+interface WorkspaceTabItem {
+  path: string;
+  pinned?: boolean;
+}
+
+const STATIC_WORKSPACE_LABELS: Record<string, { label: string; kind: 'roster' | 'client' | 'staff' | 'budget' | 'general' }> = {
+  '/roster': { label: 'Roster', kind: 'roster' },
+  '/clients': { label: 'Clients', kind: 'client' },
+  '/staff': { label: 'Staff', kind: 'staff' },
+  '/providers': { label: 'Providers', kind: 'general' },
+  '/contractors': { label: 'Contractors', kind: 'general' },
+  '/services': { label: 'Contractors', kind: 'general' },
+  '/invoices': { label: 'Invoicing', kind: 'budget' },
+  '/care-management': { label: 'Pooled Funds', kind: 'budget' },
+  '/activity': { label: 'Staff Activity', kind: 'general' },
+  '/progress-notes': { label: 'Progress Notes', kind: 'general' },
+  '/travel-logs': { label: 'Travel Logs', kind: 'general' },
+  '/vehicles': { label: 'Vehicles', kind: 'general' },
+  '/compliance': { label: 'Audit Logs', kind: 'general' },
+  '/files': { label: 'Files', kind: 'general' },
+  '/training': { label: 'Training', kind: 'general' },
+  '/admin-onboarding': { label: 'Onboarding Hub', kind: 'general' },
+  '/settings': { label: 'Settings', kind: 'general' },
+  '/chat': { label: 'Live Chat', kind: 'general' },
+  '/profile': { label: 'Profile', kind: 'general' },
+};
 
 
 // @ts-ignore
@@ -167,11 +240,10 @@ function DateTimer() {
   );
 }
 
-function Layout({ children }: { children: React.ReactNode }) {
+function Layout() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = React.useState(false);
   const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = React.useState(() => window.innerWidth < 1024);
   const userManuallyToggled = React.useRef(false);
-
 
   React.useEffect(() => {
     const handleResize = () => {
@@ -198,6 +270,157 @@ function Layout({ children }: { children: React.ReactNode }) {
 
   const { logout, user, settings, token, switchRole } = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
+  const isAdmin = user?.role === 'ADMIN';
+  const isRosterRoute = location.pathname === '/roster';
+
+  // Admin Keep-Alive Roster + Multitasking Workspace Tabs (strictly Admin-only; zero caching on Staff Mobile PWA)
+  const [hasMountedAdminRoster, setHasMountedAdminRoster] = React.useState(() => isAdmin && location.pathname === '/roster');
+  const prevPathnameRef = React.useRef(location.pathname);
+
+  React.useEffect(() => {
+    if (!isAdmin) {
+      setHasMountedAdminRoster(false);
+      return;
+    }
+    if (isRosterRoute) {
+      if (!hasMountedAdminRoster) {
+        setHasMountedAdminRoster(true);
+      } else if (prevPathnameRef.current !== '/roster') {
+        window.dispatchEvent(new CustomEvent('roster-tab-activated'));
+      }
+    }
+    prevPathnameRef.current = location.pathname;
+  }, [isAdmin, isRosterRoute, location.pathname, hasMountedAdminRoster]);
+
+  // Idle background pre-warming of frequent Admin chunks so first click on Client/Staff/Budget/Invoicing is instant
+  React.useEffect(() => {
+    if (!isAdmin) return;
+    const warmTimer = setTimeout(() => {
+      loadStaffClientsView().catch(() => {});
+      loadClientDashboardView().catch(() => {});
+      loadStaffDashboardView().catch(() => {});
+      loadClientBudgetSwitchboard().catch(() => {});
+      loadInvoicingView().catch(() => {});
+    }, 1800);
+    return () => clearTimeout(warmTimer);
+  }, [isAdmin]);
+
+  // Resolve real Client & Staff names for Admin Multitasking Workspace Tabs
+  const [directoryNameMap, setDirectoryNameMap] = React.useState<{
+    clients: Record<string, string>;
+    staff: Record<string, string>;
+  }>({ clients: {}, staff: {} });
+
+  const refreshDirectoryNames = React.useCallback(async () => {
+    if (!isAdmin || !token) return;
+    try {
+      const [cRes, sRes] = await Promise.all([
+        fetch('/api/clients', { headers: { Authorization: `Bearer ${token}` } }),
+        fetch('/api/staff', { headers: { Authorization: `Bearer ${token}` } }),
+      ]);
+      const clientsMap: Record<string, string> = {};
+      const staffMap: Record<string, string> = {};
+      if (cRes.ok) {
+        const cData = await cRes.json();
+        if (Array.isArray(cData)) {
+          for (const c of cData) {
+            const fullName = `${c.first_name || ''} ${c.last_name || ''}`.trim();
+            if (c.id != null && fullName) clientsMap[String(c.id)] = fullName;
+          }
+        }
+      }
+      if (sRes.ok) {
+        const sData = await sRes.json();
+        if (Array.isArray(sData)) {
+          for (const s of sData) {
+            const fullName = `${s.first_name || ''} ${s.last_name || ''}`.trim();
+            if (s.id != null && fullName) staffMap[String(s.id)] = fullName;
+          }
+        }
+      }
+      setDirectoryNameMap({ clients: clientsMap, staff: staffMap });
+    } catch {
+      // Ignore directory lookup errors
+    }
+  }, [isAdmin, token]);
+
+  React.useEffect(() => {
+    refreshDirectoryNames();
+  }, [refreshDirectoryNames]);
+
+  const [workspaceTabs, setWorkspaceTabs] = React.useState<WorkspaceTabItem[]>([
+    { path: '/roster', pinned: true },
+  ]);
+
+  React.useEffect(() => {
+    if (!isAdmin) return;
+    const path = location.pathname;
+    if (!path || path === '/' || path === '/login' || path === '/email') return;
+
+    // Trigger lightweight name refresh if opening an unknown client/staff ID
+    const clientMatch = path.match(/^\/clients\/([^/]+)/);
+    if (clientMatch && !directoryNameMap.clients[clientMatch[1]]) {
+      refreshDirectoryNames();
+    }
+    const staffMatch = path.match(/^\/staff\/([^/]+)/);
+    if (staffMatch && !directoryNameMap.staff[staffMatch[1]]) {
+      refreshDirectoryNames();
+    }
+
+    setWorkspaceTabs((prev) => {
+      if (prev.some((t) => t.path === path)) return prev;
+      const pinned = prev.filter((t) => t.pinned);
+      const unpinned = prev.filter((t) => !t.pinned);
+      const nextUnpinned = [...unpinned, { path }].slice(-7); // Keep Roster + up to 7 active tabs
+      return [...pinned, ...nextUnpinned];
+    });
+  }, [isAdmin, location.pathname, directoryNameMap.clients, directoryNameMap.staff, refreshDirectoryNames]);
+
+  const resolveWorkspaceTabMeta = (path: string): { label: string; kind: 'roster' | 'client' | 'staff' | 'budget' | 'general' } => {
+    if (STATIC_WORKSPACE_LABELS[path]) {
+      return STATIC_WORKSPACE_LABELS[path];
+    }
+    const clientBudgetMatch = path.match(/^\/clients\/([^/]+)\/budget$/);
+    if (clientBudgetMatch) {
+      const name = directoryNameMap.clients[clientBudgetMatch[1]] || `Client #${clientBudgetMatch[1]}`;
+      return { label: `${name} • Budget`, kind: 'budget' };
+    }
+    const clientDocsMatch = path.match(/^\/clients\/([^/]+)\/documents$/);
+    if (clientDocsMatch) {
+      const name = directoryNameMap.clients[clientDocsMatch[1]] || `Client #${clientDocsMatch[1]}`;
+      return { label: `${name} • Docs`, kind: 'client' };
+    }
+    const clientMatch = path.match(/^\/clients\/([^/]+)$/);
+    if (clientMatch) {
+      const name = directoryNameMap.clients[clientMatch[1]] || `Client #${clientMatch[1]}`;
+      return { label: name, kind: 'client' };
+    }
+    const staffDocsMatch = path.match(/^\/staff\/([^/]+)\/documents$/);
+    if (staffDocsMatch) {
+      const name = directoryNameMap.staff[staffDocsMatch[1]] || `Staff #${staffDocsMatch[1]}`;
+      return { label: `${name} • Docs`, kind: 'staff' };
+    }
+    const staffMatch = path.match(/^\/staff\/([^/]+)$/);
+    if (staffMatch) {
+      const name = directoryNameMap.staff[staffMatch[1]] || `Staff #${staffMatch[1]}`;
+      return { label: name, kind: 'staff' };
+    }
+    return { label: path.replace(/^\//, ''), kind: 'general' };
+  };
+
+  const handleCloseWorkspaceTab = (e: React.MouseEvent, targetPath: string) => {
+    e.stopPropagation();
+    setWorkspaceTabs((prev) => {
+      const idx = prev.findIndex((t) => t.path === targetPath);
+      const next = prev.filter((t) => t.path !== targetPath || t.pinned);
+      if (location.pathname === targetPath) {
+        const fallback = next[Math.max(0, idx - 1)]?.path || '/roster';
+        navigate(fallback);
+      }
+      return next;
+    });
+  };
 
   const previousSidebarState = React.useRef(isDesktopSidebarCollapsed);
   const wasInEmail = React.useRef(location.pathname.includes('/email'));
@@ -523,12 +746,104 @@ function Layout({ children }: { children: React.ReactNode }) {
       {/* Main Content */}
       <div className="flex-1 flex flex-col overflow-hidden print:overflow-visible bg-brand-bg print:bg-white relative">
         {!location.pathname.includes('/email') && (
-          <header className="h-12 shrink-0 border-b border-border-subtle bg-brand-bg/80 text-[#E6EDF3] backdrop-blur-md flex items-center justify-end px-4 md:px-8 hidden md:flex sticky top-0 z-[100] print:hidden">
-            <DateTimer />
+          <header className="h-12 shrink-0 border-b border-border-subtle bg-brand-bg/80 text-[#E6EDF3] backdrop-blur-md items-center justify-between gap-3 px-4 md:px-6 hidden md:flex sticky top-0 z-[100] print:hidden">
+            {/* Admin Multitasking Workspace Tabs Strip */}
+            {isAdmin ? (
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto no-scrollbar py-1">
+                {workspaceTabs.map((tab) => {
+                  const isActiveTab = location.pathname === tab.path;
+                  const meta = resolveWorkspaceTabMeta(tab.path);
+                  return (
+                    <div
+                      key={tab.path}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        if (!isActiveTab) navigate(tab.path);
+                      }}
+                      onAuxClick={(e) => {
+                        if (e.button === 1 && !tab.pinned) {
+                          handleCloseWorkspaceTab(e, tab.path);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ' ') && !isActiveTab) {
+                          e.preventDefault();
+                          navigate(tab.path);
+                        }
+                      }}
+                      title={meta.label}
+                      className={`group inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium border transition-all shrink-0 max-w-[210px] cursor-pointer select-none ${
+                        isActiveTab
+                          ? 'bg-brand-teal/15 border-brand-teal/45 text-white shadow-xs'
+                          : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] hover:border-white/[0.14]'
+                      }`}
+                    >
+                      {meta.kind === 'roster' ? (
+                        <Calendar className={`w-3.5 h-3.5 shrink-0 ${isActiveTab ? 'text-brand-teal' : 'text-zinc-400'}`} />
+                      ) : meta.kind === 'client' ? (
+                        <Heart className={`w-3.5 h-3.5 shrink-0 ${isActiveTab ? 'text-rose-400' : 'text-rose-400/70'}`} />
+                      ) : meta.kind === 'staff' ? (
+                        <User className={`w-3.5 h-3.5 shrink-0 ${isActiveTab ? 'text-sky-400' : 'text-sky-400/70'}`} />
+                      ) : meta.kind === 'budget' ? (
+                        <DollarSign className={`w-3.5 h-3.5 shrink-0 ${isActiveTab ? 'text-emerald-400' : 'text-emerald-400/70'}`} />
+                      ) : (
+                        <Bookmark className={`w-3 h-3 shrink-0 ${isActiveTab ? 'text-brand-teal' : 'text-zinc-500'}`} />
+                      )}
+                      <span className="truncate">{meta.label}</span>
+                      {!tab.pinned && (
+                        <button
+                          type="button"
+                          onClick={(e) => handleCloseWorkspaceTab(e, tab.path)}
+                          title="Close tab"
+                          className="ml-0.5 p-0.5 rounded hover:bg-white/[0.12] text-zinc-500 hover:text-white transition-colors cursor-pointer shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+                {workspaceTabs.length > 2 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceTabs([{ path: '/roster', pinned: true }]);
+                      if (location.pathname !== '/roster') navigate('/roster');
+                    }}
+                    title="Close all extra tabs and return to Roster"
+                    className="px-2 h-7 rounded-md text-[11px] font-medium text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.05] transition-colors shrink-0 cursor-pointer"
+                  >
+                    Clear tabs
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div />
+            )}
+            <div className="shrink-0">
+              <DateTimer />
+            </div>
           </header>
         )}
         <main className={`flex-1 ${location.pathname.includes('/travel-logs') || location.pathname.includes('/vehicles') || location.pathname.includes('/roster') || location.pathname.includes('/kiosk') || location.pathname.includes('/files') || location.pathname.includes('/chat') || location.pathname.includes('/email') || location.pathname.includes('/documents') ? 'overflow-hidden flex flex-col min-h-0' : 'overflow-auto'} print:overflow-visible ${location.pathname.includes('/files') || location.pathname.includes('/chat') || location.pathname.includes('/email') || location.pathname.includes('/documents') ? 'p-0' : location.pathname.includes('/roster') ? 'p-0 md:py-2 md:pl-4 md:pr-3' : location.pathname.includes('/kiosk') ? 'p-0 md:pt-4 md:pb-6 md:px-8' : 'p-4 md:pt-4 md:pb-6 md:px-8'} print:p-0 relative`}>
-          {children}
+          {/* Admin Keep-Alive Roster: stays mounted in memory for 0ms instant switching while Staff Mobile PWA mounts fresh via Outlet */}
+          {isAdmin && hasMountedAdminRoster && (
+            <div className={isRosterRoute ? 'flex-1 flex flex-col min-h-0 h-full w-full' : 'hidden print:hidden'}>
+              <RosterCalendar />
+            </div>
+          )}
+          {!(isAdmin && isRosterRoute) && (
+            <React.Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center p-8 text-zinc-400 text-sm">
+                  Loading...
+                </div>
+              }
+            >
+              <Outlet />
+            </React.Suspense>
+          )}
         </main>
       </div>
 
@@ -538,6 +853,15 @@ function Layout({ children }: { children: React.ReactNode }) {
       {(user?.role === 'ADMIN' || user?.canSwitchAdmin) && <AiChatWidget />}
     </div>
   );
+}
+
+function RosterRouteElement() {
+  const { user } = useAuth();
+  if (user?.role === 'ADMIN') {
+    // Rendered persistently by Layout's Admin Keep-Alive container
+    return null;
+  }
+  return <RosterCalendar />;
 }
 
 function ProtectedRoute({ children, adminOnly = false, staffOnly = false }: { children: React.ReactNode, adminOnly?: boolean, staffOnly?: boolean }) {
@@ -590,7 +914,7 @@ export default function App() {
     fetch('/api/app-manifest.json').then(r => r.json()).then(data => {
       const link = document.querySelector("link[rel='apple-touch-icon']") as HTMLLinkElement;
       if (link && data.icons?.[0]?.src) {
-        link.href = data.icons[0].src;
+        link.href = data.icons[0]?.src;
       }
       if (data.name) {
         document.title = data.name;
@@ -604,45 +928,57 @@ export default function App() {
     <ErrorBoundary>
       <AuthProvider>
         <BrowserRouter>
-        <ChatNotificationProvider>
-          <UniversalPWAInstall />
-          <Routes>
-            <Route path="/login" element={<Login />} />
-            <Route path="/forgot-password" element={<ForgotPasswordView />} />
-            <Route path="/reset-password/:token" element={<ResetPasswordView />} />
-            <Route path="/invite/:token" element={<StaffInviteAcceptView />} />
-            <Route path="/shifts/claim/:id" element={<ClaimShiftView />} />
-            <Route path="/kiosk/wallboard" element={<WallboardView />} />
-            <Route path="/" element={<ProtectedRoute><RootRedirect /></ProtectedRoute>} />
-            <Route path="/email" element={<ProtectedRoute adminOnly><Layout><EmailView /></Layout></ProtectedRoute>} />
-            <Route path="/chat" element={<ProtectedRoute><Layout><ChatView /></Layout></ProtectedRoute>} />
-            <Route path="/travel-logs" element={<ProtectedRoute><Layout><TravelLogsView /></Layout></ProtectedRoute>} />
-            <Route path="/vehicles" element={<ProtectedRoute><Layout><VehiclesView /></Layout></ProtectedRoute>} />
-            <Route path="/roster" element={<ProtectedRoute><Layout><RosterCalendar /></Layout></ProtectedRoute>} />
-            <Route path="/staff" element={<ProtectedRoute adminOnly><Layout><StaffClientsView type="STAFF" /></Layout></ProtectedRoute>} />
-            <Route path="/staff/:id" element={<ProtectedRoute adminOnly><Layout><StaffDashboardView /></Layout></ProtectedRoute>} />
-            <Route path="/staff/:id/documents" element={<ProtectedRoute adminOnly><Layout><StaffDocumentsView /></Layout></ProtectedRoute>} />
-            <Route path="/clients" element={<ProtectedRoute adminOnly><Layout><StaffClientsView type="CLIENTS" /></Layout></ProtectedRoute>} />
-            <Route path="/clients/:id" element={<ProtectedRoute adminOnly><Layout><ClientDashboardView /></Layout></ProtectedRoute>} />
-            <Route path="/clients/:id/budget" element={<ProtectedRoute adminOnly><Layout><ClientBudgetSwitchboard /></Layout></ProtectedRoute>} />
-            <Route path="/clients/:id/documents" element={<ProtectedRoute adminOnly><Layout><ClientDocumentsView /></Layout></ProtectedRoute>} />
-            <Route path="/clients/:id/progress-notes" element={<ProtectedRoute><ClientProgressNotesRedirect /></ProtectedRoute>} />
-            <Route path="/providers" element={<ProtectedRoute adminOnly><Layout><StaffClientsView type="PROVIDERS" /></Layout></ProtectedRoute>} />
-            <Route path="/contractors" element={<ProtectedRoute adminOnly><Layout><StaffClientsView type="CONTRACTORS" /></Layout></ProtectedRoute>} />
-            <Route path="/services" element={<ProtectedRoute adminOnly><Layout><StaffClientsView type="CONTRACTORS" /></Layout></ProtectedRoute>} />
-            <Route path="/invoices" element={<ProtectedRoute adminOnly><Layout><InvoicingView /></Layout></ProtectedRoute>} />
-            <Route path="/care-management" element={<ProtectedRoute adminOnly><Layout><CareManagementView /></Layout></ProtectedRoute>} />
-            <Route path="/activity" element={<ProtectedRoute adminOnly><Layout><StaffActivityReport /></Layout></ProtectedRoute>} />
-            <Route path="/progress-notes" element={<ProtectedRoute><Layout><ProgressNotesView /></Layout></ProtectedRoute>} />
-            <Route path="/compliance" element={<ProtectedRoute adminOnly><Layout><ComplianceDashboard /></Layout></ProtectedRoute>} />
-            <Route path="/files" element={<ProtectedRoute><Layout><FilesView /></Layout></ProtectedRoute>} />
-            <Route path="/training" element={<ProtectedRoute><Layout><TrainingView /></Layout></ProtectedRoute>} />
-            <Route path="/onboarding" element={<ProtectedRoute staffOnly><Layout><OnboardingView /></Layout></ProtectedRoute>} />
-            <Route path="/admin-onboarding" element={<ProtectedRoute adminOnly><Layout><AdminOnboardingHub /></Layout></ProtectedRoute>} />
-            <Route path="/settings" element={<ProtectedRoute adminOnly><Layout><SettingsView /></Layout></ProtectedRoute>} />
-            <Route path="/profile" element={<ProtectedRoute><Layout><ProfileView /></Layout></ProtectedRoute>} />
-          </Routes>
-                </ChatNotificationProvider>
+          <ChatNotificationProvider>
+            <UniversalPWAInstall />
+            <React.Suspense
+              fallback={
+                <div className="flex h-screen w-full items-center justify-center bg-black text-zinc-500">
+                  Loading...
+                </div>
+              }
+            >
+              <Routes>
+                <Route path="/login" element={<Login />} />
+                <Route path="/forgot-password" element={<ForgotPasswordView />} />
+                <Route path="/reset-password/:token" element={<ResetPasswordView />} />
+                <Route path="/invite/:token" element={<StaffInviteAcceptView />} />
+                <Route path="/shifts/claim/:id" element={<ClaimShiftView />} />
+                <Route path="/kiosk/wallboard" element={<WallboardView />} />
+                <Route path="/" element={<ProtectedRoute><RootRedirect /></ProtectedRoute>} />
+                <Route path="/clients/:id/progress-notes" element={<ProtectedRoute><ClientProgressNotesRedirect /></ProtectedRoute>} />
+
+                {/* Persistent Shell Layout across authenticated pages (avoids tearing down sidebar/widgets on every route change) */}
+                <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
+                  <Route path="/email" element={<ProtectedRoute adminOnly><EmailView /></ProtectedRoute>} />
+                  <Route path="/chat" element={<ChatView />} />
+                  <Route path="/travel-logs" element={<TravelLogsView />} />
+                  <Route path="/vehicles" element={<VehiclesView />} />
+                  <Route path="/roster" element={<RosterRouteElement />} />
+                  <Route path="/staff" element={<ProtectedRoute adminOnly><StaffClientsView type="STAFF" /></ProtectedRoute>} />
+                  <Route path="/staff/:id" element={<ProtectedRoute adminOnly><StaffDashboardView /></ProtectedRoute>} />
+                  <Route path="/staff/:id/documents" element={<ProtectedRoute adminOnly><StaffDocumentsView /></ProtectedRoute>} />
+                  <Route path="/clients" element={<ProtectedRoute adminOnly><StaffClientsView type="CLIENTS" /></ProtectedRoute>} />
+                  <Route path="/clients/:id" element={<ProtectedRoute adminOnly><ClientDashboardView /></ProtectedRoute>} />
+                  <Route path="/clients/:id/budget" element={<ProtectedRoute adminOnly><ClientBudgetSwitchboard /></ProtectedRoute>} />
+                  <Route path="/clients/:id/documents" element={<ProtectedRoute adminOnly><ClientDocumentsView /></ProtectedRoute>} />
+                  <Route path="/providers" element={<ProtectedRoute adminOnly><StaffClientsView type="PROVIDERS" /></ProtectedRoute>} />
+                  <Route path="/contractors" element={<ProtectedRoute adminOnly><StaffClientsView type="CONTRACTORS" /></ProtectedRoute>} />
+                  <Route path="/services" element={<ProtectedRoute adminOnly><StaffClientsView type="CONTRACTORS" /></ProtectedRoute>} />
+                  <Route path="/invoices" element={<ProtectedRoute adminOnly><InvoicingView /></ProtectedRoute>} />
+                  <Route path="/care-management" element={<ProtectedRoute adminOnly><CareManagementView /></ProtectedRoute>} />
+                  <Route path="/activity" element={<ProtectedRoute adminOnly><StaffActivityReport /></ProtectedRoute>} />
+                  <Route path="/progress-notes" element={<ProgressNotesView />} />
+                  <Route path="/compliance" element={<ProtectedRoute adminOnly><ComplianceDashboard /></ProtectedRoute>} />
+                  <Route path="/files" element={<FilesView />} />
+                  <Route path="/training" element={<TrainingView />} />
+                  <Route path="/onboarding" element={<ProtectedRoute staffOnly><OnboardingView /></ProtectedRoute>} />
+                  <Route path="/admin-onboarding" element={<ProtectedRoute adminOnly><AdminOnboardingHub /></ProtectedRoute>} />
+                  <Route path="/settings" element={<ProtectedRoute adminOnly><SettingsView /></ProtectedRoute>} />
+                  <Route path="/profile" element={<ProfileView />} />
+                </Route>
+              </Routes>
+            </React.Suspense>
+          </ChatNotificationProvider>
         </BrowserRouter>
       </AuthProvider>
     </ErrorBoundary>

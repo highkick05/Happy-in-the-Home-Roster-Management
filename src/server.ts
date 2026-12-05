@@ -79,6 +79,7 @@ import rateLimit from "express-rate-limit";
 import cron from "node-cron";
 import nodemailer from "nodemailer";
 import crypto from "crypto";
+import zlib from "zlib";
 import {
   getGoogleRoutesDistance,
   getRecordCoordinates,
@@ -3057,6 +3058,50 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
     next(err);
   });
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
+
+  // Non-blocking libuv Gzip compression strictly for JSON API responses (never caches or touches file/SSE streams)
+  app.use("/api", (req: any, res: any, next: any) => {
+    const acceptEncoding = String(req.headers["accept-encoding"] || "");
+    if (!acceptEncoding.includes("gzip") || req.method === "HEAD") {
+      return next();
+    }
+    const originalJson = res.json.bind(res);
+    res.json = (body: any) => {
+      if (res.headersSent || res.getHeader("Content-Encoding")) {
+        return originalJson(body);
+      }
+      let serialized: string;
+      try {
+        serialized = JSON.stringify(body);
+      } catch {
+        return originalJson(body);
+      }
+      if (!serialized || Buffer.byteLength(serialized, "utf8") < 1024) {
+        return originalJson(body);
+      }
+      zlib.gzip(Buffer.from(serialized, "utf8"), { level: 4 }, (err, compressed) => {
+        if (err || res.headersSent) {
+          if (!res.headersSent) {
+            originalJson(body);
+          }
+          return;
+        }
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Content-Length", String(compressed.length));
+        const existingVary = String(res.getHeader("Vary") || "");
+        if (!existingVary.toLowerCase().includes("accept-encoding")) {
+          res.setHeader(
+            "Vary",
+            existingVary ? `${existingVary}, Accept-Encoding` : "Accept-Encoding",
+          );
+        }
+        res.end(compressed);
+      });
+      return res;
+    };
+    next();
+  });
 
   // Request logging using Morgan and Winston
   app.use(
