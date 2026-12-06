@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -25,13 +26,39 @@ import {
   GraduationCap,
   Upload,
   Download,
-  X
+  X,
+  Car,
+  Plus,
+  Trash2,
+  Edit2,
+  Circle
 } from 'lucide-react';
 import CustomDatePicker from '../ui/CustomDatePicker';
 import AvatarSelector from '../ui/AvatarSelector';
 import EmploymentContractModal from './EmploymentContractModal';
 import OnboardingView from '../Onboarding/OnboardingView';
 import { getAvatarUrl } from '../../utils/avatar';
+
+const getSafeUploadHref = (filename?: string | null): string | null => {
+  if (!filename || typeof filename !== 'string') return null;
+  const clean = filename.trim().replace(/^\/+/, '');
+  if (!clean || clean.includes('..') || clean.includes('://') || clean.startsWith('javascript:') || clean.startsWith('data:')) {
+    return null;
+  }
+  return clean.startsWith('uploads/') ? `/${encodeURI(clean)}` : `/uploads/${encodeURI(clean)}`;
+};
+
+const getExpiryMeta = (dateVal?: string | null): { isExpired: boolean; isExpiringSoon: boolean; daysLeft: number | null } => {
+  if (!dateVal) return { isExpired: false, isExpiringSoon: false, daysLeft: null };
+  const parsed = new Date(dateVal);
+  if (isNaN(parsed.getTime())) return { isExpired: false, isExpiringSoon: false, daysLeft: null };
+  const diffDays = Math.ceil((parsed.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+  return {
+    isExpired: diffDays < 0,
+    isExpiringSoon: diffDays >= 0 && diffDays <= 30,
+    daysLeft: diffDays,
+  };
+};
 
 const formatDateDDMMYYYY = (dateVal?: any): string | null => {
   if (!dateVal) return null;
@@ -81,7 +108,7 @@ export default function StaffDashboardView() {
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'general' | 'personal' | 'financial' | 'xero' | 'compliance' | 'training' | 'all'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'personal' | 'vehicles' | 'financial' | 'xero' | 'compliance' | 'training' | 'all'>('general');
   const [positions, setPositions] = useState<any[]>([]);
   const [payCategories, setPayCategories] = useState<any[]>([]);
   const [payItems, setPayItems] = useState<any[]>([]);
@@ -91,6 +118,32 @@ export default function StaffDashboardView() {
   const [xeroError, setXeroError] = useState<string>('');
   const [isManualXero, setIsManualXero] = useState(false);
   const [isContractModalOpen, setIsContractModalOpen] = useState(false);
+
+  // Staff Vehicles state
+  const [staffVehicles, setStaffVehicles] = useState<any[]>([]);
+  const [loadingVehicles, setLoadingVehicles] = useState(false);
+  const [showVehicleModal, setShowVehicleModal] = useState(false);
+  const [editingVehicle, setEditingVehicle] = useState<any>(null);
+  const [savingVehicle, setSavingVehicle] = useState(false);
+  const [vehicleModalError, setVehicleModalError] = useState<string | null>(null);
+  const [uploadingVehicleKey, setUploadingVehicleKey] = useState<string | null>(null);
+  const [confirmDeleteVehicleId, setConfirmDeleteVehicleId] = useState<number | null>(null);
+  const [vehicleForm, setVehicleForm] = useState({
+    name: '',
+    rego: '',
+    year: '',
+    is_primary: false,
+    rego_expiry: '',
+    rego_evidence_url: '',
+    insurance_type: 'THIRD_PARTY',
+    insurance_provider: '',
+    insurance_expiry: '',
+    insurance_evidence_url: '',
+    has_roadside: false,
+    roadside_provider: '',
+    roadside_expiry: '',
+    roadside_evidence_url: '',
+  });
 
   // Compliance & Training state
   const [complianceSteps, setComplianceSteps] = useState<any[]>([]);
@@ -339,10 +392,264 @@ export default function StaffDashboardView() {
     }
   };
 
+  const fetchStaffVehicles = async () => {
+    if (!token || !id) return;
+    setLoadingVehicles(true);
+    try {
+      const res = await fetch('/api/vehicles/all', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const allVehicles = await res.json();
+        if (Array.isArray(allVehicles)) {
+          setStaffVehicles(
+            allVehicles.filter(
+              (v: any) => Number(v.user_id) === Number(id) && v.ownership !== 'COMPANY'
+            )
+          );
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load staff vehicles:', err);
+    } finally {
+      setLoadingVehicles(false);
+    }
+  };
+
+  const openAddVehicleModal = () => {
+    setEditingVehicle(null);
+    setVehicleModalError(null);
+    setVehicleForm({
+      name: '',
+      rego: '',
+      year: '',
+      is_primary: staffVehicles.length === 0,
+      rego_expiry: '',
+      rego_evidence_url: '',
+      insurance_type: 'THIRD_PARTY',
+      insurance_provider: '',
+      insurance_expiry: '',
+      insurance_evidence_url: '',
+      has_roadside: false,
+      roadside_provider: '',
+      roadside_expiry: '',
+      roadside_evidence_url: '',
+    });
+    setShowVehicleModal(true);
+  };
+
+  const openEditVehicleModal = (v: any) => {
+    setEditingVehicle(v);
+    setVehicleModalError(null);
+    setVehicleForm({
+      name: v.name || '',
+      rego: v.rego || '',
+      year: v.year || '',
+      is_primary: Boolean(v.is_primary),
+      rego_expiry: v.rego_expiry || '',
+      rego_evidence_url: v.rego_evidence_url || '',
+      insurance_type: v.insurance_type || 'THIRD_PARTY',
+      insurance_provider: v.insurance_provider || '',
+      insurance_expiry: v.insurance_expiry || '',
+      insurance_evidence_url: v.insurance_evidence_url || '',
+      has_roadside: Boolean(v.has_roadside),
+      roadside_provider: v.roadside_provider || '',
+      roadside_expiry: v.roadside_expiry || '',
+      roadside_evidence_url: v.roadside_evidence_url || '',
+    });
+    setShowVehicleModal(true);
+  };
+
+  const uploadStaffVehicleEvidence = async (
+    file: File,
+    field: 'rego_evidence_url' | 'insurance_evidence_url' | 'roadside_evidence_url'
+  ): Promise<string | null> => {
+    if (!token || !id) return null;
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('context', 'STAFF_VEHICLES');
+    formData.append('targetUserId', String(id));
+
+    let customName = '';
+    if (field === 'rego_evidence_url') customName = 'Vehicle_Registration';
+    else if (field === 'insurance_evidence_url') customName = 'Vehicle_Insurance';
+    else if (field === 'roadside_evidence_url') customName = 'Vehicle_Roadside';
+
+    const finalUrl = `/api/files?context=STAFF_VEHICLES&targetUserId=${encodeURIComponent(String(id))}&customName=${customName}`;
+    const res = await fetch(finalUrl, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: formData,
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return data.system_name || null;
+    }
+    return null;
+  };
+
+  const handleModalVehicleFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    field: 'rego_evidence_url' | 'insurance_evidence_url' | 'roadside_evidence_url'
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingVehicleKey(`modal_${field}`);
+    try {
+      const systemName = await uploadStaffVehicleEvidence(file, field);
+      if (systemName) {
+        setVehicleForm(prev => ({ ...prev, [field]: systemName }));
+      }
+    } catch (err) {
+      console.error('Vehicle file upload failed:', err);
+    } finally {
+      setUploadingVehicleKey(null);
+      e.target.value = '';
+    }
+  };
+
+  const handleRowVehicleFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    vehicle: any,
+    field: 'rego_evidence_url' | 'insurance_evidence_url' | 'roadside_evidence_url'
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingVehicleKey(`row_${vehicle.id}_${field}`);
+    try {
+      const systemName = await uploadStaffVehicleEvidence(file, field);
+      if (systemName) {
+        await fetch(`/api/vehicles/${vehicle.id}`, {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            ...vehicle,
+            ownership: 'PRIVATE',
+            user_id: String(id),
+            [field]: systemName,
+          }),
+        });
+        await fetchStaffVehicles();
+      }
+    } catch (err) {
+      console.error('Vehicle row upload failed:', err);
+    } finally {
+      setUploadingVehicleKey(null);
+      e.target.value = '';
+    }
+  };
+
+  const handleUpdateStaffVehicleRow = async (vehicleId: number, updates: any) => {
+    const targetVeh = staffVehicles.find(v => Number(v.id) === Number(vehicleId));
+    if (!targetVeh || !token || !id) return;
+
+    setStaffVehicles(prev =>
+      prev.map(v => {
+        if (Number(v.id) === Number(vehicleId)) {
+          return { ...v, ...updates };
+        }
+        if (updates.is_primary) {
+          return { ...v, is_primary: 0 };
+        }
+        return v;
+      })
+    );
+
+    try {
+      const res = await fetch(`/api/vehicles/${vehicleId}`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          ...targetVeh,
+          ...updates,
+          ownership: 'PRIVATE',
+          user_id: String(id),
+        }),
+      });
+      if (!res.ok || updates.is_primary !== undefined) {
+        await fetchStaffVehicles();
+      }
+    } catch (err) {
+      console.error('Failed to update staff vehicle:', err);
+      await fetchStaffVehicles();
+    }
+  };
+
+  const handleSaveStaffVehicle = async () => {
+    if (!vehicleForm.name.trim() || !vehicleForm.rego.trim()) {
+      setVehicleModalError('Please enter both the Vehicle Make & Model and Registration (Rego).');
+      return;
+    }
+    if (!token || !id) return;
+    setSavingVehicle(true);
+    setVehicleModalError(null);
+    try {
+      const url = editingVehicle ? `/api/vehicles/${editingVehicle.id}` : '/api/vehicles';
+      const method = editingVehicle ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          ...vehicleForm,
+          name: vehicleForm.name.trim(),
+          rego: vehicleForm.rego.trim().toUpperCase(),
+          ownership: 'PRIVATE',
+          user_id: String(id),
+        }),
+      });
+      if (res.ok) {
+        setShowVehicleModal(false);
+        setEditingVehicle(null);
+        await fetchStaffVehicles();
+        setSaveMessage({
+          type: 'success',
+          text: editingVehicle ? 'Staff vehicle updated successfully.' : 'Staff vehicle added and synced successfully.',
+        });
+        setTimeout(() => {
+          setSaveMessage(prev => (prev?.type === 'success' ? null : prev));
+        }, 3500);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setVehicleModalError(err.error || 'Failed to save vehicle.');
+      }
+    } catch (err) {
+      console.error('Error saving staff vehicle:', err);
+      setVehicleModalError('Network error while saving vehicle.');
+    } finally {
+      setSavingVehicle(false);
+    }
+  };
+
+  const handleDeleteStaffVehicle = async (vehicleId: number) => {
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/vehicles/${vehicleId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        setConfirmDeleteVehicleId(null);
+        await fetchStaffVehicles();
+      }
+    } catch (err) {
+      console.error('Error deleting staff vehicle:', err);
+    }
+  };
+
   useEffect(() => {
     fetchStaffAndMetadata();
     fetchXeroEmployees();
     fetchComplianceAndTraining();
+    fetchStaffVehicles();
   }, [id, token]);
 
   const suggestedXeroMatch = useMemo(() => {
@@ -550,10 +857,29 @@ export default function StaffDashboardView() {
 
   const showGeneral = activeTab === 'general' || activeTab === 'all';
   const showPersonal = activeTab === 'personal' || activeTab === 'all';
+  const showVehicles = !formData.isExternal && (activeTab === 'vehicles' || activeTab === 'all');
   const showFinancial = !formData.isExternal && (activeTab === 'financial' || activeTab === 'all');
   const showXero = !formData.isExternal && (activeTab === 'xero' || activeTab === 'all');
   const showCompliance = !formData.isExternal && (activeTab === 'compliance' || activeTab === 'all');
   const showTraining = !formData.isExternal && (activeTab === 'training' || activeTab === 'all');
+
+  // Compute Staff Vehicles Summary
+  const primaryStaffVehicle =
+    staffVehicles.find((v: any) => Boolean(v.is_primary)) || staffVehicles[0] || null;
+  let vehicleExpiredCount = 0;
+  let vehicleExpiringSoonCount = 0;
+  staffVehicles.forEach((v: any) => {
+    const datesToCheck = [
+      v.rego_expiry,
+      v.insurance_expiry,
+      v.has_roadside ? v.roadside_expiry : null,
+    ].filter(Boolean);
+    datesToCheck.forEach((dt: string) => {
+      const meta = getExpiryMeta(dt);
+      if (meta.isExpired) vehicleExpiredCount++;
+      else if (meta.isExpiringSoon) vehicleExpiringSoonCount++;
+    });
+  });
 
   // Compute Mandatory Documents Summary Badge
   const mandatorySteps = complianceSteps.filter((s: any) => Boolean(s.is_mandatory));
@@ -725,6 +1051,27 @@ export default function StaffDashboardView() {
                       {trainingExpired > 0 ? ` • ${trainingExpired} Exp` : ''}
                     </span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('vehicles')}
+                    title="Manage Staff Vehicles"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                      vehicleExpiredCount > 0
+                        ? 'bg-rose-500/10 text-rose-400 border-rose-500/30 hover:bg-rose-500/20'
+                        : staffVehicles.length > 0 && vehicleExpiringSoonCount === 0
+                          ? 'bg-brand-teal/10 text-brand-teal border-brand-teal/30 hover:bg-brand-teal/20'
+                          : 'bg-white/[0.04] text-zinc-300 border-white/[0.1] hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <Car className="w-3 h-3" />
+                    <span>
+                      {primaryStaffVehicle
+                        ? `${primaryStaffVehicle.name} (${primaryStaffVehicle.rego})`
+                        : 'No Vehicle'}
+                      {staffVehicles.length > 1 ? ` +${staffVehicles.length - 1}` : ''}
+                      {vehicleExpiredCount > 0 ? ` • ${vehicleExpiredCount} Exp` : ''}
+                    </span>
+                  </button>
                 </>
               )}
             </div>
@@ -832,6 +1179,7 @@ export default function StaffDashboardView() {
                 { id: 'personal', label: 'Contact & Personal', icon: Phone },
                 ...(!formData.isExternal
                   ? [
+                      { id: 'vehicles', label: 'Vehicles', icon: Car },
                       { id: 'financial', label: 'Financial & Tax', icon: Landmark },
                       { id: 'xero', label: 'Xero Payroll', icon: DollarSign },
                       { id: 'compliance', label: 'Compliance', icon: ShieldCheck },
@@ -847,7 +1195,7 @@ export default function StaffDashboardView() {
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveTab(tab.id as any)}
-                    className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-[13px] font-medium transition-all whitespace-nowrap cursor-pointer ${
+                    className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-[13px] font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                       isActive
                         ? 'bg-brand-blue text-white shadow-sm shadow-brand-blue/20'
                         : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.05]'
@@ -860,8 +1208,8 @@ export default function StaffDashboardView() {
               })}
             </div>
 
-            <span className="hidden md:inline text-[11px] text-[#8B949E]">
-              Manage profile, contact info, pay items, and Xero payroll mapping
+            <span className="hidden xl:inline text-[11px] text-[#8B949E] whitespace-nowrap">
+              Manage profile, contact info, vehicles, pay items, and Xero payroll mapping
             </span>
           </div>
 
@@ -1345,6 +1693,423 @@ export default function StaffDashboardView() {
                     </div>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {/* SECTION 2B: Staff Vehicles */}
+            {showVehicles && (
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Car className="w-4 h-4 text-brand-teal" />
+                      <h3 className="text-sm font-semibold text-white">Staff Vehicles &amp; Fleet Compliance</h3>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      Setup and manage {formData.firstName || 'staff'}&apos;s private vehicles, registration, insurance, and roadside documents. Syncs live with Vehicles, Roster, Travel Logs, and Staff Files.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openAddVehicleModal}
+                    className="h-8 px-3 bg-brand-teal hover:bg-teal-500 text-white rounded-md text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Vehicle</span>
+                  </button>
+                </div>
+
+                {loadingVehicles ? (
+                  <div className="p-8 bg-black/40 border border-white/[0.08] rounded-xl flex items-center justify-center gap-2 text-xs text-zinc-400">
+                    <Loader2 className="w-4 h-4 animate-spin text-brand-teal" />
+                    <span>Loading vehicles...</span>
+                  </div>
+                ) : staffVehicles.length === 0 ? (
+                  <div className="p-8 bg-black/40 border border-white/[0.08] rounded-xl text-center space-y-3">
+                    <Car className="w-7 h-7 text-zinc-500 mx-auto" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-zinc-200">
+                        No vehicles assigned to {formData.firstName || 'this staff member'} yet
+                      </p>
+                      <p className="text-xs text-zinc-500 max-w-md mx-auto">
+                        Add their vehicle here to automatically link it as their default vehicle on Roster shifts and Travel Logs, and track registration, insurance, and roadside expiry dates.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openAddVehicleModal}
+                      className="px-3.5 py-1.5 bg-brand-teal hover:bg-teal-500 text-white rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add First Vehicle</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="bg-black/40 border border-white/[0.08] rounded-xl overflow-visible">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[11px] whitespace-nowrap">
+                        <thead className="bg-[#0c0d10] border-b border-white/[0.08] text-[10px] uppercase tracking-wider text-[#8B949E] font-semibold">
+                          <tr>
+                            <th className="px-2.5 py-2 border-r border-white/[0.06]">Car Details</th>
+                            <th className="px-2 py-2 border-r border-white/[0.06] text-center">Default</th>
+                            <th className="px-2.5 py-2 border-r border-white/[0.06]">Rego Expiry</th>
+                            <th className="px-2.5 py-2 border-r border-white/[0.06]">Insurance</th>
+                            <th className="px-2.5 py-2 border-r border-white/[0.06]">Ins. Expiry</th>
+                            <th className="px-2.5 py-2 border-r border-white/[0.06] text-center">Roadside</th>
+                            <th className="px-2.5 py-2 border-r border-white/[0.06]">Roadside Expiry</th>
+                            <th className="px-2.5 py-2 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/[0.06] text-[#E6EDF3]">
+                          {staffVehicles.map((v: any) => {
+                            const regoHref = getSafeUploadHref(v.rego_evidence_url);
+                            const insHref = getSafeUploadHref(v.insurance_evidence_url);
+                            const roadHref = getSafeUploadHref(v.roadside_evidence_url);
+                            const regoExp = getExpiryMeta(v.rego_expiry);
+                            const insExp = getExpiryMeta(v.insurance_expiry);
+                            const roadExp = v.has_roadside
+                              ? getExpiryMeta(v.roadside_expiry)
+                              : { isExpired: false, isExpiringSoon: false, daysLeft: null };
+                            const isConfirmingDelete = confirmDeleteVehicleId === Number(v.id);
+
+                            return (
+                              <tr key={v.id} className="hover:bg-white/[0.02] transition-colors">
+                                <td className="px-2.5 py-2 border-r border-white/[0.06] align-middle">
+                                  <div className="flex items-center gap-2">
+                                    <input
+                                      type="text"
+                                      value={v.name || ''}
+                                      onChange={e =>
+                                        setStaffVehicles(prev =>
+                                          prev.map(x => (x.id === v.id ? { ...x, name: e.target.value } : x))
+                                        )
+                                      }
+                                      onBlur={() => handleUpdateStaffVehicleRow(v.id, { name: v.name })}
+                                      placeholder="Make & Model"
+                                      className="bg-transparent outline-none focus:bg-black/60 focus:ring-1 focus:ring-brand-teal rounded px-1.5 py-1 font-medium text-white min-w-[130px] text-xs"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={v.year || ''}
+                                      onChange={e =>
+                                        setStaffVehicles(prev =>
+                                          prev.map(x => (x.id === v.id ? { ...x, year: e.target.value } : x))
+                                        )
+                                      }
+                                      onBlur={() => handleUpdateStaffVehicleRow(v.id, { year: v.year })}
+                                      placeholder="Year"
+                                      className="bg-transparent outline-none focus:bg-black/60 focus:ring-1 focus:ring-brand-teal rounded px-1.5 py-1 text-[#8B949E] w-16 text-xs tabular-nums"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={v.rego || ''}
+                                      onChange={e =>
+                                        setStaffVehicles(prev =>
+                                          prev.map(x =>
+                                            x.id === v.id ? { ...x, rego: e.target.value.toUpperCase() } : x
+                                          )
+                                        )
+                                      }
+                                      onBlur={() => handleUpdateStaffVehicleRow(v.id, { rego: v.rego })}
+                                      placeholder="Rego"
+                                      className="bg-transparent outline-none focus:bg-black/60 focus:ring-1 focus:ring-brand-teal rounded px-1.5 py-1 text-brand-teal font-mono uppercase tracking-wider w-24 text-xs"
+                                    />
+                                  </div>
+                                </td>
+
+                                <td className="px-2 py-2 border-r border-white/[0.06] text-center align-middle">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateStaffVehicleRow(v.id, {
+                                        is_primary: v.is_primary ? 0 : 1,
+                                      })
+                                    }
+                                    className="text-brand-teal hover:text-white transition-colors p-1 cursor-pointer"
+                                    title={v.is_primary ? 'Default shift vehicle' : 'Set as default vehicle'}
+                                  >
+                                    {v.is_primary ? (
+                                      <CheckCircle2 className="w-4 h-4 mx-auto text-brand-teal" />
+                                    ) : (
+                                      <Circle className="w-4 h-4 mx-auto text-[#8B949E]" />
+                                    )}
+                                  </button>
+                                </td>
+
+                                <td className="px-2.5 py-2 border-r border-white/[0.06] align-middle">
+                                  <div className="flex items-center gap-2">
+                                    <div className="w-[128px]">
+                                      <CustomDatePicker
+                                        position="bottom"
+                                        value={v.rego_expiry || ''}
+                                        onChange={(e: any) =>
+                                          handleUpdateStaffVehicleRow(v.id, { rego_expiry: e.target.value })
+                                        }
+                                        className={`w-full bg-transparent outline-none focus:bg-black/60 focus:ring-1 focus:ring-brand-teal rounded px-1 text-xs tabular-nums ${
+                                          regoExp.isExpired
+                                            ? 'text-rose-400 font-semibold'
+                                            : regoExp.isExpiringSoon
+                                              ? 'text-amber-400 font-medium'
+                                              : 'text-[#8B949E]'
+                                        }`}
+                                      />
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {regoHref && (
+                                        <a
+                                          href={regoHref}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-brand-teal hover:text-teal-300"
+                                          title="View Rego Document"
+                                        >
+                                          <FileText className="w-4 h-4" />
+                                        </a>
+                                      )}
+                                      <label
+                                        className="cursor-pointer text-[#8B949E] hover:text-white"
+                                        title="Upload Rego Evidence"
+                                      >
+                                        {uploadingVehicleKey === `row_${v.id}_rego_evidence_url` ? (
+                                          <Loader2 className="w-4 h-4 animate-spin text-brand-teal" />
+                                        ) : (
+                                          <Upload className="w-4 h-4" />
+                                        )}
+                                        <input
+                                          type="file"
+                                          className="hidden"
+                                          onChange={e => handleRowVehicleFileUpload(e, v, 'rego_evidence_url')}
+                                        />
+                                      </label>
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="px-2.5 py-2 border-r border-white/[0.06] align-middle">
+                                  <div className="flex items-center gap-2">
+                                    <select
+                                      value={v.insurance_type || 'THIRD_PARTY'}
+                                      onChange={e =>
+                                        handleUpdateStaffVehicleRow(v.id, { insurance_type: e.target.value })
+                                      }
+                                      className="bg-transparent outline-none focus:bg-black/60 focus:ring-1 focus:ring-brand-teal rounded px-1 py-1 text-xs text-zinc-200 cursor-pointer"
+                                    >
+                                      <option className="bg-brand-navy text-white" value="THIRD_PARTY">
+                                        3rd Party
+                                      </option>
+                                      <option className="bg-brand-navy text-white" value="COMPREHENSIVE">
+                                        Comprehensive
+                                      </option>
+                                    </select>
+                                    <input
+                                      type="text"
+                                      value={v.insurance_provider || ''}
+                                      onChange={e =>
+                                        setStaffVehicles(prev =>
+                                          prev.map(x =>
+                                            x.id === v.id ? { ...x, insurance_provider: e.target.value } : x
+                                          )
+                                        )
+                                      }
+                                      onBlur={() =>
+                                        handleUpdateStaffVehicleRow(v.id, {
+                                          insurance_provider: v.insurance_provider,
+                                        })
+                                      }
+                                      placeholder="Provider"
+                                      className="bg-transparent outline-none focus:bg-black/60 focus:ring-1 focus:ring-brand-teal rounded px-1.5 py-1 text-[#8B949E] w-24 text-xs"
+                                    />
+                                  </div>
+                                </td>
+
+                                <td className="px-2.5 py-2 border-r border-white/[0.06] align-middle">
+                                  <div className="flex items-center gap-2">
+                                    <div className="w-[128px]">
+                                      <CustomDatePicker
+                                        align="right"
+                                        position="bottom"
+                                        value={v.insurance_expiry || ''}
+                                        onChange={(e: any) =>
+                                          handleUpdateStaffVehicleRow(v.id, { insurance_expiry: e.target.value })
+                                        }
+                                        className={`w-full bg-transparent outline-none focus:bg-black/60 focus:ring-1 focus:ring-brand-teal rounded px-1 text-xs tabular-nums ${
+                                          insExp.isExpired
+                                            ? 'text-rose-400 font-semibold'
+                                            : insExp.isExpiringSoon
+                                              ? 'text-amber-400 font-medium'
+                                              : 'text-[#8B949E]'
+                                        }`}
+                                      />
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {insHref && (
+                                        <a
+                                          href={insHref}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-brand-teal hover:text-teal-300"
+                                          title="View Insurance Document"
+                                        >
+                                          <FileText className="w-4 h-4" />
+                                        </a>
+                                      )}
+                                      <label
+                                        className="cursor-pointer text-[#8B949E] hover:text-white"
+                                        title="Upload Insurance Evidence"
+                                      >
+                                        {uploadingVehicleKey === `row_${v.id}_insurance_evidence_url` ? (
+                                          <Loader2 className="w-4 h-4 animate-spin text-brand-teal" />
+                                        ) : (
+                                          <Upload className="w-4 h-4" />
+                                        )}
+                                        <input
+                                          type="file"
+                                          className="hidden"
+                                          onChange={e => handleRowVehicleFileUpload(e, v, 'insurance_evidence_url')}
+                                        />
+                                      </label>
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="px-2.5 py-2 border-r border-white/[0.06] text-center align-middle">
+                                  <div className="flex items-center justify-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateStaffVehicleRow(v.id, {
+                                          has_roadside: !v.has_roadside,
+                                        })
+                                      }
+                                      className="inline-flex px-2 py-0.5 rounded text-[10px] font-bold tracking-wide uppercase border bg-transparent hover:bg-white/[0.05] border-white/[0.12] transition-colors cursor-pointer"
+                                      title="Toggle Roadside Assistance"
+                                    >
+                                      {v.has_roadside ? (
+                                        <span className="text-emerald-400">Yes</span>
+                                      ) : (
+                                        <span className="text-rose-400">No</span>
+                                      )}
+                                    </button>
+                                    {Boolean(v.has_roadside) && (
+                                      <input
+                                        type="text"
+                                        value={v.roadside_provider || ''}
+                                        onChange={e =>
+                                          setStaffVehicles(prev =>
+                                            prev.map(x =>
+                                              x.id === v.id ? { ...x, roadside_provider: e.target.value } : x
+                                            )
+                                          )
+                                        }
+                                        onBlur={() =>
+                                          handleUpdateStaffVehicleRow(v.id, {
+                                            roadside_provider: v.roadside_provider,
+                                          })
+                                        }
+                                        placeholder="Provider"
+                                        className="bg-transparent outline-none focus:bg-black/60 focus:ring-1 focus:ring-brand-teal rounded px-1 py-0.5 text-[#8B949E] w-20 text-xs"
+                                      />
+                                    )}
+                                  </div>
+                                </td>
+
+                                <td className="px-2.5 py-2 border-r border-white/[0.06] align-middle">
+                                  <div className="flex items-center gap-2">
+                                    <div className="w-[128px]">
+                                      <CustomDatePicker
+                                        align="right"
+                                        position="bottom"
+                                        value={v.roadside_expiry || ''}
+                                        onChange={(e: any) =>
+                                          handleUpdateStaffVehicleRow(v.id, { roadside_expiry: e.target.value })
+                                        }
+                                        className={`w-full bg-transparent outline-none focus:bg-black/60 focus:ring-1 focus:ring-brand-teal rounded px-1 text-xs tabular-nums ${
+                                          roadExp.isExpired
+                                            ? 'text-rose-400 font-semibold'
+                                            : roadExp.isExpiringSoon
+                                              ? 'text-amber-400 font-medium'
+                                              : 'text-[#8B949E]'
+                                        }`}
+                                      />
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {roadHref && (
+                                        <a
+                                          href={roadHref}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-brand-teal hover:text-teal-300"
+                                          title="View Roadside Document"
+                                        >
+                                          <FileText className="w-4 h-4" />
+                                        </a>
+                                      )}
+                                      <label
+                                        className="cursor-pointer text-[#8B949E] hover:text-white"
+                                        title="Upload Roadside Evidence"
+                                      >
+                                        {uploadingVehicleKey === `row_${v.id}_roadside_evidence_url` ? (
+                                          <Loader2 className="w-4 h-4 animate-spin text-brand-teal" />
+                                        ) : (
+                                          <Upload className="w-4 h-4" />
+                                        )}
+                                        <input
+                                          type="file"
+                                          className="hidden"
+                                          onChange={e => handleRowVehicleFileUpload(e, v, 'roadside_evidence_url')}
+                                        />
+                                      </label>
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="px-2.5 py-2 text-right align-middle">
+                                  {isConfirmingDelete ? (
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteStaffVehicle(Number(v.id))}
+                                        className="px-2 py-0.5 bg-rose-500 hover:bg-rose-600 text-white rounded text-[10px] font-semibold cursor-pointer"
+                                      >
+                                        Delete
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteVehicleId(null)}
+                                        className="px-2 py-0.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded text-[10px] font-medium cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div className="flex justify-end gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditVehicleModal(v)}
+                                        className="text-brand-teal hover:text-white p-1 cursor-pointer"
+                                        title="Edit Vehicle Details"
+                                      >
+                                        <Edit2 className="w-4 h-4" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteVehicleId(Number(v.id))}
+                                        className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer"
+                                        title="Delete Vehicle"
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </button>
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1859,7 +2624,7 @@ export default function StaffDashboardView() {
                     onClick={() => {
                       const tabKeys = formData.isExternal
                         ? (['general', 'personal'] as const)
-                        : (['general', 'personal', 'financial', 'xero', 'compliance', 'training'] as const);
+                        : (['general', 'personal', 'vehicles', 'financial', 'xero', 'compliance', 'training'] as const);
                       const idx = tabKeys.indexOf(activeTab as any);
                       if (idx > 0) setActiveTab(tabKeys[idx - 1]);
                     }}
@@ -1875,7 +2640,7 @@ export default function StaffDashboardView() {
                     onClick={() => {
                       const tabKeys = formData.isExternal
                         ? (['general', 'personal'] as const)
-                        : (['general', 'personal', 'financial', 'xero', 'compliance', 'training'] as const);
+                        : (['general', 'personal', 'vehicles', 'financial', 'xero', 'compliance', 'training'] as const);
                       const idx = tabKeys.indexOf(activeTab as any);
                       if (idx < tabKeys.length - 1) setActiveTab(tabKeys[idx + 1]);
                     }}
@@ -1914,6 +2679,321 @@ export default function StaffDashboardView() {
           onClose={() => setIsContractModalOpen(false)}
         />
       )}
+
+      {showVehicleModal &&
+        createPortal(
+          <div
+            className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
+            onClick={() => setShowVehicleModal(false)}
+          >
+            <div
+              className="bg-brand-navy rounded-xl border border-border-subtle overflow-hidden w-full max-w-2xl shadow-2xl"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-4 py-3 border-b border-border-subtle bg-brand-navy">
+                <div>
+                  <h3 className="text-base font-semibold text-white">
+                    {editingVehicle ? 'Edit Staff Vehicle' : `Add Vehicle for ${formData.firstName} ${formData.lastName}`}
+                  </h3>
+                  <p className="text-xs text-[#8B949E]">
+                    Private (Staff Owned) • Assigned to {formData.firstName} {formData.lastName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowVehicleModal(false)}
+                  className="text-[#8B949E] hover:text-white p-1 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-4 max-h-[75vh] overflow-y-auto custom-scrollbar">
+                {vehicleModalError && (
+                  <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                    <span>{vehicleModalError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                      Vehicle Make &amp; Model *
+                    </label>
+                    <input
+                      type="text"
+                      value={vehicleForm.name}
+                      onChange={e => setVehicleForm(prev => ({ ...prev, name: e.target.value }))}
+                      placeholder="e.g. Toyota Corolla"
+                      className="w-full bg-black/50 border border-border-subtle rounded-md px-3 py-2 text-sm text-[#E6EDF3] focus:border-brand-teal outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                      Year
+                    </label>
+                    <input
+                      type="text"
+                      value={vehicleForm.year}
+                      onChange={e => setVehicleForm(prev => ({ ...prev, year: e.target.value }))}
+                      placeholder="e.g. 2022"
+                      className="w-full bg-black/50 border border-border-subtle rounded-md px-3 py-2 text-sm text-[#E6EDF3] focus:border-brand-teal outline-none tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                      Registration (Rego) *
+                    </label>
+                    <input
+                      type="text"
+                      value={vehicleForm.rego}
+                      onChange={e => setVehicleForm(prev => ({ ...prev, rego: e.target.value.toUpperCase() }))}
+                      placeholder="e.g. 1ABC234"
+                      className="w-full bg-black/50 border border-border-subtle rounded-md px-3 py-2 text-sm text-[#E6EDF3] uppercase font-mono focus:border-brand-teal outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="checkbox"
+                    id="staff_vehicle_is_primary"
+                    checked={vehicleForm.is_primary}
+                    onChange={e => setVehicleForm(prev => ({ ...prev, is_primary: e.target.checked }))}
+                    className="w-4 h-4 rounded border-border-subtle bg-black/50 text-brand-teal focus:ring-brand-teal cursor-pointer"
+                  />
+                  <label htmlFor="staff_vehicle_is_primary" className="text-sm font-medium text-[#E6EDF3] cursor-pointer">
+                    Set as Default Vehicle (automatically assigned to {formData.firstName || 'staff'}&apos;s Roster shifts &amp; Travel Logs)
+                  </label>
+                </div>
+
+                <div className="border-t border-border-subtle pt-4">
+                  <h4 className="text-sm font-semibold text-white mb-3">Registration Details</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                        Rego Expiry Date
+                      </label>
+                      <CustomDatePicker
+                        position="bottom"
+                        value={vehicleForm.rego_expiry}
+                        onChange={(e: any) => setVehicleForm(prev => ({ ...prev, rego_expiry: e.target.value }))}
+                        className="w-full bg-black/50 border border-border-subtle rounded-md px-3 py-2 text-sm text-[#E6EDF3] focus:border-brand-teal outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                        Rego Evidence
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <label className="flex-1 h-[38px] px-3 bg-black/50 border border-border-subtle hover:border-brand-teal text-[#E6EDF3] rounded-md text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer">
+                          {uploadingVehicleKey === 'modal_rego_evidence_url' ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-brand-teal" />
+                          ) : (
+                            <Upload className="w-4 h-4" />
+                          )}
+                          <span>{vehicleForm.rego_evidence_url ? 'Change File' : 'Upload File'}</span>
+                          <input
+                            type="file"
+                            className="hidden"
+                            onChange={e => handleModalVehicleFileUpload(e, 'rego_evidence_url')}
+                          />
+                        </label>
+                        {getSafeUploadHref(vehicleForm.rego_evidence_url) && (
+                          <a
+                            href={getSafeUploadHref(vehicleForm.rego_evidence_url)!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-2 text-brand-teal hover:text-teal-300"
+                            title="View Uploaded Rego File"
+                          >
+                            <FileText className="w-5 h-5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="border-t border-border-subtle pt-4">
+                  <h4 className="text-sm font-semibold text-white mb-3">Insurance Details</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                        Insurance Type
+                      </label>
+                      <select
+                        value={vehicleForm.insurance_type}
+                        onChange={e => setVehicleForm(prev => ({ ...prev, insurance_type: e.target.value }))}
+                        className="w-full bg-black/50 border border-border-subtle rounded-md px-3 py-2 text-sm text-[#E6EDF3] focus:border-brand-teal outline-none"
+                      >
+                        <option className="bg-brand-navy text-white" value="THIRD_PARTY">
+                          Third Party
+                        </option>
+                        <option className="bg-brand-navy text-white" value="COMPREHENSIVE">
+                          Comprehensive
+                        </option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                        Insurance Provider
+                      </label>
+                      <input
+                        type="text"
+                        value={vehicleForm.insurance_provider}
+                        onChange={e => setVehicleForm(prev => ({ ...prev, insurance_provider: e.target.value }))}
+                        placeholder="e.g. RAC, AAMI, Budget Direct"
+                        className="w-full bg-black/50 border border-border-subtle rounded-md px-3 py-2 text-sm text-[#E6EDF3] focus:border-brand-teal outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                        Insurance Expiry Date
+                      </label>
+                      <CustomDatePicker
+                        position="bottom"
+                        value={vehicleForm.insurance_expiry}
+                        onChange={(e: any) => setVehicleForm(prev => ({ ...prev, insurance_expiry: e.target.value }))}
+                        className="w-full bg-black/50 border border-border-subtle rounded-md px-3 py-2 text-sm text-[#E6EDF3] focus:border-brand-teal outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                        Insurance Evidence
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <label className="flex-1 h-[38px] px-3 bg-black/50 border border-border-subtle hover:border-brand-teal text-[#E6EDF3] rounded-md text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer">
+                          {uploadingVehicleKey === 'modal_insurance_evidence_url' ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-brand-teal" />
+                          ) : (
+                            <Upload className="w-4 h-4" />
+                          )}
+                          <span>{vehicleForm.insurance_evidence_url ? 'Change File' : 'Upload File'}</span>
+                          <input
+                            type="file"
+                            className="hidden"
+                            onChange={e => handleModalVehicleFileUpload(e, 'insurance_evidence_url')}
+                          />
+                        </label>
+                        {getSafeUploadHref(vehicleForm.insurance_evidence_url) && (
+                          <a
+                            href={getSafeUploadHref(vehicleForm.insurance_evidence_url)!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-2 text-brand-teal hover:text-teal-300"
+                            title="View Uploaded Insurance File"
+                          >
+                            <FileText className="w-5 h-5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="border-t border-border-subtle pt-4">
+                  <h4 className="text-sm font-semibold text-white mb-3">Roadside Assistance Details</h4>
+                  <div className="mb-3">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={vehicleForm.has_roadside}
+                        onChange={e => setVehicleForm(prev => ({ ...prev, has_roadside: e.target.checked }))}
+                        className="w-4 h-4 rounded border-border-subtle bg-black/50 text-brand-teal focus:ring-brand-teal cursor-pointer"
+                      />
+                      <span className="text-sm font-medium text-[#E6EDF3]">Has Roadside Assistance</span>
+                    </label>
+                  </div>
+
+                  {vehicleForm.has_roadside && (
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                          Roadside Provider
+                        </label>
+                        <input
+                          type="text"
+                          value={vehicleForm.roadside_provider}
+                          onChange={e => setVehicleForm(prev => ({ ...prev, roadside_provider: e.target.value }))}
+                          placeholder="e.g. RAC, RACV, NRMA"
+                          className="w-full bg-black/50 border border-border-subtle rounded-md px-3 py-2 text-sm text-[#E6EDF3] focus:border-brand-teal outline-none"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                            Roadside Expiry Date
+                          </label>
+                          <CustomDatePicker
+                            position="top"
+                            value={vehicleForm.roadside_expiry}
+                            onChange={(e: any) => setVehicleForm(prev => ({ ...prev, roadside_expiry: e.target.value }))}
+                            className="w-full bg-black/50 border border-border-subtle rounded-md px-3 py-2 text-sm text-[#E6EDF3] focus:border-brand-teal outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#8B949E] mb-1 uppercase tracking-wider">
+                            Roadside Evidence
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <label className="flex-1 h-[38px] px-3 bg-black/50 border border-border-subtle hover:border-brand-teal text-[#E6EDF3] rounded-md text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer">
+                              {uploadingVehicleKey === 'modal_roadside_evidence_url' ? (
+                                <Loader2 className="w-4 h-4 animate-spin text-brand-teal" />
+                              ) : (
+                                <Upload className="w-4 h-4" />
+                              )}
+                              <span>{vehicleForm.roadside_evidence_url ? 'Change File' : 'Upload File'}</span>
+                              <input
+                                type="file"
+                                className="hidden"
+                                onChange={e => handleModalVehicleFileUpload(e, 'roadside_evidence_url')}
+                              />
+                            </label>
+                            {getSafeUploadHref(vehicleForm.roadside_evidence_url) && (
+                              <a
+                                href={getSafeUploadHref(vehicleForm.roadside_evidence_url)!}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="p-2 text-brand-teal hover:text-teal-300"
+                                title="View Uploaded Roadside File"
+                              >
+                                <FileText className="w-5 h-5" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-4 border-t border-border-subtle bg-black/30 flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowVehicleModal(false)}
+                  className="px-4 py-2 text-sm font-medium text-[#E6EDF3] hover:text-white hover:bg-white/5 rounded-md transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingVehicle}
+                  onClick={handleSaveStaffVehicle}
+                  className="px-4 py-2 text-sm font-semibold text-white bg-brand-teal hover:bg-teal-500 rounded-md transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {savingVehicle && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{savingVehicle ? 'Saving...' : 'Save Vehicle'}</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

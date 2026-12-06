@@ -2659,6 +2659,47 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
     if (!tableInfo.some(col => col.name === 'roadside_evidence_url')) db.exec("ALTER TABLE vehicles ADD COLUMN roadside_evidence_url TEXT");
     if (!tableInfo.some(col => col.name === 'year')) db.exec("ALTER TABLE vehicles ADD COLUMN year TEXT");
     if (!tableInfo.some(col => col.name === 'has_roadside')) db.exec("ALTER TABLE vehicles ADD COLUMN has_roadside INTEGER DEFAULT 0");
+
+    // Performance indexes for Travel Logs & Roster queries
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_shifts_staff_start ON shifts(staff_id, start_time);
+      CREATE INDEX IF NOT EXISTS idx_shifts_status_start ON shifts(status, start_time);
+      CREATE INDEX IF NOT EXISTS idx_shifts_client_id ON shifts(client_id);
+      CREATE INDEX IF NOT EXISTS idx_shifts_vehicle_id ON shifts(vehicle_id);
+      CREATE INDEX IF NOT EXISTS idx_vehicles_user_primary ON vehicles(user_id, is_primary);
+    `);
+
+    // Ensure any staff member with private vehicle(s) has at least one marked is_primary = 1, and backfill unassigned shifts
+    db.exec(`
+      UPDATE vehicles
+      SET is_primary = 1
+      WHERE id IN (
+        SELECT MIN(v.id)
+        FROM vehicles v
+        WHERE v.user_id IS NOT NULL
+          AND v.user_id != ''
+          AND COALESCE(v.ownership, 'PRIVATE') != 'COMPANY'
+          AND NOT EXISTS (
+            SELECT 1 FROM vehicles v2
+            WHERE v2.user_id = v.user_id
+              AND COALESCE(v2.ownership, 'PRIVATE') != 'COMPANY'
+              AND v2.is_primary = 1
+          )
+        GROUP BY v.user_id
+      );
+
+      UPDATE shifts
+      SET vehicle_id = (
+        SELECT v.id
+        FROM vehicles v
+        WHERE v.user_id = shifts.staff_id
+          AND COALESCE(v.ownership, 'PRIVATE') != 'COMPANY'
+        ORDER BY v.is_primary DESC, v.id ASC
+        LIMIT 1
+      )
+      WHERE staff_id IS NOT NULL
+        AND (vehicle_id IS NULL OR vehicle_id = '');
+    `);
   } catch(e) {}
   // Add avatar_url to clients
   try {
@@ -9363,10 +9404,66 @@ app.get("/api/health", (req, res) => {
   app.get("/api/travel-logs", authenticateToken, (req: any, res: any) => {
     try {
       const { clientId, staffId, vehicleId, fundingType, startDate, endDate } = req.query;
-      
+
+      const cteWhereParts: string[] = [
+        "(UPPER(s.status) IN ('COMPLETED', 'CANCELLED', 'HISTORICAL') OR s.notes LIKE '%[HISTORICAL]%')",
+        "(s.notes != 'Manually generated invoice' OR s.notes IS NULL)",
+      ];
+      const cteParams: any[] = [];
+
+      if (req.user.role === "STAFF") {
+        cteWhereParts.push("s.staff_id = ?");
+        cteParams.push(req.user.id);
+      } else if (staffId) {
+        cteWhereParts.push("s.staff_id = ?");
+        cteParams.push(staffId);
+      }
+
+      if (startDate) {
+        cteWhereParts.push("DATE(s.start_time) >= DATE(?)");
+        cteParams.push(startDate);
+      }
+
+      if (endDate) {
+        cteWhereParts.push("DATE(s.start_time) <= DATE(?)");
+        cteParams.push(endDate);
+      }
+
       let query = `
-        WITH ShiftsWithLag AS (
-          SELECT s.*, 
+        WITH StaffDefaultVehicles AS (
+          SELECT user_id,
+                 (
+                   SELECT v2.id
+                   FROM vehicles v2
+                   WHERE v2.user_id = v1.user_id
+                     AND COALESCE(v2.ownership, 'PRIVATE') != 'COMPANY'
+                   ORDER BY v2.is_primary DESC, v2.id ASC
+                   LIMIT 1
+                 ) AS default_vehicle_id
+          FROM vehicles v1
+          WHERE v1.user_id IS NOT NULL AND v1.user_id != ''
+          GROUP BY v1.user_id
+        ),
+        ShiftsWithLag AS (
+          SELECT s.id,
+                 s.staff_id,
+                 s.client_id,
+                 s.start_time,
+                 s.end_time,
+                 s.status,
+                 COALESCE(NULLIF(s.vehicle_id, ''), sdv.default_vehicle_id) as vehicle_id,
+                 s.provider_travel_km,
+                 s.provider_travel_cost,
+                 s.provider_travel_minutes,
+                 s.abt_km,
+                 s.abt_cost,
+                 s.home_care_travel_km,
+                 s.home_care_travel_total,
+                 s.transport_route_log,
+                 s.odometer_start_reading,
+                 s.odometer_end_reading,
+                 CASE WHEN s.odometer_start_photo IS NOT NULL AND s.odometer_start_photo != '' THEN 1 ELSE 0 END as has_start_photo,
+                 CASE WHEN s.odometer_end_photo IS NOT NULL AND s.odometer_end_photo != '' THEN 1 ELSE 0 END as has_end_photo,
                  u.first_name as staff_first, u.last_name as staff_last,
                  c.first_name as client_first, c.last_name as client_last,
                  COALESCE(c.funding_type, 'NDIS') as funding_type,
@@ -9377,54 +9474,72 @@ app.get("/api/health", (req, res) => {
           FROM shifts s
           JOIN users u ON s.staff_id = u.id
           JOIN clients c ON s.client_id = c.id
-          LEFT JOIN vehicles v ON s.vehicle_id = v.id
-          WHERE (UPPER(s.status) IN ('COMPLETED', 'CANCELLED', 'HISTORICAL') OR s.notes LIKE '%[HISTORICAL]%') AND (s.notes != 'Manually generated invoice' OR s.notes IS NULL)
+          LEFT JOIN StaffDefaultVehicles sdv ON sdv.user_id = s.staff_id
+          LEFT JOIN vehicles v ON v.id = COALESCE(NULLIF(s.vehicle_id, ''), sdv.default_vehicle_id)
+          WHERE ${cteWhereParts.join(" AND ")}
         )
         SELECT * FROM ShiftsWithLag WHERE 1=1
       `;
-      
-      const params = [];
-      
-      if (req.user.role === 'STAFF') {
-        query += " AND staff_id = ?";
-        params.push(req.user.id);
-      } else if (staffId) {
-        query += " AND staff_id = ?";
-        params.push(staffId);
-      }
-      
+
+      const outerParams: any[] = [];
+
       if (clientId) {
         query += " AND client_id = ?";
-        params.push(clientId);
+        outerParams.push(clientId);
       }
-      
+
       if (vehicleId) {
         query += " AND vehicle_id = ?";
-        params.push(vehicleId);
+        outerParams.push(vehicleId);
       }
-      
+
       if (fundingType) {
-        query += " AND funding_type = ?";
-        params.push(fundingType);
+        if (fundingType === "HOME_CARE") {
+          query += " AND funding_type IN ('HOME_CARE', 'Home Care', 'HCP')";
+        } else {
+          query += " AND funding_type = ?";
+          outerParams.push(fundingType);
+        }
       }
-      
-      if (startDate) {
-        query += " AND DATE(start_time) >= DATE(?)";
-        params.push(startDate);
-      }
-      
-      if (endDate) {
-        query += " AND DATE(start_time) <= DATE(?)";
-        params.push(endDate);
-      }
-      
+
       query += " ORDER BY start_time DESC";
-      
-      const logs = db.prepare(query).all(...params);
+
+      const logs = db.prepare(query).all(...cteParams, ...outerParams);
       res.json(logs);
     } catch (error) {
       console.error("Error fetching travel logs:", error);
       res.status(500).json({ error: "Failed to fetch travel logs" });
+    }
+  });
+
+  app.get("/api/travel-logs/:id/photo", authenticateToken, (req: any, res: any) => {
+    try {
+      const shiftId = Number(req.params.id);
+      const photoType = String(req.query.type || "").toLowerCase();
+      if (!Number.isFinite(shiftId) || (photoType !== "start" && photoType !== "end")) {
+        return res.status(400).json({ error: "Invalid request parameters" });
+      }
+
+      const shift = db
+        .prepare(
+          "SELECT staff_id, odometer_start_photo, odometer_end_photo FROM shifts WHERE id = ?"
+        )
+        .get(shiftId) as any;
+
+      if (!shift) {
+        return res.status(404).json({ error: "Shift not found" });
+      }
+
+      if (req.user.role === "STAFF" && Number(shift.staff_id) !== Number(req.user.id)) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+
+      const rawPhoto =
+        photoType === "start" ? shift.odometer_start_photo : shift.odometer_end_photo;
+      res.json({ url: rawPhoto || null });
+    } catch (error) {
+      console.error("Error fetching travel log photo:", error);
+      res.status(500).json({ error: "Failed to fetch odometer photo" });
     }
   });
 
@@ -10560,7 +10675,14 @@ app.get("/api/health", (req, res) => {
 
   app.get("/api/vehicles/all", authenticateToken, (req: any, res: any) => {
     try {
-      const vehicles = db.prepare("SELECT * FROM vehicles ORDER BY name ASC").all();
+      const vehicles =
+        req.user.role === "ADMIN"
+          ? db.prepare("SELECT * FROM vehicles ORDER BY name ASC").all()
+          : db
+              .prepare(
+                "SELECT * FROM vehicles WHERE user_id = ? OR ownership = 'COMPANY' OR user_id IS NULL OR user_id = '' ORDER BY name ASC"
+              )
+              .all(req.user.id);
       res.json(vehicles);
     } catch (error) {
       console.error("Error fetching all vehicles:", error);
@@ -10571,22 +10693,36 @@ app.get("/api/health", (req, res) => {
   app.post("/api/vehicles", authenticateToken, (req: any, res: any) => {
     try {
       const { name, rego, user_id, is_primary, ownership, rego_expiry, rego_evidence_url, insurance_type, insurance_provider, insurance_expiry, insurance_evidence_url, roadside_provider, roadside_expiry, roadside_evidence_url, year, has_roadside } = req.body;
-      const targetUserId = req.user.role !== "ADMIN" ? req.user.id : user_id || req.user.id;
-      
-      const existing = db.prepare("SELECT COUNT(*) as c FROM vehicles WHERE user_id = ?").get(targetUserId) as {c: number};
-      const willBePrimary = existing.c === 0 || is_primary ? 1 : 0;
-      
-      if (willBePrimary === 1) {
-         db.prepare("UPDATE vehicles SET is_primary = 0 WHERE user_id = ?").run(targetUserId);
+      const finalOwnership = req.user.role !== "ADMIN" ? "PRIVATE" : (ownership || (user_id ? "PRIVATE" : "COMPANY"));
+      const targetUserId =
+        finalOwnership === "COMPANY"
+          ? null
+          : req.user.role !== "ADMIN"
+          ? Number(req.user.id)
+          : user_id
+          ? Number(user_id)
+          : Number(req.user.id);
+
+      let willBePrimary = 0;
+      if (finalOwnership !== "COMPANY" && targetUserId) {
+        const existing = db
+          .prepare("SELECT COUNT(*) as c FROM vehicles WHERE user_id = ? AND COALESCE(ownership, 'PRIVATE') != 'COMPANY'")
+          .get(targetUserId) as { c: number };
+        willBePrimary = existing.c === 0 || is_primary ? 1 : 0;
+        if (willBePrimary === 1) {
+          db.prepare("UPDATE vehicles SET is_primary = 0 WHERE user_id = ?").run(targetUserId);
+        }
       }
-      
-      const result = db.prepare("INSERT INTO vehicles (name, rego, user_id, is_primary, ownership, rego_expiry, rego_evidence_url, insurance_type, insurance_provider, insurance_expiry, insurance_evidence_url, roadside_provider, roadside_expiry, roadside_evidence_url, year, has_roadside) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(name, rego, targetUserId, willBePrimary, ownership || 'COMPANY', rego_expiry || null, rego_evidence_url || null, insurance_type || null, insurance_provider || null, insurance_expiry || null, insurance_evidence_url || null, roadside_provider || null, roadside_expiry || null, roadside_evidence_url || null, year || null, has_roadside ? 1 : 0);
-      
-      // Auto-assign to unassigned shifts if it's the primary vehicle
-      if (willBePrimary === 1) {
-         db.prepare("UPDATE shifts SET vehicle_id = ? WHERE staff_id = ? AND (vehicle_id IS NULL OR vehicle_id = '')").run(result.lastInsertRowid, targetUserId);
+
+      const result = db.prepare("INSERT INTO vehicles (name, rego, user_id, is_primary, ownership, rego_expiry, rego_evidence_url, insurance_type, insurance_provider, insurance_expiry, insurance_evidence_url, roadside_provider, roadside_expiry, roadside_evidence_url, year, has_roadside) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(name, rego, targetUserId, willBePrimary, finalOwnership, rego_expiry || null, rego_evidence_url || null, insurance_type || null, insurance_provider || null, insurance_expiry || null, insurance_evidence_url || null, roadside_provider || null, roadside_expiry || null, roadside_evidence_url || null, year || null, has_roadside ? 1 : 0);
+
+      // Auto-assign to unassigned shifts (and future unstarted shifts) if it's the staff member's primary vehicle
+      if (willBePrimary === 1 && targetUserId) {
+        db.prepare(
+          "UPDATE shifts SET vehicle_id = ? WHERE staff_id = ? AND (vehicle_id IS NULL OR vehicle_id = '' OR UPPER(COALESCE(status, '')) IN ('DRAFT', 'PUBLISHED', 'SCHEDULED'))"
+        ).run(result.lastInsertRowid, targetUserId);
       }
-      res.json({ id: result.lastInsertRowid, name, rego, user_id: targetUserId, is_primary: willBePrimary, ownership, rego_expiry, rego_evidence_url, insurance_type, insurance_provider, insurance_expiry, insurance_evidence_url, roadside_provider, roadside_expiry, roadside_evidence_url, year, has_roadside });
+      res.json({ id: result.lastInsertRowid, name, rego, user_id: targetUserId, is_primary: willBePrimary, ownership: finalOwnership, rego_expiry, rego_evidence_url, insurance_type, insurance_provider, insurance_expiry, insurance_evidence_url, roadside_provider, roadside_expiry, roadside_evidence_url, year, has_roadside });
     } catch (error) {
       console.error("Error creating vehicle:", error);
       res.status(500).json({ error: "Failed to create vehicle" });
@@ -10598,22 +10734,62 @@ app.get("/api/health", (req, res) => {
       const { name, rego, user_id, ownership, rego_expiry, rego_evidence_url, insurance_type, insurance_provider, insurance_expiry, insurance_evidence_url, roadside_provider, roadside_expiry, roadside_evidence_url, year, has_roadside, is_primary } = req.body;
       const vehicle = db.prepare("SELECT * FROM vehicles WHERE id = ?").get(req.params.id) as any;
       if (!vehicle) return res.status(404).json({ error: "Vehicle not found" });
-      if (req.user.role !== "ADMIN" && vehicle.user_id !== req.user.id) {
-         return res.status(403).json({ error: "Forbidden" });
+      if (req.user.role !== "ADMIN" && Number(vehicle.user_id) !== Number(req.user.id)) {
+        return res.status(403).json({ error: "Forbidden" });
       }
-      
-      const targetUserId = req.user.role !== "ADMIN" ? req.user.id : (user_id !== undefined ? user_id : vehicle.user_id);
-      
-      const willBePrimary = is_primary !== undefined ? (is_primary ? 1 : 0) : vehicle.is_primary;
+
+      const finalOwnership =
+        ownership !== undefined ? ownership : (vehicle.ownership || "COMPANY");
+      const rawTargetUserId =
+        req.user.role !== "ADMIN"
+          ? req.user.id
+          : user_id !== undefined
+          ? user_id
+          : vehicle.user_id;
+      const targetUserId =
+        finalOwnership === "COMPANY" || !rawTargetUserId
+          ? null
+          : Number(rawTargetUserId);
+
+      let willBePrimary =
+        finalOwnership === "COMPANY" || !targetUserId
+          ? 0
+          : is_primary !== undefined
+          ? is_primary
+            ? 1
+            : 0
+          : Number(vehicle.is_primary) || 0;
+
+      // If assigning to a staff member who currently has no primary vehicle, make this their primary
+      const ownerChanged = Number(vehicle.user_id || 0) !== Number(targetUserId || 0);
+      if (
+        finalOwnership !== "COMPANY" &&
+        targetUserId &&
+        willBePrimary === 0 &&
+        (is_primary === undefined || ownerChanged)
+      ) {
+        const otherPrimary = db
+          .prepare(
+            "SELECT COUNT(*) as c FROM vehicles WHERE user_id = ? AND id != ? AND COALESCE(ownership, 'PRIVATE') != 'COMPANY' AND is_primary = 1"
+          )
+          .get(targetUserId, req.params.id) as { c: number };
+        if (otherPrimary.c === 0) {
+          willBePrimary = 1;
+        }
+      }
+
       if (willBePrimary === 1 && targetUserId) {
-         db.prepare("UPDATE vehicles SET is_primary = 0 WHERE user_id = ?").run(targetUserId);
+        db.prepare("UPDATE vehicles SET is_primary = 0 WHERE user_id = ? AND id != ?").run(
+          targetUserId,
+          req.params.id
+        );
       }
 
       db.prepare("UPDATE vehicles SET name = ?, rego = ?, user_id = ?, ownership = ?, rego_expiry = ?, rego_evidence_url = ?, insurance_type = ?, insurance_provider = ?, insurance_expiry = ?, insurance_evidence_url = ?, roadside_provider = ?, roadside_expiry = ?, roadside_evidence_url = ?, year = ?, has_roadside = ?, is_primary = ? WHERE id = ?").run(
         name !== undefined ? name : vehicle.name,
         rego !== undefined ? rego : vehicle.rego,
         targetUserId,
-        ownership !== undefined ? ownership : vehicle.ownership,
+        finalOwnership,
         rego_expiry !== undefined ? rego_expiry : vehicle.rego_expiry,
         rego_evidence_url !== undefined ? rego_evidence_url : vehicle.rego_evidence_url,
         insurance_type !== undefined ? insurance_type : vehicle.insurance_type,
@@ -10628,6 +10804,14 @@ app.get("/api/health", (req, res) => {
         willBePrimary,
         req.params.id
       );
+
+      // Backfill unassigned shifts and update unstarted shifts for this staff member when primary
+      if (willBePrimary === 1 && targetUserId) {
+        db.prepare(
+          "UPDATE shifts SET vehicle_id = ? WHERE staff_id = ? AND (vehicle_id IS NULL OR vehicle_id = '' OR UPPER(COALESCE(status, '')) IN ('DRAFT', 'PUBLISHED', 'SCHEDULED'))"
+        ).run(req.params.id, targetUserId);
+      }
+
       res.json({ success: true });
     } catch (error) {
       console.error("Error updating vehicle:", error);
@@ -19772,10 +19956,17 @@ app.get("/api/health", (req, res) => {
                   const parsedServices = Array.isArray(servicesData) ? servicesData : [];
                   const mainServiceId =
                     parsedServices.length > 0 ? parsedServices[0].serviceId || null : null;
+                  const primaryVehicleRow = staffId
+                    ? (db
+                        .prepare(
+                          "SELECT id FROM vehicles WHERE user_id = ? AND COALESCE(ownership, 'PRIVATE') != 'COMPANY' ORDER BY is_primary DESC, id ASC LIMIT 1"
+                        )
+                        .get(staffId) as { id: number } | undefined)
+                    : undefined;
                   const shiftInsert = db
                     .prepare(
-                      `INSERT INTO shifts (client_id, staff_id, service_id, services_json, start_time, end_time, status, funding_type, is_abt_approved)
-                       VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, 0)`,
+                      `INSERT INTO shifts (client_id, staff_id, service_id, services_json, start_time, end_time, status, funding_type, is_abt_approved, vehicle_id)
+                       VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, 0, ?)`,
                     )
                     .run(
                       clientId,
@@ -19785,6 +19976,7 @@ app.get("/api/health", (req, res) => {
                       startDt.toISOString(),
                       endDt.toISOString(),
                       fundingType,
+                      primaryVehicleRow ? primaryVehicleRow.id : null,
                     );
                   linkedShiftId = Number(shiftInsert.lastInsertRowid);
                   if (staffId) {
@@ -19921,6 +20113,14 @@ app.get("/api/health", (req, res) => {
             const mainServiceId =
               parsedServices.length > 0 ? parsedServices[0].serviceId || null : null;
 
+            const primaryVehicleRow = staffId
+              ? (db
+                  .prepare(
+                    "SELECT id FROM vehicles WHERE user_id = ? AND COALESCE(ownership, 'PRIVATE') != 'COMPANY' ORDER BY is_primary DESC, id ASC LIMIT 1"
+                  )
+                  .get(staffId) as { id: number } | undefined)
+              : undefined;
+
             if (oldLinkedShift) {
               if (oldLinkedShift.staff_id && oldLinkedShift.start_time) {
                 staffDatesToRecalculate.push({
@@ -19930,7 +20130,7 @@ app.get("/api/health", (req, res) => {
               }
               db.prepare(
                 `UPDATE shifts
-                 SET staff_id = ?, service_id = ?, services_json = ?, start_time = ?, end_time = ?
+                 SET staff_id = ?, service_id = ?, services_json = ?, start_time = ?, end_time = ?, vehicle_id = ?
                  WHERE id = ?`,
               ).run(
                 staffId || null,
@@ -19938,6 +20138,7 @@ app.get("/api/health", (req, res) => {
                 JSON.stringify(parsedServices),
                 startDt.toISOString(),
                 endDt.toISOString(),
+                primaryVehicleRow ? primaryVehicleRow.id : null,
                 oldLinkedShift.id,
               );
               updatedSourceShiftId = Number(oldLinkedShift.id);
@@ -19950,8 +20151,8 @@ app.get("/api/health", (req, res) => {
             } else {
               const shiftInsert = db
                 .prepare(
-                  `INSERT INTO shifts (client_id, staff_id, service_id, services_json, start_time, end_time, status, funding_type, is_abt_approved)
-                   VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, 0)`,
+                  `INSERT INTO shifts (client_id, staff_id, service_id, services_json, start_time, end_time, status, funding_type, is_abt_approved, vehicle_id)
+                   VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, 0, ?)`,
                 )
                 .run(
                   existingTmpl.client_id,
@@ -19961,6 +20162,7 @@ app.get("/api/health", (req, res) => {
                   startDt.toISOString(),
                   endDt.toISOString(),
                   fundingType,
+                  primaryVehicleRow ? primaryVehicleRow.id : null,
                 );
               updatedSourceShiftId = Number(shiftInsert.lastInsertRowid);
               if (staffId) {
@@ -21638,9 +21840,17 @@ app.get("/api/health", (req, res) => {
               if (servicesData.length > 0)
                 mainServiceId = servicesData[0].serviceId;
 
+              const primaryVehicleRow = assignedStaffId
+                ? (db
+                    .prepare(
+                      "SELECT id FROM vehicles WHERE user_id = ? AND COALESCE(ownership, 'PRIVATE') != 'COMPANY' ORDER BY is_primary DESC, id ASC LIMIT 1"
+                    )
+                    .get(assignedStaffId) as { id: number } | undefined)
+                : undefined;
+
               const stmt = db.prepare(`
-              INSERT INTO shifts (client_id, staff_id, service_id, services_json, start_time, end_time, status, batch_id, funding_type, is_abt_approved)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              INSERT INTO shifts (client_id, staff_id, service_id, services_json, start_time, end_time, status, batch_id, funding_type, is_abt_approved, vehicle_id)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `);
               const shiftInfo = stmt.run(
                 clientId,
@@ -21653,6 +21863,7 @@ app.get("/api/health", (req, res) => {
                 generatedBatchId,
                 fundingType,
                 isAbtApproved ? 1 : 0,
+                primaryVehicleRow ? primaryVehicleRow.id : null,
               );
               shiftsCreated.push(shiftInfo.lastInsertRowid);
               if (String(tmpl.schedule_type || "").toUpperCase() === "ONE_OFF" && tmpl.id) {
@@ -22545,8 +22756,16 @@ app.get("/api/health", (req, res) => {
             if (servicesData.length > 0)
               mainServiceId = servicesData[0].serviceId;
 
+            const primaryVehicleRow = assignedStaffId
+              ? (db
+                  .prepare(
+                    "SELECT id FROM vehicles WHERE user_id = ? AND COALESCE(ownership, 'PRIVATE') != 'COMPANY' ORDER BY is_primary DESC, id ASC LIMIT 1"
+                  )
+                  .get(assignedStaffId) as { id: number } | undefined)
+              : undefined;
+
             const stmt = db.prepare(`
-            INSERT INTO shifts (client_id, staff_id, service_id, services_json, start_time, end_time, status, funding_type, is_abt_approved)
+            INSERT INTO shifts (client_id, staff_id, service_id, services_json, start_time, end_time, status, funding_type, is_abt_approved, vehicle_id)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `);
             const shiftInfo = stmt.run(
@@ -22559,6 +22778,7 @@ app.get("/api/health", (req, res) => {
               "DRAFT", // Always set to DRAFT so they can be reviewed before publishing
               fundingType,
               isAbtApproved ? 1 : 0,
+              primaryVehicleRow ? primaryVehicleRow.id : null,
             );
             shiftsCreated.push(shiftInfo.lastInsertRowid);
             if (assignedStaffId) {
