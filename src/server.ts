@@ -20,14 +20,45 @@ import bcrypt from "bcryptjs";
 import multer from "multer";
 import { fromZonedTime, toZonedTime, formatInTimeZone } from 'date-fns-tz';
 
-function getHistoricalServiceData(db, srv, shiftDateStr) {
+let _historicalPriceListCache: {
+  loadedAt: number;
+  priceLists: Array<{ id: number; effective_date: string }>;
+  itemsByListId: Map<number, Map<string, { rate: any; rates_json: any }>>;
+} | null = null;
+
+function getHistoricalPriceListCache(db: any) {
+  const now = Date.now();
+  if (_historicalPriceListCache && now - _historicalPriceListCache.loadedAt < 60_000) {
+    return _historicalPriceListCache;
+  }
+  const priceLists = db
+    .prepare("SELECT id, effective_date FROM price_lists WHERE effective_date IS NOT NULL ORDER BY effective_date DESC")
+    .all() as Array<{ id: number; effective_date: string }>;
+  const items = db
+    .prepare("SELECT price_list_id, code, rate, rates_json FROM price_list_items")
+    .all() as Array<{ price_list_id: number; code: string; rate: any; rates_json: any }>;
+  const itemsByListId = new Map<number, Map<string, { rate: any; rates_json: any }>>();
+  for (const item of items) {
+    let codeMap = itemsByListId.get(item.price_list_id);
+    if (!codeMap) {
+      codeMap = new Map();
+      itemsByListId.set(item.price_list_id, codeMap);
+    }
+    codeMap.set(item.code, { rate: item.rate, rates_json: item.rates_json });
+  }
+  _historicalPriceListCache = { loadedAt: now, priceLists, itemsByListId };
+  return _historicalPriceListCache;
+}
+
+function getHistoricalServiceData(db: any, srv: any, shiftDateStr: any) {
   if (!srv || srv.type !== 'NDIS') return { rate: srv?.rate, rates_json: srv?.rates_json };
   if (!shiftDateStr) return { rate: srv.rate, rates_json: srv.rates_json };
   try {
-    const shiftDateOnly = shiftDateStr.split('T')[0];
-    const pl = db.prepare("SELECT id FROM price_lists WHERE effective_date IS NOT NULL AND effective_date <= ? ORDER BY effective_date DESC LIMIT 1").get(shiftDateOnly);
+    const shiftDateOnly = String(shiftDateStr).split('T')[0];
+    const cache = getHistoricalPriceListCache(db);
+    const pl = cache.priceLists.find((p) => p.effective_date <= shiftDateOnly);
     if (pl) {
-      const item = db.prepare("SELECT rate, rates_json FROM price_list_items WHERE price_list_id = ? AND code = ?").get(pl.id, srv.code);
+      const item = cache.itemsByListId.get(pl.id)?.get(srv.code);
       if (item && item.rates_json) {
         return { rate: item.rate, rates_json: item.rates_json };
       }
@@ -2662,10 +2693,20 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
 
     // Performance indexes for Travel Logs, Roster & Audit Logs queries
     db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_shifts_start_time ON shifts(start_time);
+      CREATE INDEX IF NOT EXISTS idx_shifts_end_time ON shifts(end_time);
+      CREATE INDEX IF NOT EXISTS idx_shifts_time_range ON shifts(start_time, end_time);
       CREATE INDEX IF NOT EXISTS idx_shifts_staff_start ON shifts(staff_id, start_time);
       CREATE INDEX IF NOT EXISTS idx_shifts_status_start ON shifts(status, start_time);
       CREATE INDEX IF NOT EXISTS idx_shifts_client_id ON shifts(client_id);
       CREATE INDEX IF NOT EXISTS idx_shifts_vehicle_id ON shifts(vehicle_id);
+      CREATE INDEX IF NOT EXISTS idx_invoices_shift_id ON invoices(shift_id);
+      CREATE INDEX IF NOT EXISTS idx_invoices_respite_id ON invoices(respite_booking_id);
+      CREATE INDEX IF NOT EXISTS idx_invoices_merged_invoice ON invoices(merged_into_invoice_id);
+      CREATE INDEX IF NOT EXISTS idx_invoices_merged_shift ON invoices(merged_into_shift_id);
+      CREATE INDEX IF NOT EXISTS idx_price_lists_effective ON price_lists(effective_date DESC);
+      CREATE INDEX IF NOT EXISTS idx_price_list_items_lookup ON price_list_items(price_list_id, code);
+      CREATE INDEX IF NOT EXISTS idx_progress_notes_author ON progress_notes(author_id);
       CREATE INDEX IF NOT EXISTS idx_vehicles_user_primary ON vehicles(user_id, is_primary);
       CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp DESC);
     `);
@@ -6538,17 +6579,35 @@ function getUnreadChatCount(db: any, userId: number): number {
       .get(req.user.id) as any;
     if (!user) return res.status(404).json({ error: "User not found" });
 
-    // Also attach safe settings
+    // Also attach safe, lightweight settings (omit secrets and oversized print/icon blobs)
+    const EXCLUDED_ME_SETTING_KEYS = new Set([
+      "smtpPass",
+      "smtpPassInvoices",
+      "smtp_pass",
+      "xero_client_secret",
+      "xeroClientSecret",
+      "xero_access_token",
+      "xero_refresh_token",
+      "xero_token_set",
+      "pwaIcon512",
+      "letterheadLogo",
+    ]);
     const settingsRows = db
       .prepare("SELECT key, value FROM settings")
       .all() as any[];
-    const settings = settingsRows.reduce((acc, row) => {
-      try {
-        return { ...acc, [row.key]: JSON.parse(row.value) };
-      } catch (e) {
-        return { ...acc, [row.key]: row.value };
+    const settings: Record<string, any> = {};
+    for (const row of settingsRows) {
+      if (EXCLUDED_ME_SETTING_KEYS.has(row.key)) continue;
+      // Skip oversized inline base64 blobs on /api/me; dedicated endpoints serve full icons/assets
+      if (typeof row.value === "string" && row.value.length > 120_000 && row.value.includes("data:image")) {
+        continue;
       }
-    }, {});
+      try {
+        settings[row.key] = JSON.parse(row.value);
+      } catch {
+        settings[row.key] = row.value;
+      }
+    }
 
     res.json({
       user: {
@@ -10426,8 +10485,11 @@ app.get("/api/health", (req, res) => {
       busyParams = busyStaffIds;
     }
 
+    const isLite = req.query.lite === "1" || req.query.lite === "true";
     const requestedRole = req.query.role ? String(req.query.role).toUpperCase() : null;
-    const staffSelectFields = `id, email, role, status, first_name, last_name, phone, address, dob, emergency_contact_name, emergency_contact_phone, bank_name, bank_bsb, bank_acc, tax_number, super_fund_name, super_member_number, can_switch_admin, avatar_url, primary_position, additional_positions, position_id, pay_category_id, (SELECT name FROM pay_categories WHERE pay_categories.id = users.pay_category_id) as pay_category_name, pay_rate_weekday_id, pay_rate_saturday_id, pay_rate_sunday_id, pay_rate_public_holiday_id, pay_rate_ndis_travel_id, pay_rate_home_care_travel_id, xero_employee_id, xero_employee_name, COALESCE(is_external, 0) as is_external, COALESCE(external_provider, 'Mable') as external_provider, ${joinedExpr}, ${createdExpr}`;
+    const staffSelectFields = isLite
+      ? `id, email, role, status, first_name, last_name, avatar_url, primary_position, additional_positions, COALESCE(is_external, 0) as is_external, COALESCE(external_provider, 'Mable') as external_provider`
+      : `id, email, role, status, first_name, last_name, phone, address, dob, emergency_contact_name, emergency_contact_phone, bank_name, bank_bsb, bank_acc, tax_number, super_fund_name, super_member_number, can_switch_admin, avatar_url, primary_position, additional_positions, position_id, pay_category_id, (SELECT name FROM pay_categories WHERE pay_categories.id = users.pay_category_id) as pay_category_name, pay_rate_weekday_id, pay_rate_saturday_id, pay_rate_sunday_id, pay_rate_public_holiday_id, pay_rate_ndis_travel_id, pay_rate_home_care_travel_id, xero_employee_id, xero_employee_name, COALESCE(is_external, 0) as is_external, COALESCE(external_provider, 'Mable') as external_provider, ${joinedExpr}, ${createdExpr}`;
     if (req.user.role !== "ADMIN" || requestedRole === "STAFF") {
       const staff = db
         .prepare(
@@ -10985,9 +11047,21 @@ app.get("/api/health", (req, res) => {
   } catch {}
 
   app.get("/api/clients", authenticateTokenOrWallboard, (req: any, res: any) => {
+    const isLite = req.query.lite === "1" || req.query.lite === "true";
+
     if (req.user.role !== "ADMIN") {
       const clients = db
-        .prepare("SELECT id, first_name, last_name, address, care_coordinator_id FROM clients")
+        .prepare("SELECT id, first_name, last_name, address, care_coordinator_id, status FROM clients")
+        .all();
+      return res.json(clients);
+    }
+
+    if (isLite) {
+      const clients = db
+        .prepare(
+          `SELECT id, first_name, last_name, status, address, avatar_url, funding_type, care_coordinator_id, sort_order
+           FROM clients`,
+        )
         .all();
       return res.json(clients);
     }
@@ -11005,13 +11079,20 @@ app.get("/api/health", (req, res) => {
       )
       .all();
 
-    const clientServices = db.prepare("SELECT * FROM client_services").all();
+    const clientServices = db.prepare("SELECT client_id, service_id FROM client_services").all() as any[];
+    const serviceIdsByClient = new Map<number, any[]>();
+    for (const cs of clientServices) {
+      let arr = serviceIdsByClient.get(cs.client_id);
+      if (!arr) {
+        arr = [];
+        serviceIdsByClient.set(cs.client_id, arr);
+      }
+      arr.push(cs.service_id);
+    }
 
     const clientsWithServices = (clients as any[]).map((c) => ({
       ...c,
-      service_ids: clientServices
-        .filter((cs: any) => cs.client_id === c.id)
-        .map((cs: any) => cs.service_id),
+      service_ids: serviceIdsByClient.get(c.id) || [],
     }));
 
     res.json(clientsWithServices);
@@ -23023,9 +23104,35 @@ app.get("/api/health", (req, res) => {
     },
   );
 
+  app.get("/api/shifts/:id/odometer-photos", authenticateToken, (req: any, res: any) => {
+    const shiftId = Number(req.params.id);
+    if (!Number.isInteger(shiftId) || shiftId <= 0) {
+      return res.status(400).json({ error: "Invalid shift ID" });
+    }
+    try {
+      const row = db
+        .prepare("SELECT id, staff_id, odometer_start_photo, odometer_end_photo FROM shifts WHERE id = ?")
+        .get(shiftId) as any;
+      if (!row) {
+        return res.status(404).json({ error: "Shift not found" });
+      }
+      if (req.user.role !== "ADMIN" && Number(row.staff_id) !== Number(req.user.id)) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+      res.json({
+        odometer_start_photo: row.odometer_start_photo || null,
+        odometer_end_photo: row.odometer_end_photo || null,
+      });
+    } catch (e: any) {
+      logger.error(`Error fetching shift odometer photos: ${e?.message || e}`);
+      res.status(500).json({ error: "Failed to load odometer photos" });
+    }
+  });
+
   app.get("/api/shifts", authenticateTokenOrWallboard, (req: any, res: any) => {
     const { start, end } = req.query;
-    
+    const isLite = req.query.lite === "1" || req.query.lite === "true";
+
     // Pre-load all services to eliminate N+1 queries in the loop
     const allServices = db.prepare("SELECT id, name, code, type, rate, unit, rates_json, status FROM services").all() as any[];
     const servicesMap = new Map(allServices.map(s => [s.id, s]));
@@ -23044,61 +23151,15 @@ app.get("/api/health", (req, res) => {
       queryParams = [start, end, start, end, start, end];
     }
 
-    let query = `
-      SELECT s.*, 
-             u.first_name as staff_first_name, u.last_name as staff_last_name,
-             COALESCE(u.is_external, 0) as staff_is_external, COALESCE(u.external_provider, 'Mable') as staff_external_provider,
-             c.first_name as client_first_name, c.last_name as client_last_name,
-             srv.name as service_name, srv.code as service_code, srv.rate as service_rate, srv.unit as service_unit, srv.rates_json as service_rates_json, srv.type as service_type,
-             COALESCE(c.funding_type, 'NDIS') as funding_type
-      FROM shifts s
-      LEFT JOIN users u ON s.staff_id = u.id
-      LEFT JOIN clients c ON s.client_id = c.id
-      LEFT JOIN services srv ON s.service_id = srv.id
-      WHERE (s.notes != 'Manually generated invoice' OR s.notes IS NULL)${dateFilter}
-    `;
-    
-    const invoiceLockRows = db.prepare(`
-      SELECT i.shift_id, i.respite_booking_id, i.status,
-             p.status as parent_invoice_status,
-             s_inv.status as target_shift_status,
-             sp.status as target_shift_parent_status
-      FROM invoices i
-      LEFT JOIN invoices p ON i.merged_into_invoice_id = p.id
-      LEFT JOIN invoices s_inv ON i.merged_into_shift_id = s_inv.shift_id
-      LEFT JOIN invoices sp ON s_inv.merged_into_invoice_id = sp.id
-    `).all() as any[];
-    const shiftInvoiceStatusMap = new Map<number, string>();
-    const respiteInvoiceStatusMap = new Map<number, string>();
-    for (const row of invoiceLockRows) {
-      const effectiveStatus =
-        row.status === 'SENT' || row.status === 'PAID'
-          ? row.status
-          : row.parent_invoice_status === 'SENT' || row.parent_invoice_status === 'PAID'
-            ? row.parent_invoice_status
-            : row.target_shift_status === 'SENT' || row.target_shift_status === 'PAID'
-              ? row.target_shift_status
-              : row.target_shift_parent_status === 'SENT' || row.target_shift_parent_status === 'PAID'
-                ? row.target_shift_parent_status
-                : row.parent_invoice_status || row.target_shift_status || row.status;
-      if (row.shift_id) {
-        const prev = shiftInvoiceStatusMap.get(Number(row.shift_id));
-        if (!prev || effectiveStatus === 'SENT' || effectiveStatus === 'PAID') {
-          shiftInvoiceStatusMap.set(Number(row.shift_id), effectiveStatus);
-        }
-      }
-      if (row.respite_booking_id) {
-        const prev = respiteInvoiceStatusMap.get(Number(row.respite_booking_id));
-        if (!prev || effectiveStatus === 'SENT' || effectiveStatus === 'PAID') {
-          respiteInvoiceStatusMap.set(Number(row.respite_booking_id), effectiveStatus);
-        }
-      }
-    }
+    // In lite mode (used by Roster Calendar), omit heavy base64 odometer photo columns and return presence flags instead
+    const shiftColumns = isLite
+      ? `s.id, s.staff_id, s.client_id, s.service_id, s.respite_booking_id, s.start_time, s.end_time, s.status, s.notes, s.batch_id, s.is_abt_approved, s.services_json, s.custom_staff_name, s.provider_travel_minutes, s.is_historical, s.progress_note, s.progress_note_status, s.tags, s.actual_start_time, s.actual_finish_time, s.provider_travel_km, s.provider_travel_cost, s.abt_km, s.abt_cost, s.travel_breakdown, s.transport_route_log, s.home_care_travel_km, s.home_care_travel_total, s.odometer_start_reading, s.odometer_end_reading, s.vehicle_id, s.merged_into_shift_id, s.cancelled_pay_hours, CASE WHEN s.odometer_start_photo IS NOT NULL AND s.odometer_start_photo != '' THEN 1 ELSE 0 END as has_start_odometer_photo, CASE WHEN s.odometer_end_photo IS NOT NULL AND s.odometer_end_photo != '' THEN 1 ELSE 0 END as has_end_odometer_photo`
+      : `s.*`;
 
-    // If not admin, only show their own published shifts and omit rates
-    if (req.user.role !== "ADMIN") {
-      const staffQuery = `
-         SELECT s.*, COALESCE(c.funding_type, 'NDIS') as funding_type,
+    const isStaffOnly = req.user.role !== "ADMIN";
+    const shiftsQuery = isStaffOnly
+      ? `
+         SELECT ${shiftColumns}, COALESCE(c.funding_type, 'NDIS') as funding_type,
                 u.first_name as staff_first_name, u.last_name as staff_last_name,
                 COALESCE(u.is_external, 0) as staff_is_external, COALESCE(u.external_provider, 'Mable') as staff_external_provider,
                 c.first_name as client_first_name, c.last_name as client_last_name,
@@ -23109,93 +23170,111 @@ app.get("/api/health", (req, res) => {
          LEFT JOIN services srv ON s.service_id = srv.id
          WHERE s.staff_id = ? AND s.status IN ('PUBLISHED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED')
            AND (s.notes != 'Manually generated invoice' OR s.notes IS NULL)${dateFilter}
+       `
+      : `
+         SELECT ${shiftColumns},
+                u.first_name as staff_first_name, u.last_name as staff_last_name,
+                COALESCE(u.is_external, 0) as staff_is_external, COALESCE(u.external_provider, 'Mable') as staff_external_provider,
+                c.first_name as client_first_name, c.last_name as client_last_name,
+                srv.name as service_name, srv.code as service_code, srv.rate as service_rate, srv.unit as service_unit, srv.rates_json as service_rates_json, srv.type as service_type,
+                COALESCE(c.funding_type, 'NDIS') as funding_type
+         FROM shifts s
+         LEFT JOIN users u ON s.staff_id = u.id
+         LEFT JOIN clients c ON s.client_id = c.id
+         LEFT JOIN services srv ON s.service_id = srv.id
+         WHERE (s.notes != 'Manually generated invoice' OR s.notes IS NULL)${dateFilter}
        `;
-      const shifts = db.prepare(staffQuery).all(req.user.id, ...queryParams) as any[];
-      shifts.forEach((s) => {
-        const effInvStatus =
-          shiftInvoiceStatusMap.get(Number(s.id)) ||
-          (s.respite_booking_id ? respiteInvoiceStatusMap.get(Number(s.respite_booking_id)) : null) ||
-          null;
-        s.invoice_status = effInvStatus;
-        s.invoice_locked = effInvStatus === 'SENT' || effInvStatus === 'PAID';
-        try {
-          let parsed = s.services_json ? JSON.parse(s.services_json) : [];
-          if (Array.isArray(parsed)) {
-             for (const sd of parsed) {
-                 if (sd.serviceId === 'orientation' || sd.customName === 'Orientation' || String(sd.serviceId).toLowerCase().includes('orientation') || String(sd.name).toLowerCase() === 'orientation') {
-                     sd.serviceName = 'Orientation';
-                     sd.customName = 'Orientation';
-                 } else if (sd.serviceId && !sd.serviceName) {
-                     let srv = servicesMap.get(sd.serviceId) || servicesMap.get(Number(sd.serviceId));
-                     if (srv) {
-                         if (srv.status === 'ARCHIVED') {
-                             const activeSrv = activeServicesByCodeAndType.get(`${srv.code}-${srv.type}`);
-                             if (activeSrv) {
-                                 srv = activeSrv;
-                                 sd.serviceId = activeSrv.id;
-                             }
-                         }
-                         const hist = getHistoricalServiceData(db, srv, s.start_time);
-                         sd.serviceName = srv.name;
-                         sd.serviceCode = srv.code;
-                         sd.serviceType = srv.type;
-                         sd.serviceRate = hist.rate;
-                         sd.serviceUnit = srv.unit;
-                         sd.serviceRatesJson = hist.rates_json;
-                     }
-                 }
-                 const sNameLower = (sd.serviceName || '').toLowerCase();
-                 const sCodeLower = (sd.serviceCode || '').toLowerCase();
-                 if (sNameLower.includes('provider travel') || sNameLower.includes('activity based transport') || sCodeLower.includes('travel')) {
-                     sd.serviceUnit = 'KM';
-                     sd.serviceRate = 1.00;
-                     sd.serviceRatesJson = null;
-                 }
-             }
-          }
-          s.servicesData = parsed;
-          if (!s.service_name) {
-            if (s.servicesData && s.servicesData.length > 0) {
-              const s0 = s.servicesData[0];
-              if (s0.serviceId === 'orientation' || s0.customName === 'Orientation' || String(s0.serviceId).toLowerCase().includes('orientation') || String(s0.name).toLowerCase() === 'orientation') {
-                s.service_name = 'Orientation';
-              } else if (s0.customName) {
-                s.service_name = s0.customName;
-              }
-            } else if (s.services_json && String(s.services_json).toLowerCase().includes('orientation')) {
-              s.service_name = 'Orientation';
-            }
-          }
-          const isHC = s.funding_type === 'HCP' || s.funding_type === 'Home Care' || s.funding_type === 'HOME_CARE';
-          if (!isHC && s.is_historical !== 1) {
-            const hasPT = (Array.isArray(s.servicesData) && s.servicesData.some((sd: any) => {
-              const n = String(sd.serviceName || sd.customName || sd.name || '').toLowerCase();
-              return n.includes('provider travel') || n.includes('travel - provider');
-            })) || String(s.service_name || '').toLowerCase().includes('provider travel');
-            const hasABT = (Array.isArray(s.servicesData) && s.servicesData.some((sd: any) => {
-              const n = String(sd.serviceName || sd.customName || sd.name || '').toLowerCase();
-              return n.includes('activity based transport') || n.includes('activity-based transport');
-            })) || String(s.service_name || '').toLowerCase().includes('activity based transport');
-            if (!hasPT && (Number(s.provider_travel_km) > 0 || Number(s.provider_travel_minutes) > 0 || Number(s.provider_travel_cost) > 0)) {
-              s.provider_travel_km = 0;
-              s.provider_travel_minutes = 0;
-              s.provider_travel_cost = 0;
-              try { db.prepare("UPDATE shifts SET provider_travel_km = 0, provider_travel_minutes = 0, provider_travel_cost = 0 WHERE id = ?").run(s.id); } catch (_) {}
-            }
-            if (!hasABT && (Number(s.abt_km) > 0 || Number(s.abt_cost) > 0)) {
-              s.abt_km = 0;
-              s.abt_cost = 0;
-              try { db.prepare("UPDATE shifts SET abt_km = 0, abt_cost = 0 WHERE id = ?").run(s.id); } catch (_) {}
-            }
-          }
-        } catch (e) {
-          s.servicesData = [];
-        }
-      });
-      return res.json(shifts);
+
+    const shifts = (
+      isStaffOnly
+        ? db.prepare(shiftsQuery).all(req.user.id, ...queryParams)
+        : db.prepare(shiftsQuery).all(...queryParams)
+    ) as any[];
+
+    if (shifts.length === 0) {
+      return res.json([]);
     }
 
-    const shifts = db.prepare(query).all(...queryParams) as any[];
+    // Scope invoice lock lookup strictly to the shift_ids & respite_booking_ids in this result set
+    const shiftIdSet = new Set<number>();
+    const respiteIdSet = new Set<number>();
+    for (const s of shifts) {
+      const sid = Number(s.id);
+      if (Number.isInteger(sid) && sid > 0) shiftIdSet.add(sid);
+      const rid = Number(s.respite_booking_id);
+      if (Number.isInteger(rid) && rid > 0) respiteIdSet.add(rid);
+    }
+
+    const shiftInvoiceStatusMap = new Map<number, string>();
+    const respiteInvoiceStatusMap = new Map<number, string>();
+    const shiftIdsArr = Array.from(shiftIdSet);
+    const respiteIdsArr = Array.from(respiteIdSet);
+
+    const recordInvoiceLockRows = (rows: any[]) => {
+      for (const row of rows) {
+        const effectiveStatus =
+          row.status === 'SENT' || row.status === 'PAID'
+            ? row.status
+            : row.parent_invoice_status === 'SENT' || row.parent_invoice_status === 'PAID'
+              ? row.parent_invoice_status
+              : row.target_shift_status === 'SENT' || row.target_shift_status === 'PAID'
+                ? row.target_shift_status
+                : row.target_shift_parent_status === 'SENT' || row.target_shift_parent_status === 'PAID'
+                  ? row.target_shift_parent_status
+                  : row.parent_invoice_status || row.target_shift_status || row.status;
+        if (row.shift_id) {
+          const prev = shiftInvoiceStatusMap.get(Number(row.shift_id));
+          if (!prev || effectiveStatus === 'SENT' || effectiveStatus === 'PAID') {
+            shiftInvoiceStatusMap.set(Number(row.shift_id), effectiveStatus);
+          }
+        }
+        if (row.respite_booking_id) {
+          const prev = respiteInvoiceStatusMap.get(Number(row.respite_booking_id));
+          if (!prev || effectiveStatus === 'SENT' || effectiveStatus === 'PAID') {
+            respiteInvoiceStatusMap.set(Number(row.respite_booking_id), effectiveStatus);
+          }
+        }
+      }
+    };
+
+    // Chunk IN clauses safely under SQLite's parameter limit (e.g. 400 per batch)
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < shiftIdsArr.length; i += CHUNK_SIZE) {
+      const chunk = shiftIdsArr.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(",");
+      const rows = db.prepare(`
+        SELECT i.shift_id, i.respite_booking_id, i.status,
+               p.status as parent_invoice_status,
+               s_inv.status as target_shift_status,
+               sp.status as target_shift_parent_status
+        FROM invoices i
+        LEFT JOIN invoices p ON i.merged_into_invoice_id = p.id
+        LEFT JOIN invoices s_inv ON i.merged_into_shift_id = s_inv.shift_id
+        LEFT JOIN invoices sp ON s_inv.merged_into_invoice_id = sp.id
+        WHERE i.shift_id IN (${placeholders})
+      `).all(...chunk) as any[];
+      recordInvoiceLockRows(rows);
+    }
+    for (let i = 0; i < respiteIdsArr.length; i += CHUNK_SIZE) {
+      const chunk = respiteIdsArr.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(",");
+      const rows = db.prepare(`
+        SELECT i.shift_id, i.respite_booking_id, i.status,
+               p.status as parent_invoice_status,
+               s_inv.status as target_shift_status,
+               sp.status as target_shift_parent_status
+        FROM invoices i
+        LEFT JOIN invoices p ON i.merged_into_invoice_id = p.id
+        LEFT JOIN invoices s_inv ON i.merged_into_shift_id = s_inv.shift_id
+        LEFT JOIN invoices sp ON s_inv.merged_into_invoice_id = sp.id
+        WHERE i.respite_booking_id IN (${placeholders})
+      `).all(...chunk) as any[];
+      recordInvoiceLockRows(rows);
+    }
+
+    const ptCleanupShiftIds: number[] = [];
+    const abtCleanupShiftIds: number[] = [];
+
     shifts.forEach((s) => {
       const effInvStatus =
         shiftInvoiceStatusMap.get(Number(s.id)) ||
@@ -23265,19 +23344,39 @@ app.get("/api/health", (req, res) => {
             s.provider_travel_km = 0;
             s.provider_travel_minutes = 0;
             s.provider_travel_cost = 0;
-            try { db.prepare("UPDATE shifts SET provider_travel_km = 0, provider_travel_minutes = 0, provider_travel_cost = 0 WHERE id = ?").run(s.id); } catch (_) {}
+            ptCleanupShiftIds.push(Number(s.id));
           }
           if (!hasABT && (Number(s.abt_km) > 0 || Number(s.abt_cost) > 0)) {
             s.abt_km = 0;
             s.abt_cost = 0;
-            try { db.prepare("UPDATE shifts SET abt_km = 0, abt_cost = 0 WHERE id = ?").run(s.id); } catch (_) {}
+            abtCleanupShiftIds.push(Number(s.id));
           }
         }
       } catch (e) {
         s.servicesData = [];
       }
     });
+
     res.json(shifts);
+
+    // Defer any stray travel cleanup writes off the read path so GET /api/shifts never waits on DB write locks
+    if (ptCleanupShiftIds.length > 0 || abtCleanupShiftIds.length > 0) {
+      setImmediate(() => {
+        try {
+          const runCleanup = db.transaction(() => {
+            if (ptCleanupShiftIds.length > 0) {
+              const stmtPt = db.prepare("UPDATE shifts SET provider_travel_km = 0, provider_travel_minutes = 0, provider_travel_cost = 0 WHERE id = ?");
+              for (const sid of ptCleanupShiftIds) stmtPt.run(sid);
+            }
+            if (abtCleanupShiftIds.length > 0) {
+              const stmtAbt = db.prepare("UPDATE shifts SET abt_km = 0, abt_cost = 0 WHERE id = ?");
+              for (const sid of abtCleanupShiftIds) stmtAbt.run(sid);
+            }
+          });
+          runCleanup();
+        } catch (_) {}
+      });
+    }
   });
 
   const resolveShiftLocalDateAndTimeForTemplate = (isoStart: string, isoEnd: string) => {

@@ -316,8 +316,8 @@ function Layout() {
     if (!isAdmin || !token) return;
     try {
       const [cRes, sRes] = await Promise.all([
-        fetch('/api/clients', { headers: { Authorization: `Bearer ${token}` } }),
-        fetch('/api/staff', { headers: { Authorization: `Bearer ${token}` } }),
+        fetch('/api/clients?lite=1', { headers: { Authorization: `Bearer ${token}` } }),
+        fetch('/api/staff?lite=1', { headers: { Authorization: `Bearer ${token}` } }),
       ]);
       const clientsMap: Record<string, string> = {};
       const staffMap: Record<string, string> = {};
@@ -346,8 +346,40 @@ function Layout() {
   }, [isAdmin, token]);
 
   React.useEffect(() => {
+    if (!isAdmin) return;
+    const handleRosterDirectoryLoaded = (e: Event) => {
+      const detail = (e as CustomEvent<{ clients?: any[]; staff?: any[] }>).detail;
+      if (!detail) return;
+      const clientsMap: Record<string, string> = {};
+      const staffMap: Record<string, string> = {};
+      if (Array.isArray(detail.clients)) {
+        for (const c of detail.clients) {
+          const fullName = `${c.first_name || ''} ${c.last_name || ''}`.trim();
+          if (c.id != null && fullName) clientsMap[String(c.id)] = fullName;
+        }
+      }
+      if (Array.isArray(detail.staff)) {
+        for (const s of detail.staff) {
+          const fullName = `${s.first_name || ''} ${s.last_name || ''}`.trim();
+          if (s.id != null && fullName) staffMap[String(s.id)] = fullName;
+        }
+      }
+      setDirectoryNameMap((prev) => ({
+        clients: Object.keys(clientsMap).length > 0 ? clientsMap : prev.clients,
+        staff: Object.keys(staffMap).length > 0 ? staffMap : prev.staff,
+      }));
+    };
+    window.addEventListener('roster-directory-loaded', handleRosterDirectoryLoaded);
+    return () => window.removeEventListener('roster-directory-loaded', handleRosterDirectoryLoaded);
+  }, [isAdmin]);
+
+  React.useEffect(() => {
+    if (!isAdmin || !token) return;
+    // When landing directly on /roster, RosterCalendar already loads /api/clients?lite=1 & /api/staff?lite=1
+    // and broadcasts them via 'roster-directory-loaded', avoiding duplicate startup API calls.
+    if (location.pathname === '/roster') return;
     refreshDirectoryNames();
-  }, [refreshDirectoryNames]);
+  }, [isAdmin, token, refreshDirectoryNames]);
 
   const [workspaceTabs, setWorkspaceTabs] = React.useState<WorkspaceTabItem[]>([
     { path: '/roster', pinned: true },

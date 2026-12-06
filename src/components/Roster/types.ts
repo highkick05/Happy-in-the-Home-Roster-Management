@@ -26,6 +26,8 @@ export interface ShiftEvent {
   endOdometer?: string | number | null;
   startOdometerPhoto?: string | null;
   endOdometerPhoto?: string | null;
+  hasStartOdometerPhoto?: boolean;
+  hasEndOdometerPhoto?: boolean;
   isHistorical?: number;
   respiteData?: any;
   notes?: string;

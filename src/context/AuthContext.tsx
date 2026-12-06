@@ -79,7 +79,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return cached ? JSON.parse(cached) : {};
   });
   const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
-  const [isLoading, setIsLoading] = useState(true);
+  // For Admin desktop sessions with a cached user + token, allow immediate mount so Roster fetches run in parallel
+  // with background /api/me revalidation. Staff Mobile PWA stays strictly blocking for zero cached startup behavior.
+  const [isLoading, setIsLoading] = useState<boolean>(() => {
+    const savedToken = localStorage.getItem('token');
+    if (!savedToken) return true;
+    try {
+      const cached = localStorage.getItem('user');
+      const parsed = cached ? JSON.parse(cached) : null;
+      return !(parsed && parsed.role === 'ADMIN');
+    } catch {
+      return true;
+    }
+  });
 
   useEffect(() => {
     const originalFetch = window.fetch;

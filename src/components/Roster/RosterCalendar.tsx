@@ -13,14 +13,21 @@ import 'react-big-calendar/lib/addons/dragAndDrop/styles.css';
 import { Plus, Maximize, Minimize, Bed, Star, Copy, Printer, Clock, User, Briefcase, Pill, HeartHandshake, Compass, Car, Users, Utensils, Sparkles, ShoppingBag, ShoppingCart, Flower2, Activity, GraduationCap, Users2, Check, ChevronDown, X, Calendar as CalendarIcon, DollarSign } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import AddShiftModal from './AddShiftModal';
-import ShiftDetailsModal from './ShiftDetailsModal';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
+// Keep ActiveShiftModal eagerly imported for Staff Mobile PWA reliability; lazy-load heavy Admin-only modals
 import ActiveShiftModal from './ActiveShiftModal';
-import PrintRosterModal from './PrintRosterModal';
-import ClientRosterModal from '../Directory/ClientRosterModal';
 import { buildClientColorMap, getClientColor } from '../../utils/clientColors';
 import { getAvatarUrl } from '../../utils/avatar';
+
+const loadAddShiftModal = () => import('./AddShiftModal');
+const loadShiftDetailsModal = () => import('./ShiftDetailsModal');
+const loadPrintRosterModal = () => import('./PrintRosterModal');
+const loadClientRosterModal = () => import('../Directory/ClientRosterModal');
+
+const AddShiftModal = React.lazy(loadAddShiftModal);
+const ShiftDetailsModal = React.lazy(loadShiftDetailsModal);
+const PrintRosterModal = React.lazy(loadPrintRosterModal);
+const ClientRosterModal = React.lazy(loadClientRosterModal);
 import showerRunningImg from '../../assets/images/shower_running_card_1794192403171.jpg';
 import broomSweepingImg from '../../assets/images/broom_sweeping_card_1794192403811.jpg';
 import shoppingGroceriesImg from '../../assets/images/shopping_groceries_card_1794192406239.jpg';
@@ -187,10 +194,11 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
 
   const isStaffMobileOrTablet = user?.role !== 'ADMIN' && isMobileOrTablet;
 
-  // Render safe views 
-  const allowedViews: any[] = isStaffMobileOrTablet 
-    ? [Views.AGENDA] 
-    : [Views.MONTH, Views.WEEK, Views.DAY, Views.AGENDA];
+  // Render safe views (memoized so calendarViewsMapping & react-big-calendar stay referentially stable)
+  const allowedViews = React.useMemo<any[]>(
+    () => (isStaffMobileOrTablet ? [Views.AGENDA] : [Views.MONTH, Views.WEEK, Views.DAY, Views.AGENDA]),
+    [isStaffMobileOrTablet]
+  );
 
   const activeView = allowedViews.includes(view as any) ? view : Views.AGENDA;
 
@@ -377,127 +385,141 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
     fetchHolidays(date.getFullYear());
   }, [date.getFullYear(), token]);
 
-  const fetchData = useCallback(async () => {
+  // Admin-only in-memory date-range cache (strictly bypassed on Staff Mobile PWA so Staff always load 100% live uncached data)
+  const adminRangeCacheRef = React.useRef<Map<string, ShiftEvent[]>>(new Map());
+  const activeShiftFetchSeqRef = React.useRef<number>(0);
+
+  // Pre-warm frequent Admin modal chunks during browser idle time
+  useEffect(() => {
+    if (user?.role !== 'ADMIN') return;
+    const warmId = window.setTimeout(() => {
+      loadShiftDetailsModal().catch(() => {});
+      loadAddShiftModal().catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(warmId);
+  }, [user?.role]);
+
+  const computeDateBounds = useCallback((targetDate: Date, targetView: View | string) => {
+    const startDayStr = settings?.invoicingStartDay || 'Monday';
+    const weekStartsOn = DAYS_OF_WEEK.indexOf(startDayStr) !== -1 ? DAYS_OF_WEEK.indexOf(startDayStr) : 1;
+
+    let startBound = new Date(targetDate);
+    let endBound = new Date(targetDate);
+
+    if (targetView === 'month') {
+      startBound.setDate(1);
+      startBound = startOfWeek(startBound, { weekStartsOn: weekStartsOn as any });
+      endBound.setMonth(endBound.getMonth() + 1);
+      endBound.setDate(0);
+      endBound = endOfWeek(endBound, { weekStartsOn: weekStartsOn as any });
+    } else if (targetView === 'week') {
+      startBound = startOfWeek(targetDate, { weekStartsOn: weekStartsOn as any });
+      endBound = endOfWeek(targetDate, { weekStartsOn: weekStartsOn as any });
+    } else if (targetView === 'day') {
+      startBound.setHours(0, 0, 0, 0);
+      endBound.setHours(23, 59, 59, 999);
+    } else if (targetView === 'agenda') {
+      startBound.setHours(0, 0, 0, 0);
+      endBound.setDate(endBound.getDate() + 30);
+    }
+
+    // Add a small buffer just in case
+    startBound.setDate(startBound.getDate() - 1);
+    endBound.setDate(endBound.getDate() + 1);
+
+    return {
+      startIso: startBound.toISOString(),
+      endIso: endBound.toISOString(),
+    };
+  }, [settings?.invoicingStartDay]);
+
+  const mapRawShiftsToEvents = useCallback((shiftsData: any[]): ShiftEvent[] => {
+    const mappedShifts: ShiftEvent[] = shiftsData.map((d: any) => ({
+      id: d.id,
+      title: `${d.client_first_name} ${d.client_last_name} (${d.staff_first_name || 'Unassigned'})`,
+      start: new Date(d.start_time),
+      end: new Date(d.end_time),
+      staffId: d.staff_id,
+      resourceId: d.staff_id, // required for react-big-calendar resource view
+      staffName: d.staff_id ? `${d.staff_first_name} ${d.staff_last_name}` : 'Unassigned',
+      clientId: d.client_id,
+      clientName: `${d.client_first_name} ${d.client_last_name}`,
+      status: d.status,
+      serviceId: d.service_id,
+      serviceName: d.service_name || (
+        d.servicesData?.[0]?.serviceId === 'orientation' ||
+        d.servicesData?.[0]?.customName === 'Orientation' ||
+        (d.services_json && String(d.services_json).toLowerCase().includes('orientation'))
+          ? 'Orientation'
+          : (d.servicesData?.[0]?.customName || '')
+      ),
+      serviceCode: d.service_code,
+      serviceRate: d.service_rate,
+      serviceUnit: d.service_unit,
+      serviceRatesJson: d.service_rates_json,
+      serviceType: d.service_type,
+      fundingType: d.funding_type,
+      notes: d.notes,
+      servicesData: d.servicesData,
+      providerTravelKm: d.provider_travel_km,
+      providerTravelMinutes: d.provider_travel_minutes,
+      providerTravelCost: d.provider_travel_cost,
+      homeCareTravelKm: d.home_care_travel_km,
+      homeCareTravelTotal: d.home_care_travel_total,
+      abtKm: d.abt_km,
+      abtCost: d.abt_cost,
+      transportRouteLog: d.transport_route_log,
+      travelBreakdown: d.travel_breakdown,
+      actualStartTime: d.actual_start_time,
+      actualFinishTime: d.actual_finish_time,
+      progressNote: d.progress_note,
+      startOdometer: d.odometer_start_reading !== null && d.odometer_start_reading !== undefined && d.odometer_start_reading !== '' ? Math.round(Number(d.odometer_start_reading)).toString() : null,
+      endOdometer: d.odometer_end_reading !== null && d.odometer_end_reading !== undefined && d.odometer_end_reading !== '' ? Math.round(Number(d.odometer_end_reading)).toString() : null,
+      startOdometerPhoto: d.odometer_start_photo || null,
+      endOdometerPhoto: d.odometer_end_photo || null,
+      hasStartOdometerPhoto: Boolean(d.has_start_odometer_photo || d.odometer_start_photo),
+      hasEndOdometerPhoto: Boolean(d.has_end_odometer_photo || d.odometer_end_photo),
+      isHistorical: d.is_historical,
+      vehicleId: d.vehicle_id,
+      vehicle_id: d.vehicle_id,
+      invoiceLocked: Boolean(d.invoice_locked),
+      invoiceStatus: d.invoice_status || null,
+    }));
+
+    let allEvents = mappedShifts;
+    try {
+      const pendingStr = localStorage.getItem('pending_shifts');
+      if (pendingStr) {
+        const pendingShifts = JSON.parse(pendingStr);
+        if (Array.isArray(pendingShifts) && pendingShifts.length > 0) {
+          const pendingIds = new Set(pendingShifts.map((p: any) => p.shiftId));
+          allEvents = allEvents.map(e =>
+            pendingIds.has(e.id) ? { ...e, status: 'PENDING_SYNC' as any } : e
+          );
+        }
+      }
+    } catch (err) {
+      console.error('Error applying pending statusses', err);
+    }
+    return allEvents;
+  }, []);
+
+  // Fetch directory lists (staff, clients, services) separately using ?lite=1 so navigating weeks/views never re-downloads them
+  const fetchDirectoryData = useCallback(async () => {
     if (!token) return;
     try {
-      // Calculate start and end bounds based on the current view and date
-      const startDayStr = settings?.invoicingStartDay || 'Monday';
-      const weekStartsOn = DAYS_OF_WEEK.indexOf(startDayStr) !== -1 ? DAYS_OF_WEEK.indexOf(startDayStr) : 1;
-      
-      let startBound = new Date(date);
-      let endBound = new Date(date);
-      
-      if (view === 'month') {
-        startBound.setDate(1);
-        startBound = startOfWeek(startBound, { weekStartsOn: weekStartsOn as any });
-        endBound.setMonth(endBound.getMonth() + 1);
-        endBound.setDate(0);
-        endBound = endOfWeek(endBound, { weekStartsOn: weekStartsOn as any });
-      } else if (view === 'week') {
-        startBound = startOfWeek(date, { weekStartsOn: weekStartsOn as any });
-        endBound = endOfWeek(date, { weekStartsOn: weekStartsOn as any });
-      } else if (view === 'day') {
-        startBound.setHours(0, 0, 0, 0);
-        endBound.setHours(23, 59, 59, 999);
-      } else if (view === 'agenda') {
-         startBound.setHours(0, 0, 0, 0);
-         endBound.setDate(endBound.getDate() + 30); // Arbitrary 30 days for agenda
-      }
-
-      // Add a small buffer just in case
-      startBound.setDate(startBound.getDate() - 1);
-      endBound.setDate(endBound.getDate() + 1);
-
-      const startIso = startBound.toISOString();
-      const endIso = endBound.toISOString();
-
-      const [shiftsRes, staffRes, clientsRes, servicesRes] = await Promise.all([
-        fetch(`/api/shifts?start=${startIso}&end=${endIso}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }),
-        fetch(`/api/staff`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`/api/clients`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`/api/services`, { headers: { Authorization: `Bearer ${token}` } })
+      const [staffRes, clientsRes, servicesRes] = await Promise.all([
+        fetch(`/api/staff?lite=1`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`/api/clients?lite=1`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`/api/services`, { headers: { Authorization: `Bearer ${token}` } }),
       ]);
 
-      if (shiftsRes.ok) {
-        const shiftsData = await shiftsRes.json();
+      let loadedStaff: any[] | null = null;
+      let loadedClients: any[] | null = null;
 
-        const mappedShifts = shiftsData.map((d: any) => ({
-          id: d.id,
-          title: `${d.client_first_name} ${d.client_last_name} (${d.staff_first_name || 'Unassigned'})`,
-          start: new Date(d.start_time),
-          end: new Date(d.end_time),
-          staffId: d.staff_id,
-          resourceId: d.staff_id, // required for react-big-calendar resource view
-          staffName: d.staff_id ? `${d.staff_first_name} ${d.staff_last_name}` : 'Unassigned',
-          clientId: d.client_id,
-          clientName: `${d.client_first_name} ${d.client_last_name}`,
-          status: d.status,
-          serviceId: d.service_id,
-          serviceName: d.service_name || (
-            d.servicesData?.[0]?.serviceId === 'orientation' ||
-            d.servicesData?.[0]?.customName === 'Orientation' ||
-            (d.services_json && String(d.services_json).toLowerCase().includes('orientation'))
-              ? 'Orientation'
-              : (d.servicesData?.[0]?.customName || '')
-          ),
-          serviceCode: d.service_code,
-          serviceRate: d.service_rate,
-          serviceUnit: d.service_unit,
-          serviceRatesJson: d.service_rates_json,
-          serviceType: d.service_type,
-          fundingType: d.funding_type,
-          notes: d.notes,
-          servicesData: d.servicesData,
-          providerTravelKm: d.provider_travel_km,
-          providerTravelMinutes: d.provider_travel_minutes,
-          providerTravelCost: d.provider_travel_cost,
-          homeCareTravelKm: d.home_care_travel_km,
-          homeCareTravelTotal: d.home_care_travel_total,
-          abtKm: d.abt_km,
-          abtCost: d.abt_cost,
-          transportRouteLog: d.transport_route_log,
-          travelBreakdown: d.travel_breakdown,
-          actualStartTime: d.actual_start_time,
-          actualFinishTime: d.actual_finish_time,
-          progressNote: d.progress_note,
-          startOdometer: d.odometer_start_reading !== null && d.odometer_start_reading !== undefined && d.odometer_start_reading !== '' ? Math.round(Number(d.odometer_start_reading)).toString() : null,
-          endOdometer: d.odometer_end_reading !== null && d.odometer_end_reading !== undefined && d.odometer_end_reading !== '' ? Math.round(Number(d.odometer_end_reading)).toString() : null,
-          startOdometerPhoto: d.odometer_start_photo || null,
-          endOdometerPhoto: d.odometer_end_photo || null,
-          isHistorical: d.is_historical,
-          vehicleId: d.vehicle_id,
-          vehicle_id: d.vehicle_id,
-          invoiceLocked: Boolean(d.invoice_locked),
-          invoiceStatus: d.invoice_status || null,
-        }));
-
-        let allEvents = [...mappedShifts];
-        
-        try {
-           const pendingStr = localStorage.getItem('pending_shifts');
-           if (pendingStr) {
-               const pendingShifts = JSON.parse(pendingStr);
-               if (Array.isArray(pendingShifts)) {
-                   const pendingIds = pendingShifts.map(p => p.shiftId);
-                   allEvents = allEvents.map(e => 
-                      pendingIds.includes(e.id) ? { ...e, status: 'PENDING_SYNC' as any } : e
-                   );
-               }
-           }
-        } catch (err) {
-           console.error('Error applying pending statusses', err);
-        }
-
-        setEvents(allEvents);
-        setSelectedShift((prev) => {
-          if (!prev) return prev;
-          const updated = allEvents.find((e) => String(e.id) === String(prev.id));
-          return updated ? { ...prev, ...updated } : prev;
-        });
-      }
-      
       if (staffRes.ok) {
         const staffData = await staffRes.json();
+        loadedStaff = staffData;
         const sortByName = (a: any, b: any) => {
           const lastCmp = (a.last_name || '').trim().localeCompare((b.last_name || '').trim(), undefined, { sensitivity: 'base' });
           if (lastCmp !== 0) return lastCmp;
@@ -513,8 +535,10 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
           .sort(sortByName);
         setCoordinatorList(sortedCoordinators);
       }
+
       if (clientsRes.ok) {
         const clientsData = await clientsRes.json();
+        loadedClients = clientsData;
         const sortedClients = clientsData
           .filter((client: any) => client.status !== 'SUSPENDED')
           .sort((a: any, b: any) => {
@@ -524,25 +548,129 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
           });
         setClientList(sortedClients);
       }
-      if (servicesRes.ok) setServicesList(await servicesRes.json());
+
+      if (servicesRes.ok) {
+        setServicesList(await servicesRes.json());
+      }
+
+      // Share loaded directory names with App.tsx workspace tabs to eliminate duplicate startup fetches
+      if (user?.role === 'ADMIN' && (loadedClients || loadedStaff)) {
+        window.dispatchEvent(
+          new CustomEvent('roster-directory-loaded', {
+            detail: { clients: loadedClients, staff: loadedStaff },
+          })
+        );
+      }
     } catch (e) {
       console.error(e);
     }
-  }, [token, date, view, user?.id, isUserCareCoordinator]);
+  }, [token, user?.role, isUserCareCoordinator]);
 
+  const fetchShifts = useCallback(async (options?: { invalidateCache?: boolean }) => {
+    if (!token) return;
+    const isAdminUser = user?.role === 'ADMIN';
+    const { startIso, endIso } = computeDateBounds(date, view);
+    const cacheKey = `${view}|${startIso}|${endIso}`;
+
+    if (options?.invalidateCache) {
+      adminRangeCacheRef.current.clear();
+    } else if (isAdminUser) {
+      // Admin-only stale-while-revalidate: paint cached range in 0ms while refreshing live in background
+      const cached = adminRangeCacheRef.current.get(cacheKey);
+      if (cached) {
+        setEvents(cached);
+      }
+    }
+
+    const fetchSeq = ++activeShiftFetchSeqRef.current;
+
+    try {
+      const shiftsRes = await fetch(
+        `/api/shifts?start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}&lite=1`,
+        { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
+      );
+
+      if (shiftsRes.ok && fetchSeq === activeShiftFetchSeqRef.current) {
+        const shiftsData = await shiftsRes.json();
+        const allEvents = mapRawShiftsToEvents(shiftsData);
+
+        if (isAdminUser) {
+          adminRangeCacheRef.current.set(cacheKey, allEvents);
+          // Cap memory cache to 16 recent date windows
+          if (adminRangeCacheRef.current.size > 16) {
+            const oldestKey = adminRangeCacheRef.current.keys().next().value;
+            if (oldestKey) adminRangeCacheRef.current.delete(oldestKey);
+          }
+        }
+
+        setEvents(allEvents);
+        setSelectedShift((prev) => {
+          if (!prev) return prev;
+          const updated = allEvents.find((e) => String(e.id) === String(prev.id));
+          return updated ? { ...prev, ...updated } : prev;
+        });
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }, [token, date, view, user?.role, computeDateBounds, mapRawShiftsToEvents]);
+
+  // Unified refresh helper passed to modals / mutations (invalidates Admin range cache and fetches fresh shifts)
+  const fetchData = useCallback(async () => {
+    await fetchShifts({ invalidateCache: true });
+  }, [fetchShifts]);
+
+  // Load directory lists once per session/user (not on every week/day navigation)
   useEffect(() => {
-    if (token) fetchData();
-  }, [token, date, view]);
+    if (token) fetchDirectoryData();
+  }, [token, user?.id, fetchDirectoryData]);
+
+  // Fetch shifts whenever date range or view changes
+  useEffect(() => {
+    if (token) fetchShifts();
+  }, [token, date, view, fetchShifts]);
+
+  // Admin-only idle prefetch of adjacent week/day windows so Next/Back clicks render in 0ms (never runs on Staff PWA)
+  useEffect(() => {
+    if (!token || user?.role !== 'ADMIN' || !isKeepAliveVisible) return;
+    if (view !== Views.WEEK && view !== Views.DAY) return;
+
+    const stepDays = view === Views.WEEK ? 7 : 1;
+    const timerId = window.setTimeout(() => {
+      const targets = [
+        new Date(date.getFullYear(), date.getMonth(), date.getDate() + stepDays),
+        new Date(date.getFullYear(), date.getMonth(), date.getDate() - stepDays),
+      ];
+      targets.forEach((targetDate) => {
+        const { startIso, endIso } = computeDateBounds(targetDate, view);
+        const key = `${view}|${startIso}|${endIso}`;
+        if (adminRangeCacheRef.current.has(key)) return;
+        fetch(`/api/shifts?start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}&lite=1`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!Array.isArray(data)) return;
+            adminRangeCacheRef.current.set(key, mapRawShiftsToEvents(data));
+          })
+          .catch(() => {});
+      });
+    }, 750);
+
+    return () => window.clearTimeout(timerId);
+  }, [token, user?.role, isKeepAliveVisible, date, view, computeDateBounds, mapRawShiftsToEvents]);
 
   useEffect(() => {
     const handleSyncComplete = () => {
-      fetchData();
+      fetchShifts({ invalidateCache: true });
     };
     const handleTabActivated = () => {
       requestAnimationFrame(() => {
         window.dispatchEvent(new Event('resize'));
       });
-      fetchData();
+      // Only refresh shifts silently when switching back to Roster tab (keep directory cached)
+      fetchShifts();
     };
   
     window.addEventListener('offline-sync-completed', handleSyncComplete);
@@ -551,7 +679,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       window.removeEventListener('offline-sync-completed', handleSyncComplete);
       window.removeEventListener('roster-tab-activated', handleTabActivated);
     };
-  }, [fetchData]);
+  }, [fetchShifts]);
 
   // Helper to find outstanding shifts for staff users
   const getOutstandingShift = React.useCallback(() => {
@@ -622,7 +750,43 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
     return new Set<number>(visibleClientList.map((c: any) => Number(c.id)));
   }, [coordinatorFilter, visibleClientList]);
 
-  const filteredEvents = events.filter(e => {
+  // O(1) lookup maps for rendering shift cards, Agenda rows, and holiday day cells
+  const serviceByIdMap = React.useMemo(() => {
+    const map = new Map<string, any>();
+    for (const s of servicesList) {
+      map.set(String(s.id), s);
+    }
+    return map;
+  }, [servicesList]);
+
+  const clientByIdMap = React.useMemo(() => {
+    const map = new Map<string, any>();
+    for (const c of clientList) {
+      map.set(String(c.id), c);
+    }
+    return map;
+  }, [clientList]);
+
+  const staffByIdMap = React.useMemo(() => {
+    const map = new Map<string, any>();
+    for (const s of staffList) {
+      map.set(String(s.id), s);
+    }
+    return map;
+  }, [staffList]);
+
+  const holidayByDateMap = React.useMemo(() => {
+    const map = new Map<string, any>();
+    for (const h of holidays) {
+      if (h?.date) {
+        const key = String(h.date).slice(0, 10);
+        if (!map.has(key)) map.set(key, h);
+      }
+    }
+    return map;
+  }, [holidays]);
+
+  const filteredEvents = React.useMemo(() => events.filter(e => {
     // Only apply coordinator/client/staff filters if user is ADMIN (since staff don't have the UI to clear them)
     if (user?.role === 'ADMIN') {
       if (coordinatorClientIdsSet !== null) {
@@ -668,7 +832,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
     }
 
     return true;
-  });
+  }), [events, user?.role, user?.id, coordinatorClientIdsSet, selectedClientIds, selectedStaffIds]);
 
   const onEventResize: withDragAndDropProps['onEventResize'] = async (data) => {
     const { event, start, end } = data;
@@ -916,7 +1080,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       const startIso = rangeStart.toISOString();
       const endIso = rangeEnd.toISOString();
       
-      const shiftsRes = await fetch(`/api/shifts?start=${startIso}&end=${endIso}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+      const shiftsRes = await fetch(`/api/shifts?start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}&lite=1`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
       
       let inRangeShifts: any[] = [];
       if (shiftsRes.ok) {
@@ -1091,7 +1255,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
     if (event.isRespiteWrapper) return 'Respite';
     if (Array.isArray(event.servicesData) && event.servicesData.length > 0) {
       const resolveSdName = (sd: any) => {
-        const srv = servicesList.find((s: any) => String(s.id) === String(sd?.serviceId));
+        const srv = serviceByIdMap.get(String(sd?.serviceId));
         let name = srv ? srv.name : (sd?.serviceName || sd?.customName || sd?.name || '');
         if (!name || name === 'Unknown Service') {
           if (String(sd?.serviceId).toLowerCase().includes('orientation')) {
@@ -1117,7 +1281,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       if (chosenName) return chosenName;
     }
     return String(event.serviceName || '');
-  }, [servicesList]);
+  }, [serviceByIdMap]);
 
   const getServiceCardBackgroundImage = useCallback((serviceName?: string): string => {
     const s = (serviceName || '').toLowerCase();
@@ -2004,19 +2168,19 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       })();
 
       // Funding stream badge (NDIS or HCP)
-      const clientObj = clientList.find((c: any) => c.id === event.clientId || String(c.id) === String(event.clientId));
+      const clientObj = clientByIdMap.get(String(event.clientId));
       const rawFunding = event.fundingType || clientObj?.funding_type || clientObj?.fundingType || 'NDIS';
       const isHCP = rawFunding === 'HCP' || rawFunding === 'HOME_CARE' || rawFunding === 'Home Care';
       const fundingBadgeLabel = isHCP ? 'HCP' : (rawFunding === 'NDIS' ? 'NDIS' : rawFunding);
 
       // Assigned staff & position
-      const staffObj = staffList.find((s: any) => s.id === event.staffId || String(s.id) === String(event.staffId));
+      const staffObj = staffByIdMap.get(String(event.staffId));
       const staffPosition = staffObj?.primary_position || (staffObj?.role === 'ADMIN' ? 'Administrator' : (event.staffId ? 'Support Worker' : ''));
 
       // Distance, travel time, and ABT calculation for Agenda card
       const shiftServiceItems = Array.isArray(event.servicesData) ? event.servicesData : [];
       const resolveServiceName = (sd: any) => {
-        const srv = servicesList.find((s: any) => String(s.id) === String(sd?.serviceId));
+        const srv = serviceByIdMap.get(String(sd?.serviceId));
         return String(srv?.name || sd?.serviceName || sd?.customName || sd?.name || '').toLowerCase();
       };
       const hasProviderTravelService = isHCP || shiftServiceItems.some((sd: any) => {
@@ -2251,7 +2415,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
                     <>
                       {(() => {
                         const firstSd = event.servicesData[0];
-                        const srv = servicesList.find((s: any) => String(s.id) === String(firstSd.serviceId));
+                        const srv = serviceByIdMap.get(String(firstSd.serviceId));
                         let srvName = srv ? srv.name : (firstSd.serviceName || event.serviceName || 'Service');
                         if (!srvName || srvName === 'Unknown Service') {
                           if (String(firstSd.serviceId).toLowerCase().includes('orientation')) {
@@ -2380,7 +2544,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
 
     const MonthDateHeader = ({ date, label }: any) => {
       const dateStr = format(date, 'yyyy-MM-dd');
-      const holiday = holidays.find(h => h.date.startsWith(dateStr));
+      const holiday = holidayByDateMap.get(dateStr);
       return (
         <div className="flex flex-col items-end pr-1 pt-1 h-full pointer-events-none">
           <span className="text-zinc-300 text-xs font-semibold">{label}</span>
@@ -2391,7 +2555,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
 
     const WeekHeader = ({ date, label }: any) => {
       const dateStr = format(date, 'yyyy-MM-dd');
-      const holiday = holidays.find(h => h.date.startsWith(dateStr));
+      const holiday = holidayByDateMap.get(dateStr);
       return (
         <div className="flex flex-col items-center py-1">
           <span className="text-xs font-semibold">{label}</span>
@@ -2500,12 +2664,11 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
         date: AgendaDate,
       }
     };
-  }, [multiSelectMode, holidays, servicesList, staffList, clientList, isMobileOrTablet, user?.role, navigate]);
+  }, [multiSelectMode, holidayByDateMap, serviceByIdMap, staffByIdMap, clientByIdMap, isMobileOrTablet, user?.role, navigate]);
 
-  const customDayPropGetter = (date: Date) => {
+  const customDayPropGetter = useCallback((date: Date) => {
     const dateStr = format(date, 'yyyy-MM-dd');
-    const isHoliday = holidays.some(h => h.date.startsWith(dateStr));
-    if (isHoliday) {
+    if (holidayByDateMap.has(dateStr)) {
       return {
         className: 'bg-amber-500/5',
         style: {
@@ -2514,23 +2677,25 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       };
     }
     return {};
-  };
+  }, [holidayByDateMap]);
 
-  const resources = groupBy === 'STAFF' 
-    ? (staffList.length > 0 ? staffList.map(s => ({
-        id: s.id,
-        title: `${s.first_name || s.firstName} ${s.last_name || s.lastName}`
-      })) : undefined)
-    : (clientList.length > 0 ? clientList.map(c => ({
-        id: c.id,
-        title: `${c.first_name || c.firstName} ${c.last_name || c.lastName}`
-      })) : undefined);
+  const resources = React.useMemo(() => (
+    groupBy === 'STAFF'
+      ? (staffList.length > 0 ? staffList.map(s => ({
+          id: s.id,
+          title: `${s.first_name || s.firstName} ${s.last_name || s.lastName}`
+        })) : undefined)
+      : (clientList.length > 0 ? clientList.map(c => ({
+          id: c.id,
+          title: `${c.first_name || c.firstName} ${c.last_name || c.lastName}`
+        })) : undefined)
+  ), [groupBy, staffList, clientList]);
 
-  // Update resourceIdAccessor based on grouping
-  const mappedEvents = filteredEvents.map(e => ({
+  // Update resourceIdAccessor based on grouping (memoized to prevent full calendar re-diff on dropdown/UI toggles)
+  const mappedEvents = React.useMemo(() => filteredEvents.map(e => ({
     ...e,
     resourceId: groupBy === 'STAFF' ? e.staffId : e.clientId
-  }));
+  })), [filteredEvents, groupBy]);
 
   const calendarContainerRef = React.useRef<HTMLDivElement>(null);
 
@@ -3108,48 +3273,76 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       </div>
       </RosterVisibilityContext.Provider>
 
-      <AddShiftModal 
-        isOpen={isShiftModalOpen}
-        onClose={() => setIsShiftModalOpen(false)}
-        onSave={fetchData}
-        staffList={staffList}
-        clientList={clientList}
-        servicesList={servicesList}
-        initialData={initialShiftData}
-        holidays={holidays}
-      />
+      <React.Suspense fallback={null}>
+        {isShiftModalOpen && (
+          <AddShiftModal
+            isOpen={isShiftModalOpen}
+            onClose={() => setIsShiftModalOpen(false)}
+            onSave={fetchData}
+            staffList={staffList}
+            clientList={clientList}
+            servicesList={servicesList}
+            initialData={initialShiftData}
+            holidays={holidays}
+          />
+        )}
 
-      <ShiftDetailsModal
-        isOpen={isDetailsModalOpen && user?.role === 'ADMIN'}
-        onClose={() => setIsDetailsModalOpen(false)}
-        onSave={fetchData}
-        shift={selectedShift}
-        servicesList={servicesList}
-        holidays={holidays}
-        onCopy={(shift) => setCopiedShift(shift)}
-        onEdit={(shift) => {
-          setInitialShiftData({
-            id: shift.id,
-            staffId: shift.staffId?.toString(),
-            clientId: shift.clientId?.toString(),
-            serviceId: shift.serviceId?.toString(),
-            startDate: new Date(shift.start).toLocaleDateString('en-CA'),
-            endDate: new Date(shift.end).toLocaleDateString('en-CA'),
-            date: new Date(shift.start).toLocaleDateString('en-CA'),
-            startTime: new Date(shift.start).toTimeString().slice(0, 5),
-            endTime: new Date(shift.end).toTimeString().slice(0, 5),
-            servicesData: shift.servicesData,
-            status: shift.status,
-            notes: shift.notes,
-            progressNote: shift.progressNote,
-            abtKm: shift.abtKm,
-            startOdometer: shift.startOdometer,
-            endOdometer: shift.endOdometer,
-            isHistorical: shift.isHistorical,
-          });
-          setIsShiftModalOpen(true);
-        }}
-      />
+        {isDetailsModalOpen && user?.role === 'ADMIN' && (
+          <ShiftDetailsModal
+            isOpen={isDetailsModalOpen && user?.role === 'ADMIN'}
+            onClose={() => setIsDetailsModalOpen(false)}
+            onSave={fetchData}
+            shift={selectedShift}
+            servicesList={servicesList}
+            holidays={holidays}
+            onCopy={(shift) => setCopiedShift(shift)}
+            onEdit={(shift) => {
+              setInitialShiftData({
+                id: shift.id,
+                staffId: shift.staffId?.toString(),
+                clientId: shift.clientId?.toString(),
+                serviceId: shift.serviceId?.toString(),
+                startDate: new Date(shift.start).toLocaleDateString('en-CA'),
+                endDate: new Date(shift.end).toLocaleDateString('en-CA'),
+                date: new Date(shift.start).toLocaleDateString('en-CA'),
+                startTime: new Date(shift.start).toTimeString().slice(0, 5),
+                endTime: new Date(shift.end).toTimeString().slice(0, 5),
+                servicesData: shift.servicesData,
+                status: shift.status,
+                notes: shift.notes,
+                progressNote: shift.progressNote,
+                abtKm: shift.abtKm,
+                startOdometer: shift.startOdometer,
+                endOdometer: shift.endOdometer,
+                isHistorical: shift.isHistorical,
+              });
+              setIsShiftModalOpen(true);
+            }}
+          />
+        )}
+
+        {isPrintModalOpen && (
+          <PrintRosterModal
+            isOpen={isPrintModalOpen}
+            onClose={() => setIsPrintModalOpen(false)}
+            currentDate={date}
+            invoicingStartDay={settings?.invoicingStartDay}
+            activeFilterDescription={activeFilterDescription}
+            onPrint={handlePrintPdfWithOptions}
+          />
+        )}
+
+        {rosterBuilderClient && (
+          <ClientRosterModal
+            isOpen={Boolean(rosterBuilderClient)}
+            onClose={() => {
+              setRosterBuilderClient(null);
+              fetchData();
+            }}
+            client={rosterBuilderClient}
+          />
+        )}
+      </React.Suspense>
 
       {user?.role !== 'ADMIN' && selectedShift && (
         <ActiveShiftModal
@@ -3162,24 +3355,6 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
           clientList={clientList}
         />
       )}
-
-      <PrintRosterModal
-        isOpen={isPrintModalOpen}
-        onClose={() => setIsPrintModalOpen(false)}
-        currentDate={date}
-        invoicingStartDay={settings?.invoicingStartDay}
-        activeFilterDescription={activeFilterDescription}
-        onPrint={handlePrintPdfWithOptions}
-      />
-
-      <ClientRosterModal
-        isOpen={Boolean(rosterBuilderClient)}
-        onClose={() => {
-          setRosterBuilderClient(null);
-          fetchData();
-        }}
-        client={rosterBuilderClient}
-      />
     </div>
   );
 }

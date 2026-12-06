@@ -90,6 +90,45 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
   const [savedTransportRouteLog, setSavedTransportRouteLog] = useState<string | null>(null);
   const [savingTravelSection, setSavingTravelSection] = useState(false);
   const [previewOdometerPhoto, setPreviewOdometerPhoto] = useState<{ url: string; label: string } | null>(null);
+  const [loadedOdometerPhotos, setLoadedOdometerPhotos] = useState<{ start: string | null; end: string | null; loaded: boolean }>({
+    start: shift?.startOdometerPhoto || null,
+    end: shift?.endOdometerPhoto || null,
+    loaded: Boolean(shift?.startOdometerPhoto || shift?.endOdometerPhoto),
+  });
+  const [loadingOdometerPhotos, setLoadingOdometerPhotos] = useState(false);
+
+  useEffect(() => {
+    setLoadedOdometerPhotos({
+      start: shift?.startOdometerPhoto || null,
+      end: shift?.endOdometerPhoto || null,
+      loaded: Boolean(shift?.startOdometerPhoto || shift?.endOdometerPhoto),
+    });
+    setLoadingOdometerPhotos(false);
+  }, [shift?.id, shift?.startOdometerPhoto, shift?.endOdometerPhoto]);
+
+  const loadOdometerPhotosIfNeeded = async () => {
+    if (!shift?.id || !token || loadedOdometerPhotos.loaded || loadingOdometerPhotos) return;
+    if (!shift.hasStartOdometerPhoto && !shift.hasEndOdometerPhoto) return;
+    setLoadingOdometerPhotos(true);
+    try {
+      const res = await fetch(`/api/shifts/${shift.id}/odometer-photos`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setLoadedOdometerPhotos({
+          start: data.odometer_start_photo || null,
+          end: data.odometer_end_photo || null,
+          loaded: true,
+        });
+      }
+    } catch (err) {
+      console.error('Failed to load odometer photos on demand:', err);
+    } finally {
+      setLoadingOdometerPhotos(false);
+    }
+  };
 
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
@@ -1571,9 +1610,12 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                                 const hasStartOdo = rawStartOdo !== null && !Number.isNaN(rawStartOdo);
                                 const hasEndOdo = rawEndOdo !== null && !Number.isNaN(rawEndOdo);
                                 const odoDiff = hasStartOdo && hasEndOdo && rawEndOdo >= rawStartOdo ? rawEndOdo - rawStartOdo : null;
-                                const startPhotoUrl = shift.startOdometerPhoto || null;
-                                const endPhotoUrl = shift.endOdometerPhoto || null;
-                                const hasAnyOdoPhoto = Boolean(startPhotoUrl || endPhotoUrl);
+                                const startPhotoUrl = loadedOdometerPhotos.start || shift.startOdometerPhoto || null;
+                                const endPhotoUrl = loadedOdometerPhotos.end || shift.endOdometerPhoto || null;
+                                const hasStartPhotoFlag = Boolean(startPhotoUrl || shift.hasStartOdometerPhoto);
+                                const hasEndPhotoFlag = Boolean(endPhotoUrl || shift.hasEndOdometerPhoto);
+                                const hasAnyOdoPhoto = hasStartPhotoFlag || hasEndPhotoFlag;
+                                const odoPhotoCount = (hasStartPhotoFlag ? 1 : 0) + (hasEndPhotoFlag ? 1 : 0);
 
                                 return (
                                   <>
@@ -1632,13 +1674,20 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
 
                                     {hasAnyOdoPhoto && (
                                       <div className="w-full bg-[#09090b]/90 px-3.5 py-2.5 rounded-xl border border-white/[0.1] shadow-inner">
-                                        <details className="group">
+                                        <details
+                                          className="group"
+                                          onToggle={(e) => {
+                                            if ((e.currentTarget as HTMLDetailsElement).open) {
+                                              loadOdometerPhotosIfNeeded();
+                                            }
+                                          }}
+                                        >
                                           <summary className="text-xs sm:text-sm font-semibold text-zinc-200 cursor-pointer flex items-center hover:text-white transition-colors outline-none list-none py-0.5">
                                             <span className="flex-1 flex items-center gap-2">
                                               <Camera className="w-3.5 h-3.5 text-brand-teal shrink-0" />
                                               <span>View Odometer Photos</span>
                                               <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-brand-teal/15 text-brand-teal border border-brand-teal/30">
-                                                {(startPhotoUrl ? 1 : 0) + (endPhotoUrl ? 1 : 0)}
+                                                {odoPhotoCount}
                                               </span>
                                             </span>
                                             <div className="w-6 h-6 rounded-full bg-zinc-800 flex items-center justify-center shrink-0 group-open:rotate-180 transition-transform">
@@ -1657,7 +1706,12 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                                                   </span>
                                                 )}
                                               </div>
-                                              {startPhotoUrl ? (
+                                              {loadingOdometerPhotos && hasStartPhotoFlag && !startPhotoUrl ? (
+                                                <div className="rounded-lg border border-white/10 bg-zinc-900/40 aspect-video w-full flex items-center justify-center gap-2 text-xs text-zinc-400">
+                                                  <Loader2 className="w-4 h-4 animate-spin text-brand-teal" />
+                                                  <span>Loading photo...</span>
+                                                </div>
+                                              ) : startPhotoUrl ? (
                                                 <button
                                                   type="button"
                                                   onClick={() => setPreviewOdometerPhoto({ url: startPhotoUrl, label: `Start Odometer${hasStartOdo ? ` (${rawStartOdo.toLocaleString()} km)` : ''}` })}
@@ -1666,7 +1720,8 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                                                   <img
                                                     src={startPhotoUrl}
                                                     alt="Start Odometer"
-                                                    className="w-full h-full object-cover group-hover/img:scale-105 transition-transform duration-200"
+                                                    decoding="async"
+                                                    className="w-full h-full object-cover group-hover/img:scale-105 transition-transform duration-200 gpu-media-layer"
                                                   />
                                                   <div className="absolute inset-0 bg-black/40 opacity-0 group-hover/img:opacity-100 transition-opacity flex items-center justify-center">
                                                     <span className="text-[11px] font-bold text-white bg-black/75 px-2.5 py-1 rounded-md border border-white/20">
@@ -1692,7 +1747,12 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                                                   </span>
                                                 )}
                                               </div>
-                                              {endPhotoUrl ? (
+                                              {loadingOdometerPhotos && hasEndPhotoFlag && !endPhotoUrl ? (
+                                                <div className="rounded-lg border border-white/10 bg-zinc-900/40 aspect-video w-full flex items-center justify-center gap-2 text-xs text-zinc-400">
+                                                  <Loader2 className="w-4 h-4 animate-spin text-brand-green" />
+                                                  <span>Loading photo...</span>
+                                                </div>
+                                              ) : endPhotoUrl ? (
                                                 <button
                                                   type="button"
                                                   onClick={() => setPreviewOdometerPhoto({ url: endPhotoUrl, label: `Finish Odometer${hasEndOdo ? ` (${rawEndOdo.toLocaleString()} km)` : ''}` })}
