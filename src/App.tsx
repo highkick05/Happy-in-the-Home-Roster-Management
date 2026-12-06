@@ -830,7 +830,7 @@ function Layout() {
           {/* Admin Keep-Alive Roster: stays mounted in memory for 0ms instant switching while Staff Mobile PWA mounts fresh via Outlet */}
           {isAdmin && hasMountedAdminRoster && (
             <div className={isRosterRoute ? 'flex-1 flex flex-col min-h-0 h-full w-full' : 'hidden print:hidden'}>
-              <RosterCalendar />
+              <RosterCalendar isKeepAliveVisible={isRosterRoute} />
             </div>
           )}
           {!(isAdmin && isRosterRoute) && (

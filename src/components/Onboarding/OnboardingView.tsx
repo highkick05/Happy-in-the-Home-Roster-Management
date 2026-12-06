@@ -3,6 +3,7 @@ import { Upload, CheckCircle2, ChevronDown, ChevronUp, Link as LinkIcon, Downloa
 import { useAuth } from '../../context/AuthContext';
 import CustomDatePicker from '../ui/CustomDatePicker';
 import EditorJSWrapper from '../ProgressNotes/EditorJSWrapper';
+import HardwareVideo from '../ui/HardwareVideo';
 
 type StepType = 'upload' | 'confirm';
 
@@ -693,12 +694,12 @@ export default function OnboardingView({
                   <div>
                     <h4 className="text-xs uppercase text-zinc-500 font-semibold mb-2">Tutorial Video:</h4>
                     <div className="rounded-lg border border-white/[0.08] overflow-hidden bg-black">
-                      <video 
-                        src="/tax_super_tutorial.mp4" 
-                        controls 
-                        autoPlay
+                      <HardwareVideo
+                        src="/tax_super_tutorial.mp4"
+                        controls
+                        active
+                        loop={false}
                         muted
-                        playsInline
                         className="w-full aspect-video"
                         controlsList="nodownload"
                       />
@@ -776,12 +777,13 @@ export default function OnboardingView({
                       }
                     } else if (urlWithoutQuery.match(/\.(mp4|webm|ogg|mov)$/i)) {
                       return (
-                        <video 
-                          src={url} 
-                          controls 
-                          autoPlay={isExpanded}
-                          muted 
-                          className="w-full max-h-[400px] object-contain bg-black" 
+                        <HardwareVideo
+                          src={url}
+                          controls
+                          active={isExpanded}
+                          loop={false}
+                          muted
+                          className="w-full max-h-[400px] object-contain bg-black"
                         />
                       );
                     } else if (urlWithoutQuery.match(/\.(jpeg|jpg|gif|png|webp|svg)$/i)) {
@@ -790,7 +792,9 @@ export default function OnboardingView({
                           <img 
                             src={url} 
                             alt="Attached Media" 
-                            className="max-w-full max-h-[380px] w-auto h-auto object-contain rounded-md" 
+                            loading="lazy"
+                            decoding="async"
+                            className="max-w-full max-h-[380px] w-auto h-auto object-contain rounded-md gpu-media-layer" 
                           />
                         </div>
                       );

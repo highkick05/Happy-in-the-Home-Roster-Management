@@ -520,17 +520,36 @@ input:-webkit-autofill:active {
   }
 }
 
-@keyframes subtle-stripe-slide {
-  from { background-position: 0 0; }
-  to { background-position: 28px 28px; }
+/* GPU Hardware-Accelerated Media & Viewport Containment Utilities */
+.gpu-media-layer {
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  contain: paint;
+}
+
+.agenda-card-virtual {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 108px;
+}
+
+.chat-media-virtual {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
+/* GPU-Composited Unassigned Diagonal Stripes (transform: translate3d instead of CPU background-position) */
+@keyframes subtle-stripe-slide-gpu {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(28px, 28px, 0); }
 }
 
 .unassigned-shift-animated::before {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: -28px;
   pointer-events: none;
-  z-index: 0;
+  z-index: 1;
   background-image: repeating-linear-gradient(
     -45deg,
     rgba(255, 255, 255, 0.22),
@@ -539,16 +558,17 @@ input:-webkit-autofill:active {
     rgba(0, 0, 0, 0.14) 20px
   );
   background-size: 28px 28px;
-  animation: subtle-stripe-slide 2s linear infinite;
+  will-change: transform;
+  animation: subtle-stripe-slide-gpu 2s linear infinite;
 }
 
-/* In-Progress Shift: Warm golden amber with a gentle live amber halo */
-@keyframes in-progress-live-glow {
+/* In-Progress Shift: GPU-Composited Warm Amber Halo (animates opacity only, zero CPU box-shadow repaint) */
+@keyframes in-progress-live-opacity {
   0%, 100% {
-    box-shadow: 0 0 0 1px #d97706, 0 0 6px rgba(245, 158, 11, 0.35);
+    opacity: 0.35;
   }
   50% {
-    box-shadow: 0 0 0 1.5px #f59e0b, 0 0 14px rgba(245, 158, 11, 0.65);
+    opacity: 1;
   }
 }
 
@@ -559,7 +579,20 @@ input:-webkit-autofill:active {
   border-top: 1.5px solid #d97706 !important;
   border-right: 1.5px solid #d97706 !important;
   border-bottom: 1.5px solid #d97706 !important;
-  animation: in-progress-live-glow 2.5s ease-in-out infinite !important;
+  box-shadow: 0 0 0 1px #d97706, 0 0 8px rgba(245, 158, 11, 0.45) !important;
+}
+
+.in-progress-shift-animated::after,
+.rbc-event.in-progress-shift-animated::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 3;
+  box-shadow: inset 0 0 0 2px rgba(251, 191, 36, 0.9), inset 0 0 14px rgba(245, 158, 11, 0.55);
+  will-change: opacity;
+  animation: in-progress-live-opacity 2.5s ease-in-out infinite;
 }
 
 .in-progress-agenda-item {
@@ -573,6 +606,16 @@ input:-webkit-autofill:active {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .unassigned-shift-animated::before,
+  .in-progress-shift-animated::after,
+  .rbc-event.in-progress-shift-animated::after,
+  .mag-anim-0,
+  .mag-anim-1,
+  .mag-anim-2,
+  .mag-anim-3,
+  .mag-anim-4 {
+    animation: none !important;
+  }
   .in-progress-shift-animated,
   .rbc-event.in-progress-shift-animated {
     animation: none !important;
@@ -853,6 +896,8 @@ it might be cut off if padding is not sufficient */
   z-index: 1;
   isolation: isolate !important;
   overflow: hidden !important;
+  contain: layout paint;
+  transform: translate3d(0, 0, 0);
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -863,7 +908,7 @@ it might be cut off if padding is not sufficient */
 .rbc-time-view .rbc-event:hover,
 .rbc-month-view .rbc-event:hover {
   z-index: 30 !important;
-  transform: translateY(-1px);
+  transform: translate3d(0, -1px, 0);
   box-shadow: 0 8px 18px rgba(0, 0, 0, 0.72), 0 2px 6px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
 }
 
@@ -877,9 +922,8 @@ it might be cut off if padding is not sufficient */
   margin: 2px 0 1px 4px !important;
   padding: 1px 5px !important;
   border-radius: 4px !important;
-  background: rgba(255, 255, 255, 0.65) !important;
-  backdrop-filter: blur(2px);
-  border: 1px solid rgba(255, 255, 255, 0.5) !important;
+  background: rgba(255, 255, 255, 0.85) !important;
+  border: 1px solid rgba(255, 255, 255, 0.7) !important;
   color: #000000 !important;
   text-transform: uppercase !important;
   text-shadow: 0 1px 1px rgba(255, 255, 255, 0.85) !important;
@@ -1048,41 +1092,37 @@ it might be cut off if padding is not sufficient */
 @keyframes magColorFlowContinuous {
   0% {
     background-position: 0% 50%;
-    filter: drop-shadow(0 0 8px rgba(33, 139, 159, 0.35));
   }
   50% {
     background-position: 100% 50%;
-    filter: drop-shadow(0 0 12px rgba(137, 197, 64, 0.45));
   }
   100% {
     background-position: 200% 50%;
-    filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.35));
   }
 }
 
 @keyframes magColorFlowReverse {
   0% {
     background-position: 200% 50%;
-    filter: drop-shadow(0 0 8px rgba(137, 197, 64, 0.35));
   }
   50% {
     background-position: 100% 50%;
-    filter: drop-shadow(0 0 12px rgba(56, 189, 248, 0.45));
   }
   100% {
     background-position: 0% 50%;
-    filter: drop-shadow(0 0 8px rgba(33, 139, 159, 0.35));
   }
 }
 
 .mag-anim-0,
 .mag-anim-1,
 .mag-anim-2 {
-  animation: magColorFlowContinuous 6s linear infinite;
+  transform: translate3d(0, 1px, 0);
+  animation: magColorFlowContinuous 8s linear infinite;
 }
 
 .mag-anim-3,
 .mag-anim-4 {
-  animation: magColorFlowReverse 6s linear infinite;
+  transform: translate3d(0, 1px, 0);
+  animation: magColorFlowReverse 8s linear infinite;
 }
 

@@ -3,6 +3,7 @@ import { X, Play, StopCircle, MapPin, Plus, Trash2, Info, Camera, RotateCcw, Che
 import { useAuth } from '../../context/AuthContext';
 import { ShiftEvent } from './types';
 import { extractPlainNoteText } from './ShiftDetailsModal';
+import { captureVideoFrameToDataUrl } from '../../utils/gpuMedia';
 
 const ABT_HIGH_KM_THRESHOLD = 500;
 
@@ -106,7 +107,14 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
   const startCamera = async () => {
     setShowCamera(true);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: 'environment',
+          width: { ideal: 1280 },
+          height: { ideal: 960 },
+        },
+        audio: false,
+      });
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
@@ -117,18 +125,29 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
     }
   };
 
-  const takePhoto = () => {
-    if (videoRef.current && canvasRef.current) {
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-        setOdometerPhoto(dataUrl);
-        stopCamera();
+  const takePhoto = async () => {
+    if (!videoRef.current) return;
+    try {
+      const dataUrl = await captureVideoFrameToDataUrl(videoRef.current, {
+        maxWidth: 1280,
+        maxHeight: 960,
+        quality: 0.8,
+      });
+      setOdometerPhoto(dataUrl);
+      stopCamera();
+    } catch (err) {
+      console.error('Error capturing odometer photo:', err);
+      if (videoRef.current && canvasRef.current) {
+        const video = videoRef.current;
+        const canvas = canvasRef.current;
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          setOdometerPhoto(canvas.toDataURL('image/jpeg', 0.8));
+          stopCamera();
+        }
       }
     }
   };
@@ -1354,8 +1373,11 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                             <video 
                               ref={videoRef} 
                               autoPlay 
+                              muted
                               playsInline 
-                              className="w-full h-full object-cover"
+                              disablePictureInPicture
+                              disableRemotePlayback
+                              className="w-full h-full object-cover gpu-media-layer"
                             />
                             <canvas ref={canvasRef} className="hidden" />
                             <div className="absolute bottom-10 left-0 right-0 flex justify-center space-x-8">
@@ -2072,8 +2094,11 @@ export default function ActiveShiftModal({ isOpen, onClose, onSave, shift, servi
                             <video 
                               ref={videoRef} 
                               autoPlay 
+                              muted
                               playsInline 
-                              className="w-full h-full object-cover"
+                              disablePictureInPicture
+                              disableRemotePlayback
+                              className="w-full h-full object-cover gpu-media-layer"
                             />
                             <canvas ref={canvasRef} className="hidden" />
                             <div className="absolute bottom-10 left-0 right-0 flex justify-center space-x-8">

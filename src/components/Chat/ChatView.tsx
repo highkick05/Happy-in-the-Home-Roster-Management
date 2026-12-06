@@ -10,6 +10,8 @@ import data from '@emoji-mart/data';
 import Picker from '@emoji-mart/react';
 import { Grid } from '@giphy/react-components';
 import { GiphyFetch } from '@giphy/js-fetch-api';
+import HardwareVideo from '../ui/HardwareVideo';
+import { observeViewportVisibility } from '../../utils/gpuMedia';
 
 interface ChatMessage {
   id: number;
@@ -118,8 +120,18 @@ function ChatVideoPlayer({ url, fileName, onExpand, onLoaded }: ChatVideoPlayerP
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    return observeViewportVisibility(el, (visible) => {
+      if (!visible && !el.paused) {
+        el.pause();
+      }
+    });
+  }, []);
+
   return (
-    <div className="relative group/player rounded-lg overflow-hidden bg-black/70 border border-white/10 my-1.5 max-w-full sm:max-w-[380px] md:max-w-[440px] shadow-lg">
+    <div className="chat-media-virtual relative group/player rounded-lg overflow-hidden bg-black/70 border border-white/10 my-1.5 max-w-full sm:max-w-[380px] md:max-w-[440px] shadow-lg">
       {/* Top Bar with filename and action buttons */}
       <div className="flex items-center justify-between px-3 py-1.5 bg-gradient-to-b from-black/80 to-transparent absolute top-0 left-0 right-0 z-20 pointer-events-auto">
         <div className="flex items-center space-x-1.5 min-w-0 pr-2">
@@ -183,8 +195,9 @@ function ChatVideoPlayer({ url, fileName, onExpand, onLoaded }: ChatVideoPlayerP
               src={url}
               controls
               playsInline
+              disableRemotePlayback
               preload="metadata"
-              className="w-full h-full object-contain"
+              className="w-full h-full object-contain gpu-media-layer"
               onPlay={() => setIsPlaying(true)}
               onPause={() => setIsPlaying(false)}
               onEnded={() => setIsPlaying(false)}
@@ -1232,17 +1245,17 @@ export default function ChatView({ isMini = false }: { isMini?: boolean }) {
                 ? `${settings.chatBackgroundImage}${settings.chatBackgroundImage.includes('?') ? '&' : '?'}token=${token}`
                 : settings.chatBackgroundImage;
               return settings.chatBackgroundImage.match(/\.(mp4|webm|ogg)$/i) ? (
-                <video 
-                  src={srcWithToken} 
-                  className="w-full h-full object-cover" 
-                  autoPlay loop muted playsInline 
+                <HardwareVideo
+                  src={srcWithToken}
+                  className="w-full h-full object-cover"
                   style={{ opacity: (parseInt(settings.chatBackgroundOpacity || '100') / 100) }}
                 />
               ) : (
                 <img 
                   src={srcWithToken} 
                   alt="Chat Background" 
-                  className="w-full h-full object-cover"
+                  decoding="async"
+                  className="w-full h-full object-cover gpu-media-layer"
                   style={{ opacity: (parseInt(settings.chatBackgroundOpacity || '100') / 100) }}
                 />
               );
@@ -1883,13 +1896,14 @@ export default function ChatView({ isMini = false }: { isMini?: boolean }) {
                   controls
                   autoPlay
                   playsInline
-                  className="max-w-full max-h-[75vh] rounded-lg shadow-2xl bg-black"
+                  disableRemotePlayback
+                  className="max-w-full max-h-[75vh] rounded-lg shadow-2xl bg-black gpu-media-layer"
                 >
                   Your browser does not support HTML5 video playback.
                 </video>
               </div>
             ) : previewFile.type?.startsWith('image/') ? (
-              <img src={`${previewFile.url}&token=${token}`} alt={previewFile.name} className="max-w-full max-h-full object-contain drop-shadow-2xl rounded" />
+              <img src={`${previewFile.url}&token=${token}`} alt={previewFile.name} decoding="async" className="max-w-full max-h-full object-contain drop-shadow-2xl rounded gpu-media-layer" />
             ) : (
               <iframe src={`${previewFile.url}&token=${token}`} title={previewFile.name} className="w-full h-full bg-white rounded-lg shadow-2xl" />
             )}

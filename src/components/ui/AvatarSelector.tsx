@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Camera, Upload, RotateCw, X, Check, Loader2, Sparkles } from 'lucide-react';
 import { getAvatarUrl } from '../../utils/avatar';
+import { captureVideoFrameToDataUrl, processImageFileToSquareBlob } from '../../utils/gpuMedia';
 
 interface AvatarSelectorProps {
   value: string;
@@ -82,46 +83,9 @@ export default function AvatarSelector({
   const nativeCameraInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
-  // Helper to process an image file to a 512x512 square JPEG blob
+  // Helper to process an image file to a 512x512 square JPEG blob off the main thread
   const processImageFile = (file: File): Promise<Blob> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
-          try {
-            const canvas = document.createElement('canvas');
-            const size = 512;
-            canvas.width = size;
-            canvas.height = size;
-            const ctx = canvas.getContext('2d');
-            if (!ctx) {
-              return reject(new Error('Canvas context not available'));
-            }
-
-            const minDim = Math.min(img.width, img.height);
-            const startX = (img.width - minDim) / 2;
-            const startY = (img.height - minDim) / 2;
-
-            ctx.drawImage(img, startX, startY, minDim, minDim, 0, 0, size, size);
-            canvas.toBlob(
-              (blob) => {
-                if (blob) resolve(blob);
-                else reject(new Error('Failed to create image blob'));
-              },
-              'image/jpeg',
-              0.88
-            );
-          } catch (err) {
-            reject(err);
-          }
-        };
-        img.onerror = () => reject(new Error('Failed to read image'));
-        img.src = e.target?.result as string;
-      };
-      reader.onerror = () => reject(new Error('Failed to read file'));
-      reader.readAsDataURL(file);
-    });
+    return processImageFileToSquareBlob(file, 512, 0.88);
   };
 
   // Upload Blob to backend
@@ -239,31 +203,21 @@ export default function AvatarSelector({
     startCamera(newFacing);
   };
 
-  // Capture still from video stream
-  const handleCaptureSnapshot = () => {
+  // Capture still from video stream using GPU-assisted OffscreenCanvas encoding
+  const handleCaptureSnapshot = async () => {
     if (!videoRef.current) return;
-    const video = videoRef.current;
-    const canvas = document.createElement('canvas');
-    const size = 512;
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const minDim = Math.min(video.videoWidth || 480, video.videoHeight || 480);
-    const startX = ((video.videoWidth || 480) - minDim) / 2;
-    const startY = ((video.videoHeight || 480) - minDim) / 2;
-
-    // Flip horizontally if user-facing camera for natural selfie orientation
-    if (cameraFacing === 'user') {
-      ctx.translate(size, 0);
-      ctx.scale(-1, 1);
+    try {
+      const dataUrl = await captureVideoFrameToDataUrl(videoRef.current, {
+        squareSize: 512,
+        mirrorHorizontal: cameraFacing === 'user',
+        quality: 0.9,
+      });
+      setCapturedPhotoUrl(dataUrl);
+      stopCamera();
+    } catch (err) {
+      console.error('Error capturing avatar snapshot:', err);
+      setCameraError('Unable to capture snapshot. Please try again.');
     }
-
-    ctx.drawImage(video, startX, startY, minDim, minDim, 0, 0, size, size);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
-    setCapturedPhotoUrl(dataUrl);
-    stopCamera();
   };
 
   // Confirm photo captured from live camera

@@ -53,6 +53,25 @@ const locales = {
 
 import { ShiftEvent } from "./types";
 import CustomAgenda from './CustomAgenda';
+import HardwareVideo from '../ui/HardwareVideo';
+import { preloadAndDecodeImages } from '../../utils/gpuMedia';
+
+const SERVICE_CARD_PRELOAD_IMAGES = [
+  showerRunningImg,
+  broomSweepingImg,
+  shoppingGroceriesImg,
+  communitySocialImg,
+  clinicalNursingImg,
+  carDrivingImg,
+  mealPrepImg,
+  respiteBedroomImg,
+  gardeningImg,
+  trainingImg,
+  medicationPillsImg,
+  carChatImg,
+];
+
+const RosterVisibilityContext = React.createContext<boolean>(true);
 
 const DAYS_OF_WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -128,8 +147,13 @@ const AnimatedBroomIcon = ({ className = "w-3.5 h-3.5 text-amber-300" }: { class
   </svg>
 );
 
-export default function RosterCalendar() {
+export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAliveVisible?: boolean } = {}) {
   const { token, user, settings } = useAuth();
+
+  // Warm GPU texture cache for shared service card posters once during browser idle time
+  useEffect(() => {
+    preloadAndDecodeImages(SERVICE_CARD_PRELOAD_IMAGES);
+  }, []);
 
   const localizer = React.useMemo(() => {
     const startDayStr = settings?.invoicingStartDay || 'Monday';
@@ -1424,9 +1448,6 @@ export default function RosterCalendar() {
     const isInProgress = event.status === 'IN_PROGRESS';
     const isUnassigned = !event.staffId && !event.isRespiteWrapper;
     const clientBorderColor = getClientBorderColor(event);
-    const resolvedServiceName = resolvePrimaryShiftServiceName(event);
-    const serviceBgUrl = getServiceCardBackgroundImage(resolvedServiceName);
-    const statusGradient = getShiftStatusGradient(event);
 
     let backgroundColor: string | undefined = '#0ea5e9'; // brand-blue
     let outerBorder = isSelected ? '2px solid white' : '1.5px solid #0B0E14';
@@ -1473,10 +1494,6 @@ export default function RosterCalendar() {
       className,
       style: {
         backgroundColor,
-        backgroundImage: `${statusGradient}, url("${serviceBgUrl}")`,
-        backgroundSize: 'cover',
-        backgroundPosition: serviceBgUrl === showerRunningImg ? 'center 32%' : 'center 42%',
-        backgroundRepeat: 'no-repeat',
         borderRadius: '6px',
         opacity: 1,
         color: textColor,
@@ -1504,11 +1521,14 @@ export default function RosterCalendar() {
   const calendarComponents = React.useMemo(() => {
     const CustomEvent = ({ event, title }: any) => {
       const timerRef = React.useRef<any>(null);
+      const hoverIntentRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
       const [isCardHovered, setIsCardHovered] = React.useState(false);
+      const isRosterVisible = React.useContext(RosterVisibilityContext);
       
       React.useEffect(() => {
         return () => {
           if (timerRef.current) clearTimeout(timerRef.current);
+          if (hoverIntentRef.current) clearTimeout(hoverIntentRef.current);
         };
       }, []);
 
@@ -1555,7 +1575,7 @@ export default function RosterCalendar() {
       const serviceVideoUrl = getServiceCardBackgroundVideo(resolvedServiceName);
       const statusGradient = getShiftStatusGradient(event);
       const shouldPlayVideo = Boolean(
-        event.status === 'IN_PROGRESS' || (!isMobileOrTablet && isCardHovered)
+        isRosterVisible && (event.status === 'IN_PROGRESS' || (!isMobileOrTablet && isCardHovered))
       );
 
       return (
@@ -1565,41 +1585,41 @@ export default function RosterCalendar() {
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
           onMouseEnter={() => {
-            if (!isMobileOrTablet) setIsCardHovered(true);
+            if (!isMobileOrTablet) {
+              if (hoverIntentRef.current) clearTimeout(hoverIntentRef.current);
+              hoverIntentRef.current = setTimeout(() => setIsCardHovered(true), 100);
+            }
           }}
           onMouseLeave={() => {
             handleMouseUp();
+            if (hoverIntentRef.current) {
+              clearTimeout(hoverIntentRef.current);
+              hoverIntentRef.current = null;
+            }
             if (isCardHovered) setIsCardHovered(false);
           }}
           onTouchStart={handleMouseDown}
           onTouchEnd={handleMouseUp}
         >
-          {/* Poster background by default; decode live MP4 video only on hover (desktop) or LIVE shifts */}
+          {/* Single-pass GPU-promoted background: poster stays visible while hardware video cross-fades cleanly */}
           <div className="absolute inset-0 pointer-events-none overflow-hidden z-0">
-            {shouldPlayVideo ? (
-              <video
+            <img
+              src={serviceBgUrl}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              style={{ objectPosition: serviceBgUrl === showerRunningImg ? 'center 32%' : 'center 42%' }}
+              className="w-full h-full object-cover gpu-media-layer"
+            />
+            {shouldPlayVideo && (
+              <HardwareVideo
                 src={serviceVideoUrl}
                 poster={serviceBgUrl}
-                autoPlay
-                loop
-                muted
-                playsInline
-                preload="metadata"
-                onLoadedMetadata={(e) => {
-                  e.currentTarget.muted = true;
-                  e.currentTarget.play().catch(() => {});
-                }}
+                active={shouldPlayVideo}
+                containerVisible={isRosterVisible}
+                fadeInOnPlay
                 style={{ objectPosition: serviceVideoUrl === showerRunningVideo ? 'center 32%' : 'center center' }}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <img
-                src={serviceBgUrl}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                style={{ objectPosition: serviceBgUrl === showerRunningImg ? 'center 32%' : 'center 42%' }}
-                className="w-full h-full object-cover"
+                className="absolute inset-0 w-full h-full object-cover"
               />
             )}
             <div
@@ -1621,7 +1641,7 @@ export default function RosterCalendar() {
                   navigate(`/clients/${resolvedRosterClient.id}/budget`);
                 }}
                 title={`Open Client Budget — ${ `${resolvedRosterClient.first_name || ''} ${resolvedRosterClient.last_name || ''}`.trim() || 'Client' }`}
-                className="w-[16px] h-[15px] rounded-[4px] bg-white/70 hover:bg-emerald-500 hover:text-black text-slate-900 border border-white/60 hover:border-emerald-500 backdrop-blur-[2px] flex items-center justify-center shadow-xs transition-all duration-150 cursor-pointer active:scale-95"
+                className="w-[16px] h-[15px] rounded-[4px] bg-white/85 hover:bg-emerald-500 hover:text-black text-slate-900 border border-white/75 hover:border-emerald-500 flex items-center justify-center shadow-xs transition-colors duration-150 cursor-pointer active:scale-95"
               >
                 <DollarSign className="w-[10px] h-[10px] stroke-[2.5]" />
               </button>
@@ -1635,7 +1655,7 @@ export default function RosterCalendar() {
                   setRosterBuilderClient(resolvedRosterClient);
                 }}
                 title={`Open Roster Builder Template — ${ `${resolvedRosterClient.first_name || ''} ${resolvedRosterClient.last_name || ''}`.trim() || 'Client' }`}
-                className="w-[16px] h-[15px] rounded-[4px] bg-white/70 hover:bg-brand-teal hover:text-black text-slate-900 border border-white/60 hover:border-brand-teal backdrop-blur-[2px] flex items-center justify-center shadow-xs transition-all duration-150 cursor-pointer active:scale-95"
+                className="w-[16px] h-[15px] rounded-[4px] bg-white/85 hover:bg-brand-teal hover:text-black text-slate-900 border border-white/75 hover:border-brand-teal flex items-center justify-center shadow-xs transition-colors duration-150 cursor-pointer active:scale-95"
               >
                 <CalendarIcon className="w-[10px] h-[10px] stroke-[2.5]" />
               </button>
@@ -1648,7 +1668,7 @@ export default function RosterCalendar() {
             </div>
           )}
           {event.status === 'IN_PROGRESS' && (
-            <span className="inline-flex items-center gap-1 mr-1.5 px-1.5 py-0.5 rounded-full bg-white/75 border border-white/60 shadow-xs relative z-2 select-none shrink-0">
+            <span className="inline-flex items-center gap-1 mr-1.5 px-1.5 py-0.5 rounded-full bg-white/85 border border-white/75 shadow-xs relative z-2 select-none shrink-0">
               <span className="relative flex h-1.5 w-1.5">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-600 opacity-90"></span>
                 <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-rose-600"></span>
@@ -1656,11 +1676,13 @@ export default function RosterCalendar() {
               <span className="text-[9px] font-black tracking-wider text-black uppercase leading-none">LIVE</span>
             </span>
           )}
-          <div className="inline-flex items-center min-w-0 max-w-full relative z-2 px-1.5 py-0.5 rounded-md bg-white/65 backdrop-blur-[2px] border border-white/50 text-black shadow-xs">
+          <div className="inline-flex items-center min-w-0 max-w-full relative z-2 px-1.5 py-0.5 rounded-md bg-white/82 border border-white/70 text-black shadow-xs">
             {clientAvatarUrl ? (
               <img
                 src={clientAvatarUrl}
                 alt=""
+                loading="lazy"
+                decoding="async"
                 className="w-4 h-4 rounded-full object-cover shrink-0 mr-1.5 border border-black/30 bg-[#151515] shadow-xs"
               />
             ) : (
@@ -1918,9 +1940,16 @@ export default function RosterCalendar() {
 
     const AgendaEvent = ({ event }: any) => {
       const [isAgendaHovered, setIsAgendaHovered] = React.useState(false);
+      const agendaHoverRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+      const isRosterVisible = React.useContext(RosterVisibilityContext);
+      React.useEffect(() => {
+        return () => {
+          if (agendaHoverRef.current) clearTimeout(agendaHoverRef.current);
+        };
+      }, []);
       if (!event) return null;
 
-      let containerClass = 'transition-all duration-150 rounded-xl border border-zinc-700/80 p-2.5 sm:p-3 lg:p-3.5 backdrop-blur-md relative overflow-hidden shadow-lg shadow-black/40 hover:shadow-xl hover:border-zinc-500 hover:-translate-y-px ';
+      let containerClass = 'agenda-card-virtual transition-transform duration-150 rounded-xl border border-zinc-700/80 p-2.5 sm:p-3 lg:p-3.5 relative overflow-hidden shadow-lg shadow-black/40 hover:shadow-xl hover:border-zinc-500 hover:-translate-y-px ';
       let badgeLabel = event.status;
       let badgeClass = 'text-zinc-400 bg-zinc-800/80';
       
@@ -2057,20 +2086,27 @@ export default function RosterCalendar() {
       const serviceBgUrl = getServiceCardBackgroundImage(resolvedServiceName);
       const serviceVideoUrl = getServiceCardBackgroundVideo(resolvedServiceName);
       const shouldPlayAgendaVideo = Boolean(
-        isInProgress || (!isMobileOrTablet && isAgendaHovered)
+        isRosterVisible && (isInProgress || (!isMobileOrTablet && isAgendaHovered))
       );
 
       return (
         <div 
           className={`${containerClass} cursor-pointer w-full group relative`}
           onMouseEnter={() => {
-            if (!isMobileOrTablet) setIsAgendaHovered(true);
+            if (!isMobileOrTablet) {
+              if (agendaHoverRef.current) clearTimeout(agendaHoverRef.current);
+              agendaHoverRef.current = setTimeout(() => setIsAgendaHovered(true), 100);
+            }
           }}
           onMouseLeave={() => {
+            if (agendaHoverRef.current) {
+              clearTimeout(agendaHoverRef.current);
+              agendaHoverRef.current = null;
+            }
             if (isAgendaHovered) setIsAgendaHovered(false);
           }}
         >
-          {/* Right-side realistic service background (poster by default; video on desktop hover or LIVE shift) */}
+          {/* Right-side GPU-promoted service background (poster stays visible while hardware video cross-fades cleanly) */}
           <div
             className="absolute inset-y-0 right-0 w-[56%] sm:w-[50%] lg:w-[46%] pointer-events-none z-0 overflow-hidden"
             style={{
@@ -2078,30 +2114,23 @@ export default function RosterCalendar() {
               maskImage: 'linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.35) 22%, rgba(0, 0, 0, 0.85) 52%, black 75%)',
             }}
           >
-            {shouldPlayAgendaVideo ? (
-              <video
+            <img
+              src={serviceBgUrl}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              style={{ objectPosition: serviceBgUrl === showerRunningImg ? 'center 32%' : 'center center' }}
+              className="w-full h-full object-cover opacity-85 group-hover:opacity-95 transition-opacity duration-200 gpu-media-layer"
+            />
+            {shouldPlayAgendaVideo && (
+              <HardwareVideo
                 src={serviceVideoUrl}
                 poster={serviceBgUrl}
-                autoPlay
-                loop
-                muted
-                playsInline
-                preload="metadata"
-                onLoadedMetadata={(e) => {
-                  e.currentTarget.muted = true;
-                  e.currentTarget.play().catch(() => {});
-                }}
+                active={shouldPlayAgendaVideo}
+                containerVisible={isRosterVisible}
+                fadeInOnPlay
                 style={{ objectPosition: serviceVideoUrl === showerRunningVideo ? 'center 32%' : 'center center' }}
-                className="w-full h-full object-cover opacity-85 group-hover:opacity-95 transition-opacity duration-200"
-              />
-            ) : (
-              <img
-                src={serviceBgUrl}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                style={{ objectPosition: serviceBgUrl === showerRunningImg ? 'center 32%' : 'center center' }}
-                className="w-full h-full object-cover opacity-85 group-hover:opacity-95 transition-opacity duration-200"
+                className="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:opacity-95"
               />
             )}
             <div
@@ -2313,7 +2342,7 @@ export default function RosterCalendar() {
 
             {/* Shift status ribbon on the end of the card, spanning the entire height like a vertical ribbon */}
             <div 
-              className="self-stretch -my-2.5 -mr-2.5 sm:-my-3 sm:-mr-3 lg:-my-3.5 lg:-mr-3.5 flex flex-col items-center justify-center shrink-0 px-1.5 sm:px-2 min-w-[30px] sm:min-w-[34px] lg:min-w-[38px] bg-white/80 group-hover:bg-white/90 backdrop-blur-[2px] border-l border-white/60 text-black transition-colors select-none shadow-xs"
+              className="self-stretch -my-2.5 -mr-2.5 sm:-my-3 sm:-mr-3 lg:-my-3.5 lg:-mr-3.5 flex flex-col items-center justify-center shrink-0 px-1.5 sm:px-2 min-w-[30px] sm:min-w-[34px] lg:min-w-[38px] bg-white/88 group-hover:bg-white/95 border-l border-white/70 text-black transition-colors select-none shadow-xs"
             >
               {isInProgress && (
                 <span className="relative flex h-2 w-2 mb-1.5 shrink-0">
@@ -3016,6 +3045,7 @@ export default function RosterCalendar() {
         </div>
       )}
       
+      <RosterVisibilityContext.Provider value={isKeepAliveVisible}>
       <div
         ref={calendarContainerRef}
         style={{ '--rbc-timeslot-height': `${timeslotHeight}px` } as React.CSSProperties}
@@ -3076,6 +3106,7 @@ export default function RosterCalendar() {
           />
         )}
       </div>
+      </RosterVisibilityContext.Provider>
 
       <AddShiftModal 
         isOpen={isShiftModalOpen}
