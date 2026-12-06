@@ -2660,13 +2660,14 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
     if (!tableInfo.some(col => col.name === 'year')) db.exec("ALTER TABLE vehicles ADD COLUMN year TEXT");
     if (!tableInfo.some(col => col.name === 'has_roadside')) db.exec("ALTER TABLE vehicles ADD COLUMN has_roadside INTEGER DEFAULT 0");
 
-    // Performance indexes for Travel Logs & Roster queries
+    // Performance indexes for Travel Logs, Roster & Audit Logs queries
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_shifts_staff_start ON shifts(staff_id, start_time);
       CREATE INDEX IF NOT EXISTS idx_shifts_status_start ON shifts(status, start_time);
       CREATE INDEX IF NOT EXISTS idx_shifts_client_id ON shifts(client_id);
       CREATE INDEX IF NOT EXISTS idx_shifts_vehicle_id ON shifts(vehicle_id);
       CREATE INDEX IF NOT EXISTS idx_vehicles_user_primary ON vehicles(user_id, is_primary);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp DESC);
     `);
 
     // Ensure any staff member with private vehicle(s) has at least one marked is_primary = 1, and backfill unassigned shifts
@@ -9566,6 +9567,149 @@ app.get("/api/health", (req, res) => {
     }
   });
   // --- End Travel Logs API ---
+
+  // --- Lightweight Read-Only Compliance UI Endpoints ---
+  app.get("/api/compliance/ui/matrix", authenticateToken, requireAdmin, (req: any, res: any) => {
+    try {
+      const rawStaffId = typeof req.query.staffId === "string" ? req.query.staffId.trim() : "";
+      const rawClientId = typeof req.query.clientId === "string" ? req.query.clientId.trim() : "";
+      const rawStartDate = typeof req.query.startDate === "string" ? req.query.startDate.trim() : "";
+      const rawEndDate = typeof req.query.endDate === "string" ? req.query.endDate.trim() : "";
+      const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
+
+      let query = `
+        SELECT s.id,
+               s.staff_id,
+               s.client_id,
+               s.service_id,
+               s.start_time,
+               s.end_time,
+               s.actual_start_time,
+               s.actual_finish_time,
+               s.status,
+               s.services_json,
+               s.provider_travel_km,
+               s.provider_travel_minutes,
+               s.abt_km,
+               s.home_care_travel_km,
+               s.transport_route_log,
+               s.odometer_start_reading,
+               s.odometer_end_reading,
+               CASE WHEN s.notes IS NOT NULL AND TRIM(s.notes) != '' THEN 1 ELSE 0 END AS has_notes,
+               CASE WHEN s.odometer_start_photo IS NOT NULL AND s.odometer_start_photo != '' THEN 1 ELSE 0 END AS has_start_photo,
+               CASE WHEN s.odometer_end_photo IS NOT NULL AND s.odometer_end_photo != '' THEN 1 ELSE 0 END AS has_end_photo,
+               u.first_name AS staff_first_name,
+               u.last_name AS staff_last_name,
+               u.address AS origin_address,
+               c.first_name AS client_first_name,
+               c.last_name AS client_last_name,
+               c.address AS destination_address,
+               srv.name AS service_name,
+               srv.code AS service_code,
+               srv.type AS service_type,
+               COALESCE(c.funding_type, 'NDIS') AS funding_type
+        FROM shifts s
+        LEFT JOIN users u ON s.staff_id = u.id
+        LEFT JOIN clients c ON s.client_id = c.id
+        LEFT JOIN services srv ON s.service_id = srv.id
+        WHERE s.status = 'COMPLETED'
+      `;
+      const params: any[] = [];
+
+      if (rawStaffId) {
+        query += " AND s.staff_id = ?";
+        params.push(rawStaffId);
+      }
+      if (rawClientId) {
+        query += " AND s.client_id = ?";
+        params.push(rawClientId);
+      }
+      if (rawStartDate && isoDatePattern.test(rawStartDate)) {
+        query += " AND s.start_time >= ?";
+        params.push(`${rawStartDate}T00:00:00`);
+      }
+      if (rawEndDate && isoDatePattern.test(rawEndDate)) {
+        query += " AND s.end_time <= ?";
+        params.push(`${rawEndDate}T23:59:59`);
+      }
+
+      query += " ORDER BY s.start_time DESC LIMIT 1000";
+
+      const matrix = db.prepare(query).all(...params);
+      res.json(matrix);
+    } catch (err) {
+      logger.error("Failed to fetch lightweight compliance UI matrix", err);
+      res.status(500).json({ error: "Failed to fetch matrix" });
+    }
+  });
+
+  app.get("/api/compliance/ui/logs", authenticateToken, requireAdmin, (req: any, res: any) => {
+    try {
+      const rows = db.prepare(`
+        SELECT al.id,
+               al.timestamp,
+               al.entity_type,
+               al.entity_id,
+               al.old_value,
+               al.new_value,
+               al.changed_by_user_id,
+               u.first_name,
+               u.last_name
+        FROM audit_logs al
+        LEFT JOIN users u ON al.changed_by_user_id = u.id
+        ORDER BY al.timestamp DESC
+        LIMIT 500
+      `).all() as any[];
+
+      const summarizeAuditVal = (key: string, val: any): string => {
+        if (val === null || val === undefined) return "null";
+        const str = typeof val === "string" ? val : JSON.stringify(val);
+        if (
+          key === "odometer_start_photo" ||
+          key === "odometer_end_photo" ||
+          str.startsWith("data:image/")
+        ) {
+          return str ? "[photo]" : "none";
+        }
+        return str.length > 240 ? `${str.slice(0, 240)}...` : str;
+      };
+
+      const lightweightLogs = rows.map((log) => {
+        let delta = "No significant changes";
+        try {
+          const oldV = JSON.parse(log.old_value || "{}");
+          const newV = JSON.parse(log.new_value || "{}");
+          const changedKeys = Object.keys(newV).filter(
+            (k) => newV[k] !== oldV[k] && k !== "actual_finish_time" && k !== "notes"
+          );
+          if (changedKeys.length > 0) {
+            delta = changedKeys
+              .map((k) => `${k}: ${summarizeAuditVal(k, oldV[k])} -> ${summarizeAuditVal(k, newV[k])}`)
+              .join(", ");
+          }
+        } catch (parseErr) {
+          delta = "Record updated";
+        }
+
+        return {
+          id: log.id,
+          timestamp: log.timestamp,
+          entity_type: log.entity_type,
+          entity_id: log.entity_id,
+          changed_by_user_id: log.changed_by_user_id,
+          first_name: log.first_name,
+          last_name: log.last_name,
+          delta,
+        };
+      });
+
+      res.json(lightweightLogs);
+    } catch (err) {
+      logger.error("Failed to fetch lightweight compliance UI logs", err);
+      res.status(500).json({ error: "Failed to fetch audit logs" });
+    }
+  });
+  // --- End Lightweight Read-Only Compliance UI Endpoints ---
 
   
   // ADMIN REQUIREMENT TYPES
