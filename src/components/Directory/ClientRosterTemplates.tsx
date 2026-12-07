@@ -375,6 +375,7 @@ export default function ClientRosterTemplates({
       serviceName: string;
     }>;
   } | null>(null);
+  const [miniCalMonthOffset, setMiniCalMonthOffset] = useState<number>(0);
   const [rightSummaryTab, setRightSummaryTab] = useState<'ONE_OFF' | 'CANCELLED' | 'EXPIRED_FIXED'>('ONE_OFF');
   const [shiftStatusSummary, setShiftStatusSummary] = useState<{
     uncompletedShiftsCount: number;
@@ -634,6 +635,11 @@ export default function ClientRosterTemplates({
   useEffect(() => {
     setFreshClient(client);
   }, [client]);
+
+  useEffect(() => {
+    setMiniCalMonthOffset(0);
+    setHoveredMiniCalDay(null);
+  }, [clientId, activeQuarter.startDateStr]);
 
   useEffect(() => {
     fetchData();
@@ -4782,6 +4788,21 @@ export default function ClientRosterTemplates({
                 )}
               </button>
 
+              {miniCalMonthOffset !== 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMiniCalMonthOffset(0);
+                    setHoveredMiniCalDay(null);
+                  }}
+                  title={`Return mini-calendars to ${activeQuarter.label}`}
+                  className="absolute -top-3.5 right-9 z-30 flex items-center gap-1 px-2.5 h-5 rounded-md bg-[#161b22] hover:bg-[#1f2630] border border-brand-teal/45 hover:border-brand-teal text-[10px] font-medium text-brand-teal shadow-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-2.5 h-2.5 shrink-0" />
+                  <span>Back to {activeQuarter.shortLabel}</span>
+                </button>
+              )}
+
               <div className="flex items-start justify-between gap-2.5">
                 {/* Left Area: Funding Stream Summary Cards + One-Off / Cancelled / Expired Fixed Summary Card */}
                 <div
@@ -5619,7 +5640,7 @@ export default function ClientRosterTemplates({
                   })()}
                 </div>
 
-                {/* Bottom-Right Quarter Strip: 3 Separate Live Month Calendar Cards (Strictly Locked to Active Quarter) */}
+                {/* Bottom-Right Quarter Strip: 3 Separate Live Month Calendar Cards (with +/- 3 Month Stepping) */}
                 {(() => {
                   const MONTH_NAMES_SHORT = [
                     'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -5643,7 +5664,14 @@ export default function ClientRosterTemplates({
                   }
 
                   const quarterMonths = [0, 1, 2].map(offset => {
-                    const firstOfMonth = new Date(qStartYear, (qStartMonth - 1) + offset, 1, 12, 0, 0);
+                    const firstOfMonth = new Date(
+                      qStartYear,
+                      (qStartMonth - 1) + miniCalMonthOffset + offset,
+                      1,
+                      12,
+                      0,
+                      0
+                    );
                     const year = firstOfMonth.getFullYear();
                     const monthIndex = firstOfMonth.getMonth(); // 0..11
                     const daysInMonth = new Date(year, monthIndex + 1, 0, 12, 0, 0).getDate();
@@ -5736,9 +5764,22 @@ export default function ClientRosterTemplates({
 
                   return (
                     <div
-                      className="ml-auto shrink-0 flex items-stretch gap-2"
+                      className="ml-auto shrink-0 flex items-stretch gap-1.5"
                       onMouseLeave={() => setHoveredMiniCalDay(null)}
                     >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMiniCalMonthOffset(prev => prev - 3);
+                          setHoveredMiniCalDay(null);
+                        }}
+                        title="Previous 3 months"
+                        aria-label="Previous 3 months"
+                        className="w-5 shrink-0 rounded-lg bg-[#121214] hover:bg-white/[0.07] active:bg-white/[0.12] border border-white/[0.1] hover:border-brand-teal/45 text-zinc-400 hover:text-white flex items-center justify-center transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-teal"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+
                       {quarterMonths.map(m => (
                         <div
                           key={m.key}
@@ -5946,6 +5987,19 @@ export default function ClientRosterTemplates({
                           </div>
                         </div>
                       ))}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMiniCalMonthOffset(prev => prev + 3);
+                          setHoveredMiniCalDay(null);
+                        }}
+                        title="Next 3 months"
+                        aria-label="Next 3 months"
+                        className="w-5 shrink-0 rounded-lg bg-[#121214] hover:bg-white/[0.07] active:bg-white/[0.12] border border-white/[0.1] hover:border-brand-teal/45 text-zinc-400 hover:text-white flex items-center justify-center transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-teal"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   );
                 })()}

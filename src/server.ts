@@ -21071,8 +21071,6 @@ app.get("/api/health", (req, res) => {
           try {
             const startDt = new Date(s.start_time);
             const shiftDateStr = formatInTimeZone(startDt, timezone, "yyyy-MM-dd");
-            if (quarterStart && shiftDateStr < quarterStart) continue;
-            if (quarterEnd && shiftDateStr > quarterEnd) continue;
             const localStartTime = formatInTimeZone(startDt, timezone, "HH:mm");
             const localEndTime = s.end_time
               ? formatInTimeZone(new Date(s.end_time), timezone, "HH:mm")
