@@ -62,6 +62,7 @@ const locales = {
 
 import { ShiftEvent } from "./types";
 import CustomAgenda from './CustomAgenda';
+import RosterDateJumpPicker from './RosterDateJumpPicker';
 import HardwareVideo from '../ui/HardwareVideo';
 import { preloadAndDecodeImages } from '../../utils/gpuMedia';
 
@@ -2703,24 +2704,19 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
             </div>
           </div>
 
-          {/* Date Span Title (Start date - End date): brought up close, condensed */}
-          {(() => {
-            const activeDayHoliday =
-              toolbar.view === Views.DAY && toolbar.date
-                ? holidayByDateMap.get(format(toolbar.date, 'yyyy-MM-dd'))
-                : null;
-            return (
-              <div className="text-center font-bold text-xs sm:text-sm md:text-base text-zinc-100 tracking-tight my-0.5 md:my-0 flex-1 order-2">
-                <span>{toolbar.label}</span>
-                {activeDayHoliday && (
-                  <>
-                    <span aria-hidden="true" className="mx-2 text-amber-500/60 font-normal">·</span>
-                    <span className="text-amber-300 font-semibold">{activeDayHoliday.name}</span>
-                  </>
-                )}
-              </div>
-            );
-          })()}
+          {/* Interactive Date Span Title & Quick Month/Year/Week/Day Jump Picker */}
+          <RosterDateJumpPicker
+            currentDate={toolbar.date || date}
+            view={toolbar.view}
+            fallbackLabel={toolbar.label}
+            weekStartsOn={
+              DAYS_OF_WEEK.indexOf(settings?.invoicingStartDay || 'Monday') !== -1
+                ? DAYS_OF_WEEK.indexOf(settings?.invoicingStartDay || 'Monday')
+                : 1
+            }
+            holidayByDateMap={holidayByDateMap}
+            onSelectDate={(targetDate) => toolbar.onNavigate('DATE', targetDate)}
+          />
 
           {/* Views switcher on desktop */}
           {Array.isArray(viewNames) && viewNames.length > 1 && (
@@ -2767,7 +2763,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
         getHoliday: (d: Date) => (d ? holidayByDateMap.get(format(d, 'yyyy-MM-dd')) : undefined),
       } as any
     };
-  }, [multiSelectMode, multiSelectMode ? selectedEventIds : null, holidayByDateMap, serviceByIdMap, staffByIdMap, clientByIdMap, isMobileOrTablet, user?.role, navigate]);
+  }, [multiSelectMode, multiSelectMode ? selectedEventIds : null, holidayByDateMap, serviceByIdMap, staffByIdMap, clientByIdMap, isMobileOrTablet, user?.role, navigate, settings?.invoicingStartDay]);
 
   const customDayPropGetter = useCallback((date: Date) => {
     const dateStr = format(date, 'yyyy-MM-dd');
