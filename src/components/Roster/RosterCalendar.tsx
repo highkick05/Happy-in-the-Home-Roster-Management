@@ -367,25 +367,54 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
   }, [staffList, selectedStaffIds, setStaffFilter]);
 
   const [holidays, setHolidays] = useState<any[]>([]);
-
-  const fetchHolidays = async (year: number) => {
-    if (!token) return;
-    try {
-      const res = await fetch(`/api/holidays?year=${year}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setHolidays(data.holidays || []);
-      }
-    } catch (e) {
-      console.error('Failed to fetch holidays:', e);
-    }
-  };
+  const holidaysCacheRef = React.useRef<Map<string, any[]>>(new Map());
 
   useEffect(() => {
-    fetchHolidays(date.getFullYear());
-  }, [date.getFullYear(), token]);
+    if (!token) return;
+    let cancelled = false;
+
+    const currentYear = date.getFullYear();
+    const currentMonth = date.getMonth();
+    const yearsToLoad = [currentYear];
+    if (currentMonth === 11) yearsToLoad.push(currentYear + 1);
+    if (currentMonth === 0) yearsToLoad.push(currentYear - 1);
+
+    const stateKey = String(settings?.state || 'WA');
+
+    const loadHolidaysForRange = async () => {
+      try {
+        const yearLists = await Promise.all(
+          yearsToLoad.map(async (yr) => {
+            const cacheKey = `${stateKey}:${yr}`;
+            const cached = holidaysCacheRef.current.get(cacheKey);
+            if (cached) return cached;
+
+            const res = await fetch(`/api/holidays?year=${yr}`, {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (!res.ok) return [];
+            const data = await res.json();
+            const list = Array.isArray(data.holidays) ? data.holidays : [];
+            const resolvedState = String(data.state || stateKey);
+            holidaysCacheRef.current.set(`${resolvedState}:${yr}`, list);
+            holidaysCacheRef.current.set(cacheKey, list);
+            return list;
+          })
+        );
+
+        if (!cancelled) {
+          setHolidays(yearLists.flat());
+        }
+      } catch (e) {
+        console.error('Failed to fetch holidays:', e);
+      }
+    };
+
+    loadHolidaysForRange();
+    return () => {
+      cancelled = true;
+    };
+  }, [date.getFullYear(), date.getMonth(), token, settings?.state]);
 
   // Admin-only in-memory date-range cache (strictly bypassed on Staff Mobile PWA so Staff always load 100% live uncached data)
   const adminRangeCacheRef = React.useRef<Map<string, ShiftEvent[]>>(new Map());
@@ -791,9 +820,17 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
   const holidayByDateMap = React.useMemo(() => {
     const map = new Map<string, any>();
     for (const h of holidays) {
-      if (h?.date) {
+      if (h?.date && h?.name) {
         const key = String(h.date).slice(0, 10);
-        if (!map.has(key)) map.set(key, h);
+        const existing = map.get(key);
+        if (!existing) {
+          map.set(key, { ...h });
+        } else {
+          const existingNames = String(existing.name).split(' / ');
+          if (!existingNames.includes(String(h.name))) {
+            map.set(key, { ...existing, name: `${existing.name} / ${h.name}` });
+          }
+        }
       }
     }
     return map;
@@ -2577,9 +2614,20 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       const dateStr = format(date, 'yyyy-MM-dd');
       const holiday = holidayByDateMap.get(dateStr);
       return (
-        <div className="flex flex-col items-end pr-1 pt-1 h-full pointer-events-none">
-          <span className="text-zinc-300 text-xs font-semibold">{label}</span>
-          {holiday && <span className="text-[9px] font-bold text-amber-500 mt-0.5 truncate max-w-full pointer-events-auto bg-amber-500/10 px-1 rounded">{holiday.name}</span>}
+        <div
+          className="flex items-center justify-between gap-1.5 pt-0.5 w-full"
+          title={holiday ? `${holiday.name} (Public Holiday)` : undefined}
+        >
+          {holiday ? (
+            <span className="text-[10px] font-semibold text-amber-300 truncate min-w-0 text-left">
+              {holiday.name}
+            </span>
+          ) : (
+            <span />
+          )}
+          <span className={`text-xs font-semibold shrink-0 tabular-nums ${holiday ? 'text-amber-100' : 'text-zinc-300'}`}>
+            {label}
+          </span>
         </div>
       );
     };
@@ -2588,9 +2636,18 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       const dateStr = format(date, 'yyyy-MM-dd');
       const holiday = holidayByDateMap.get(dateStr);
       return (
-        <div className="flex flex-col items-center py-1">
-          <span className="text-xs font-semibold">{label}</span>
-          {holiday && <span className="text-[9px] font-bold text-amber-500 truncate max-w-full bg-amber-500/10 px-1 mt-0.5 rounded">{holiday.name}</span>}
+        <div
+          className="flex flex-col items-center justify-center w-full py-0.5 leading-tight"
+          title={holiday ? `${label} — ${holiday.name} (Public Holiday)` : label}
+        >
+          <span className={`text-xs font-semibold ${holiday ? 'text-amber-100' : ''}`}>
+            {label}
+          </span>
+          {holiday && (
+            <span className="text-[10px] font-semibold text-amber-300 truncate w-full text-center mt-0.5">
+              {holiday.name}
+            </span>
+          )}
         </div>
       );
     };
@@ -2647,9 +2704,23 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
           </div>
 
           {/* Date Span Title (Start date - End date): brought up close, condensed */}
-          <div className="text-center font-bold text-xs sm:text-sm md:text-base text-zinc-100 tracking-tight my-0.5 md:my-0 flex-1 order-2">
-            {toolbar.label}
-          </div>
+          {(() => {
+            const activeDayHoliday =
+              toolbar.view === Views.DAY && toolbar.date
+                ? holidayByDateMap.get(format(toolbar.date, 'yyyy-MM-dd'))
+                : null;
+            return (
+              <div className="text-center font-bold text-xs sm:text-sm md:text-base text-zinc-100 tracking-tight my-0.5 md:my-0 flex-1 order-2">
+                <span>{toolbar.label}</span>
+                {activeDayHoliday && (
+                  <>
+                    <span aria-hidden="true" className="mx-2 text-amber-500/60 font-normal">·</span>
+                    <span className="text-amber-300 font-semibold">{activeDayHoliday.name}</span>
+                  </>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Views switcher on desktop */}
           {Array.isArray(viewNames) && viewNames.length > 1 && (
@@ -2693,7 +2764,8 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
         event: AgendaEvent,
         time: AgendaTime,
         date: AgendaDate,
-      }
+        getHoliday: (d: Date) => (d ? holidayByDateMap.get(format(d, 'yyyy-MM-dd')) : undefined),
+      } as any
     };
   }, [multiSelectMode, multiSelectMode ? selectedEventIds : null, holidayByDateMap, serviceByIdMap, staffByIdMap, clientByIdMap, isMobileOrTablet, user?.role, navigate]);
 
@@ -2701,7 +2773,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
     const dateStr = format(date, 'yyyy-MM-dd');
     if (holidayByDateMap.has(dateStr)) {
       return {
-        className: 'bg-amber-500/5',
+        className: 'rbc-public-holiday-day bg-amber-500/5',
         style: {
           backgroundColor: '#3b2313' // dark yellow/amber for dark mode
         }

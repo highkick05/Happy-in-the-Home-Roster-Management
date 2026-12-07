@@ -120,7 +120,12 @@ input:-webkit-autofill:active {
 }
 
 .rbc-date-cell {
-  padding: 4px 8px !important;
+  padding: 4px 6px !important;
+}
+.rbc-date-cell > .rbc-button-link,
+.rbc-date-cell > a {
+  display: block !important;
+  width: 100% !important;
 }
 .rbc-time-content {
   border-top: 1px solid #27272a !important;
@@ -165,6 +170,10 @@ input:-webkit-autofill:active {
   border-bottom: 1px solid #27272a !important;
   background-color: #18181b !important;
 }
+.rbc-header.rbc-public-holiday-day {
+  background-color: #3b2313 !important;
+  border-bottom-color: rgba(245, 158, 11, 0.35) !important;
+}
 .rbc-time-gutter .rbc-timeslot-group {
   background-color: transparent !important;
 }
@@ -174,6 +183,10 @@ input:-webkit-autofill:active {
 .rbc-allday-cell {
   border-bottom: 1px solid #27272a !important;
   background-color: #18181b !important;
+}
+.rbc-time-view .rbc-allday-cell {
+  height: auto !important;
+  flex: 0 0 auto !important;
 }
 .rbc-toolbar button {
   font-size: 11px !important;
@@ -942,10 +955,25 @@ it might be cut off if padding is not sufficient */
   color: #a1a1aa !important;
 }
 
+.rbc-time-header-content > .rbc-row.rbc-time-header-cell {
+  flex: 0 0 auto !important;
+  min-height: fit-content !important;
+}
+
 .rbc-time-header-cell .rbc-header {
   font-size: 11px !important;
   font-weight: 600 !important;
-  padding: 4px 0 !important;
+  padding: 5px 4px !important;
+  height: auto !important;
+  overflow: hidden !important;
+}
+
+.rbc-time-header-cell .rbc-header > .rbc-button-link,
+.rbc-time-header-cell .rbc-header > span {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
 }
 
 .rbc-current-time-indicator {
