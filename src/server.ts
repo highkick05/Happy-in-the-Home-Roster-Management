@@ -26,6 +26,10 @@ let _historicalPriceListCache: {
   itemsByListId: Map<number, Map<string, { rate: any; rates_json: any }>>;
 } | null = null;
 
+function invalidateHistoricalPriceListCache() {
+  _historicalPriceListCache = null;
+}
+
 function getHistoricalPriceListCache(db: any) {
   const now = Date.now();
   if (_historicalPriceListCache && now - _historicalPriceListCache.loadedAt < 60_000) {
@@ -2691,25 +2695,30 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
     if (!tableInfo.some(col => col.name === 'year')) db.exec("ALTER TABLE vehicles ADD COLUMN year TEXT");
     if (!tableInfo.some(col => col.name === 'has_roadside')) db.exec("ALTER TABLE vehicles ADD COLUMN has_roadside INTEGER DEFAULT 0");
 
-    // Performance indexes for Travel Logs, Roster & Audit Logs queries
-    db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_shifts_start_time ON shifts(start_time);
-      CREATE INDEX IF NOT EXISTS idx_shifts_end_time ON shifts(end_time);
-      CREATE INDEX IF NOT EXISTS idx_shifts_time_range ON shifts(start_time, end_time);
-      CREATE INDEX IF NOT EXISTS idx_shifts_staff_start ON shifts(staff_id, start_time);
-      CREATE INDEX IF NOT EXISTS idx_shifts_status_start ON shifts(status, start_time);
-      CREATE INDEX IF NOT EXISTS idx_shifts_client_id ON shifts(client_id);
-      CREATE INDEX IF NOT EXISTS idx_shifts_vehicle_id ON shifts(vehicle_id);
-      CREATE INDEX IF NOT EXISTS idx_invoices_shift_id ON invoices(shift_id);
-      CREATE INDEX IF NOT EXISTS idx_invoices_respite_id ON invoices(respite_booking_id);
-      CREATE INDEX IF NOT EXISTS idx_invoices_merged_invoice ON invoices(merged_into_invoice_id);
-      CREATE INDEX IF NOT EXISTS idx_invoices_merged_shift ON invoices(merged_into_shift_id);
-      CREATE INDEX IF NOT EXISTS idx_price_lists_effective ON price_lists(effective_date DESC);
-      CREATE INDEX IF NOT EXISTS idx_price_list_items_lookup ON price_list_items(price_list_id, code);
-      CREATE INDEX IF NOT EXISTS idx_progress_notes_author ON progress_notes(author_id);
-      CREATE INDEX IF NOT EXISTS idx_vehicles_user_primary ON vehicles(user_id, is_primary);
-      CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp DESC);
-    `);
+    // Performance indexes for Travel Logs, Roster & Audit Logs queries (isolated per statement so older schemas never abort subsequent migrations)
+    const indexStatements = [
+      "CREATE INDEX IF NOT EXISTS idx_shifts_start_time ON shifts(start_time)",
+      "CREATE INDEX IF NOT EXISTS idx_shifts_end_time ON shifts(end_time)",
+      "CREATE INDEX IF NOT EXISTS idx_shifts_time_range ON shifts(start_time, end_time)",
+      "CREATE INDEX IF NOT EXISTS idx_shifts_staff_start ON shifts(staff_id, start_time)",
+      "CREATE INDEX IF NOT EXISTS idx_shifts_status_start ON shifts(status, start_time)",
+      "CREATE INDEX IF NOT EXISTS idx_shifts_client_id ON shifts(client_id)",
+      "CREATE INDEX IF NOT EXISTS idx_shifts_vehicle_id ON shifts(vehicle_id)",
+      "CREATE INDEX IF NOT EXISTS idx_invoices_shift_id ON invoices(shift_id)",
+      "CREATE INDEX IF NOT EXISTS idx_invoices_respite_id ON invoices(respite_booking_id)",
+      "CREATE INDEX IF NOT EXISTS idx_invoices_merged_invoice ON invoices(merged_into_invoice_id)",
+      "CREATE INDEX IF NOT EXISTS idx_invoices_merged_shift ON invoices(merged_into_shift_id)",
+      "CREATE INDEX IF NOT EXISTS idx_price_lists_effective ON price_lists(effective_date DESC)",
+      "CREATE INDEX IF NOT EXISTS idx_price_list_items_lookup ON price_list_items(price_list_id, code)",
+      "CREATE INDEX IF NOT EXISTS idx_progress_notes_author ON progress_notes(author_id)",
+      "CREATE INDEX IF NOT EXISTS idx_vehicles_user_primary ON vehicles(user_id, is_primary)",
+      "CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp DESC)",
+    ];
+    for (const idxSql of indexStatements) {
+      try {
+        db.exec(idxSql);
+      } catch {}
+    }
 
     // Ensure any staff member with private vehicle(s) has at least one marked is_primary = 1, and backfill unassigned shifts
     db.exec(`
@@ -2743,15 +2752,23 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
         AND (vehicle_id IS NULL OR vehicle_id = '');
     `);
   } catch(e) {}
-  // Add avatar_url to clients
+  // Ensure avatar_url, sort_order, and status columns exist on clients for older databases
   try {
     const tableInfoClients = db.prepare("PRAGMA table_info(clients)").all() as any[];
     if (!tableInfoClients.some(col => col.name === 'avatar_url')) {
       db.exec("ALTER TABLE clients ADD COLUMN avatar_url TEXT");
       console.log("[DEBUG] Added avatar_url to clients table.");
     }
+    if (!tableInfoClients.some(col => col.name === 'sort_order')) {
+      db.exec("ALTER TABLE clients ADD COLUMN sort_order INTEGER DEFAULT 0");
+      console.log("[DEBUG] Added sort_order to clients table.");
+    }
+    if (!tableInfoClients.some(col => col.name === 'status')) {
+      db.exec("ALTER TABLE clients ADD COLUMN status TEXT DEFAULT 'ACTIVE'");
+      console.log("[DEBUG] Added status to clients table.");
+    }
   } catch (err) {
-    console.error("Migration error avatar_url clients:", err);
+    console.error("Migration error on clients columns:", err);
   }
 
   // Add last_chat_read to users
@@ -6579,7 +6596,7 @@ function getUnreadChatCount(db: any, userId: number): number {
       .get(req.user.id) as any;
     if (!user) return res.status(404).json({ error: "User not found" });
 
-    // Also attach safe, lightweight settings (omit secrets and oversized print/icon blobs)
+    // Also attach safe, lightweight settings (omit secrets and print-only/512px icon blobs, while preserving active UI branding/chat assets)
     const EXCLUDED_ME_SETTING_KEYS = new Set([
       "smtpPass",
       "smtpPassInvoices",
@@ -6592,14 +6609,24 @@ function getUnreadChatCount(db: any, userId: number): number {
       "pwaIcon512",
       "letterheadLogo",
     ]);
+    const PRESERVED_UI_MEDIA_KEYS = new Set([
+      "websiteLogo",
+      "pwaIcon192",
+      "chatBackgroundImage",
+    ]);
     const settingsRows = db
       .prepare("SELECT key, value FROM settings")
       .all() as any[];
     const settings: Record<string, any> = {};
     for (const row of settingsRows) {
       if (EXCLUDED_ME_SETTING_KEYS.has(row.key)) continue;
-      // Skip oversized inline base64 blobs on /api/me; dedicated endpoints serve full icons/assets
-      if (typeof row.value === "string" && row.value.length > 120_000 && row.value.includes("data:image")) {
+      // Skip oversized unused inline base64 blobs on /api/me, while always keeping active UI logos/icons/backgrounds
+      if (
+        !PRESERVED_UI_MEDIA_KEYS.has(row.key) &&
+        typeof row.value === "string" &&
+        row.value.length > 120_000 &&
+        row.value.includes("data:image")
+      ) {
         continue;
       }
       try {
@@ -9654,7 +9681,7 @@ app.get("/api/health", (req, res) => {
                s.transport_route_log,
                s.odometer_start_reading,
                s.odometer_end_reading,
-               CASE WHEN s.notes IS NOT NULL AND TRIM(s.notes) != '' THEN 1 ELSE 0 END AS has_notes,
+               CASE WHEN (s.notes IS NOT NULL AND TRIM(s.notes) != '') OR (s.progress_note IS NOT NULL AND TRIM(s.progress_note) != '') OR UPPER(COALESCE(s.progress_note_status, '')) = 'COMPLETED' THEN 1 ELSE 0 END AS has_notes,
                CASE WHEN s.odometer_start_photo IS NOT NULL AND s.odometer_start_photo != '' THEN 1 ELSE 0 END AS has_start_photo,
                CASE WHEN s.odometer_end_photo IS NOT NULL AND s.odometer_end_photo != '' THEN 1 ELSE 0 END AS has_end_photo,
                u.first_name AS staff_first_name,
@@ -10487,8 +10514,26 @@ app.get("/api/health", (req, res) => {
 
     const isLite = req.query.lite === "1" || req.query.lite === "true";
     const requestedRole = req.query.role ? String(req.query.role).toUpperCase() : null;
+    const userColSet = new Set(
+      (db.prepare("PRAGMA table_info(users)").all() as any[]).map((c: any) => c.name)
+    );
+    const safeUserCol = (col: string, fallbackSql = `NULL`) =>
+      userColSet.has(col) ? col : `${fallbackSql} as ${col}`;
+    const staffLiteFields = [
+      "id",
+      "email",
+      "role",
+      userColSet.has("status") ? "status" : "'ACTIVE' as status",
+      "first_name",
+      "last_name",
+      safeUserCol("avatar_url"),
+      safeUserCol("primary_position"),
+      safeUserCol("additional_positions", "'[]'"),
+      userColSet.has("is_external") ? "COALESCE(is_external, 0) as is_external" : "0 as is_external",
+      userColSet.has("external_provider") ? "COALESCE(external_provider, 'Mable') as external_provider" : "'Mable' as external_provider",
+    ].join(", ");
     const staffSelectFields = isLite
-      ? `id, email, role, status, first_name, last_name, avatar_url, primary_position, additional_positions, COALESCE(is_external, 0) as is_external, COALESCE(external_provider, 'Mable') as external_provider`
+      ? staffLiteFields
       : `id, email, role, status, first_name, last_name, phone, address, dob, emergency_contact_name, emergency_contact_phone, bank_name, bank_bsb, bank_acc, tax_number, super_fund_name, super_member_number, can_switch_admin, avatar_url, primary_position, additional_positions, position_id, pay_category_id, (SELECT name FROM pay_categories WHERE pay_categories.id = users.pay_category_id) as pay_category_name, pay_rate_weekday_id, pay_rate_saturday_id, pay_rate_sunday_id, pay_rate_public_holiday_id, pay_rate_ndis_travel_id, pay_rate_home_care_travel_id, xero_employee_id, xero_employee_name, COALESCE(is_external, 0) as is_external, COALESCE(external_provider, 'Mable') as external_provider, ${joinedExpr}, ${createdExpr}`;
     if (req.user.role !== "ADMIN" || requestedRole === "STAFF") {
       const staff = db
@@ -11043,27 +11088,83 @@ app.get("/api/health", (req, res) => {
 
   // --- Clients APIs ---
   try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS client_services (
+        client_id INTEGER NOT NULL,
+        service_id INTEGER NOT NULL,
+        custom_rate REAL,
+        PRIMARY KEY (client_id, service_id)
+      );
+    `);
+  } catch {}
+  try {
     db.exec("ALTER TABLE clients ADD COLUMN care_coordinator_id INTEGER");
   } catch {}
+  try {
+    db.exec("ALTER TABLE clients ADD COLUMN sort_order INTEGER DEFAULT 0");
+  } catch {}
+  try {
+    db.exec("ALTER TABLE clients ADD COLUMN status TEXT DEFAULT 'ACTIVE'");
+  } catch {}
+
+  const attachClientServiceIds = (clientsList: any[]) => {
+    const serviceIdsByClient = new Map<number, any[]>();
+    try {
+      const clientServices = db.prepare("SELECT client_id, service_id FROM client_services").all() as any[];
+      for (const cs of clientServices) {
+        let arr = serviceIdsByClient.get(cs.client_id);
+        if (!arr) {
+          arr = [];
+          serviceIdsByClient.set(cs.client_id, arr);
+        }
+        arr.push(cs.service_id);
+      }
+    } catch {}
+    return clientsList.map((c) => ({
+      ...c,
+      service_ids: serviceIdsByClient.get(c.id) || [],
+    }));
+  };
 
   app.get("/api/clients", authenticateTokenOrWallboard, (req: any, res: any) => {
     const isLite = req.query.lite === "1" || req.query.lite === "true";
+    const clientColSet = new Set(
+      (db.prepare("PRAGMA table_info(clients)").all() as any[]).map((c: any) => c.name)
+    );
+    const safeClientCol = (col: string, fallbackSql = `NULL`) =>
+      clientColSet.has(col) ? col : `${fallbackSql} as ${col}`;
 
     if (req.user.role !== "ADMIN") {
+      const staffClientFields = [
+        "id",
+        "first_name",
+        "last_name",
+        safeClientCol("address"),
+        safeClientCol("care_coordinator_id"),
+        safeClientCol("status", "'ACTIVE'"),
+      ].join(", ");
       const clients = db
-        .prepare("SELECT id, first_name, last_name, address, care_coordinator_id, status FROM clients")
+        .prepare(`SELECT ${staffClientFields} FROM clients`)
         .all();
       return res.json(clients);
     }
 
     if (isLite) {
+      const liteClientFields = [
+        "id",
+        "first_name",
+        "last_name",
+        safeClientCol("status", "'ACTIVE'"),
+        safeClientCol("address"),
+        safeClientCol("avatar_url"),
+        safeClientCol("funding_type", "'NDIS'"),
+        safeClientCol("care_coordinator_id"),
+        safeClientCol("sort_order", "0"),
+      ].join(", ");
       const clients = db
-        .prepare(
-          `SELECT id, first_name, last_name, status, address, avatar_url, funding_type, care_coordinator_id, sort_order
-           FROM clients`,
-        )
-        .all();
-      return res.json(clients);
+        .prepare(`SELECT ${liteClientFields} FROM clients`)
+        .all() as any[];
+      return res.json(attachClientServiceIds(clients));
     }
 
     const clients = db
@@ -11077,25 +11178,9 @@ app.get("/api/health", (req, res) => {
       LEFT JOIN users cc ON clients.care_coordinator_id = cc.id
     `,
       )
-      .all();
+      .all() as any[];
 
-    const clientServices = db.prepare("SELECT client_id, service_id FROM client_services").all() as any[];
-    const serviceIdsByClient = new Map<number, any[]>();
-    for (const cs of clientServices) {
-      let arr = serviceIdsByClient.get(cs.client_id);
-      if (!arr) {
-        arr = [];
-        serviceIdsByClient.set(cs.client_id, arr);
-      }
-      arr.push(cs.service_id);
-    }
-
-    const clientsWithServices = (clients as any[]).map((c) => ({
-      ...c,
-      service_ids: serviceIdsByClient.get(c.id) || [],
-    }));
-
-    res.json(clientsWithServices);
+    res.json(attachClientServiceIds(clients));
   });
 
   app.patch("/api/clients/:id/care-coordinator", authenticateToken, requireAdmin, (req: any, res: any) => {
@@ -23151,10 +23236,22 @@ app.get("/api/health", (req, res) => {
       queryParams = [start, end, start, end, start, end];
     }
 
-    // In lite mode (used by Roster Calendar), omit heavy base64 odometer photo columns and return presence flags instead
-    const shiftColumns = isLite
-      ? `s.id, s.staff_id, s.client_id, s.service_id, s.respite_booking_id, s.start_time, s.end_time, s.status, s.notes, s.batch_id, s.is_abt_approved, s.services_json, s.custom_staff_name, s.provider_travel_minutes, s.is_historical, s.progress_note, s.progress_note_status, s.tags, s.actual_start_time, s.actual_finish_time, s.provider_travel_km, s.provider_travel_cost, s.abt_km, s.abt_cost, s.travel_breakdown, s.transport_route_log, s.home_care_travel_km, s.home_care_travel_total, s.odometer_start_reading, s.odometer_end_reading, s.vehicle_id, s.merged_into_shift_id, s.cancelled_pay_hours, CASE WHEN s.odometer_start_photo IS NOT NULL AND s.odometer_start_photo != '' THEN 1 ELSE 0 END as has_start_odometer_photo, CASE WHEN s.odometer_end_photo IS NOT NULL AND s.odometer_end_photo != '' THEN 1 ELSE 0 END as has_end_odometer_photo`
-      : `s.*`;
+    // In lite mode (used by Roster Calendar), dynamically select all existing shifts columns except heavy base64 odometer photos
+    let shiftColumns = "s.*";
+    if (isLite) {
+      const physicalShiftCols = (db.prepare("PRAGMA table_info(shifts)").all() as any[]).map((c: any) => String(c.name));
+      const physicalSet = new Set(physicalShiftCols);
+      const nonPhotoCols = physicalShiftCols
+        .filter((name) => name !== "odometer_start_photo" && name !== "odometer_end_photo")
+        .map((name) => `s.${name}`);
+      const startPhotoFlag = physicalSet.has("odometer_start_photo")
+        ? "CASE WHEN s.odometer_start_photo IS NOT NULL AND s.odometer_start_photo != '' THEN 1 ELSE 0 END as has_start_odometer_photo"
+        : "0 as has_start_odometer_photo";
+      const endPhotoFlag = physicalSet.has("odometer_end_photo")
+        ? "CASE WHEN s.odometer_end_photo IS NOT NULL AND s.odometer_end_photo != '' THEN 1 ELSE 0 END as has_end_odometer_photo"
+        : "0 as has_end_odometer_photo";
+      shiftColumns = [...nonPhotoCols, startPhotoFlag, endPhotoFlag].join(", ");
+    }
 
     const isStaffOnly = req.user.role !== "ADMIN";
     const shiftsQuery = isStaffOnly
@@ -27525,6 +27622,8 @@ app.get("/api/health", (req, res) => {
           }
         })();
 
+        invalidateHistoricalPriceListCache();
+
         if (priceListId && shouldBeMaster) {
            applyMasterPriceList(priceListId);
         }
@@ -27577,6 +27676,7 @@ app.get("/api/health", (req, res) => {
           insertItem.run(priceListId, s.code, s.name, s.rate, s.description, s.reg_group_number, s.reg_group_name, s.rates_json, s.unit);
         }
       })();
+      invalidateHistoricalPriceListCache();
       res.json({ success: true });
     } catch (e: any) {
       res.status(500).json({ error: "Failed to archive current pricing" });
@@ -27702,6 +27802,7 @@ app.get("/api/health", (req, res) => {
       db.prepare("UPDATE price_lists SET is_master = 0").run();
       db.prepare("UPDATE price_lists SET is_master = 1 WHERE id = ?").run(id);
     })();
+    invalidateHistoricalPriceListCache();
   };
 
   app.post("/api/settings/price_lists/:id/make_master", authenticateToken, requireAdmin, (req: any, res: any) => {
@@ -27722,6 +27823,7 @@ app.get("/api/health", (req, res) => {
       db.prepare(
         "UPDATE price_lists SET name = ?, created_at = ?, effective_date = ? WHERE id = ?"
       ).run(name, created_at || null, effective_date || null, id);
+      invalidateHistoricalPriceListCache();
       res.json({ success: true });
     } catch (e: any) {
       console.error(e);
@@ -27741,6 +27843,7 @@ app.get("/api/health", (req, res) => {
         db.prepare("DELETE FROM price_list_items WHERE price_list_id = ?").run(id);
         db.prepare("DELETE FROM price_lists WHERE id = ?").run(id);
       })();
+      invalidateHistoricalPriceListCache();
       res.json({ success: true });
     } catch (e: any) {
       console.error(e);

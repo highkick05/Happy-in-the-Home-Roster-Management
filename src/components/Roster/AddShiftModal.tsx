@@ -213,9 +213,10 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
       if (!selectedClient?.service_ids || selectedClient.service_ids.length === 0) {
         return hcServices.length > 0 ? hcServices : servicesList;
       }
+      const allowedIds = new Set((selectedClient.service_ids || []).map((sid: any) => Number(sid)));
       return hcServices.filter((s: any) =>
-        selectedClient.service_ids.includes(s.id) ||
-        selectedServiceIds.includes(s.id) ||
+        allowedIds.has(Number(s.id)) ||
+        selectedServiceIds.includes(Number(s.id)) ||
         isAtOrHmService(s)
       );
     }
@@ -223,8 +224,9 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
     if (!selectedClient || !selectedClient.service_ids || selectedClient.service_ids.length === 0) {
       return servicesList; // fallback to all if no client selected or format missing or empty
     }
+    const allowedIds = new Set(selectedClient.service_ids.map((sid: any) => Number(sid)));
     // Also make sure to always include currently selected services in the modal so they aren't hidden
-    return servicesList.filter(s => selectedClient.service_ids.includes(s.id) || selectedServiceIds.includes(s.id));
+    return servicesList.filter(s => allowedIds.has(Number(s.id)) || selectedServiceIds.includes(Number(s.id)));
   }, [selectedClient, servicesList, servicesData]);
 
   const isMainShiftService = (s: ServiceFormEntry) => {
@@ -483,6 +485,13 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
                   className="w-full bg-black/40 border border-white/[0.08] rounded-md px-3 py-2 text-[13px] text-white outline-none focus:border-brand-blue transition-colors placeholder-zinc-600"
                 >
                   <option value="">Unassigned</option>
+                  {staffId && !staffList.some(s => String(s.id) === String(staffId)) && (
+                    <option value={staffId}>
+                      {initialData?.staffName && initialData.staffName !== 'Unassigned'
+                        ? `${initialData.staffName} (Suspended)`
+                        : `Staff #${staffId}`}
+                    </option>
+                  )}
                   {staffList.map(s => (
                     <option key={s.id} value={s.id}>
                       {s.first_name || s.firstName} {s.last_name || s.lastName}
@@ -507,6 +516,11 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
                   className="w-full bg-black/40 border border-white/[0.08] rounded-md px-3 py-2 text-[13px] text-white outline-none focus:border-brand-blue transition-colors placeholder-zinc-600"
                 >
                   <option value="">Select Client</option>
+                  {clientId && !clientList.some(c => String(c.id) === String(clientId)) && (
+                    <option value={clientId}>
+                      {initialData?.clientName ? initialData.clientName : `Client #${clientId}`}
+                    </option>
+                  )}
                   {clientList.map(c => (
                     <option key={c.id} value={c.id}>{c.first_name || c.firstName} {c.last_name || c.lastName}</option>
                   ))}

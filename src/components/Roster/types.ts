@@ -7,6 +7,8 @@ export interface ShiftEvent {
   staffId?: number;
   resourceId?: number;
   staffName?: string;
+  staffIsExternal?: boolean;
+  staffExternalProvider?: string;
   clientId: number;
   clientName: string;
   status: 'DRAFT' | 'PUBLISHED' | 'COMPLETED' | 'CANCELLED' | 'IN_PROGRESS' | 'PENDING_SYNC';

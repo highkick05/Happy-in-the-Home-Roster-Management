@@ -442,6 +442,8 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       staffId: d.staff_id,
       resourceId: d.staff_id, // required for react-big-calendar resource view
       staffName: d.staff_id ? `${d.staff_first_name} ${d.staff_last_name}` : 'Unassigned',
+      staffIsExternal: Boolean(Number(d.staff_is_external) === 1 || d.staff_is_external === true),
+      staffExternalProvider: d.staff_external_provider || undefined,
       clientId: d.client_id,
       clientName: `${d.client_first_name} ${d.client_last_name}`,
       status: d.status,
@@ -669,8 +671,17 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       requestAnimationFrame(() => {
         window.dispatchEvent(new Event('resize'));
       });
-      // Only refresh shifts silently when switching back to Roster tab (keep directory cached)
+      // Prune cached adjacent weeks (keeping only the active window to prevent flicker) so template builds/edits elsewhere never show stale weeks
+      const { startIso, endIso } = computeDateBounds(date, view);
+      const activeKey = `${view}|${startIso}|${endIso}`;
+      for (const k of Array.from(adminRangeCacheRef.current.keys())) {
+        if (k !== activeKey) {
+          adminRangeCacheRef.current.delete(k);
+        }
+      }
+      // Refresh both shifts and lightweight directory lists silently in background so newly added/edited clients, staff, coordinators, or services appear immediately
       fetchShifts();
+      fetchDirectoryData();
     };
   
     window.addEventListener('offline-sync-completed', handleSyncComplete);
@@ -679,7 +690,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       window.removeEventListener('offline-sync-completed', handleSyncComplete);
       window.removeEventListener('roster-tab-activated', handleTabActivated);
     };
-  }, [fetchShifts]);
+  }, [fetchShifts, fetchDirectoryData, computeDateBounds, date, view]);
 
   // Helper to find outstanding shifts for staff users
   const getOutstandingShift = React.useCallback(() => {
@@ -3300,7 +3311,9 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
               setInitialShiftData({
                 id: shift.id,
                 staffId: shift.staffId?.toString(),
+                staffName: shift.staffName,
                 clientId: shift.clientId?.toString(),
+                clientName: shift.clientName,
                 serviceId: shift.serviceId?.toString(),
                 startDate: new Date(shift.start).toLocaleDateString('en-CA'),
                 endDate: new Date(shift.end).toLocaleDateString('en-CA'),

@@ -311,6 +311,9 @@ function Layout() {
     clients: Record<string, string>;
     staff: Record<string, string>;
   }>({ clients: {}, staff: {} });
+  const directoryNameMapRef = React.useRef(directoryNameMap);
+  directoryNameMapRef.current = directoryNameMap;
+  const attemptedLookupKeysRef = React.useRef<Set<string>>(new Set());
 
   const refreshDirectoryNames = React.useCallback(async () => {
     if (!isAdmin || !token) return;
@@ -319,27 +322,34 @@ function Layout() {
         fetch('/api/clients?lite=1', { headers: { Authorization: `Bearer ${token}` } }),
         fetch('/api/staff?lite=1', { headers: { Authorization: `Bearer ${token}` } }),
       ]);
-      const clientsMap: Record<string, string> = {};
-      const staffMap: Record<string, string> = {};
+      let nextClients: Record<string, string> | null = null;
+      let nextStaff: Record<string, string> | null = null;
       if (cRes.ok) {
         const cData = await cRes.json();
         if (Array.isArray(cData)) {
+          nextClients = {};
           for (const c of cData) {
             const fullName = `${c.first_name || ''} ${c.last_name || ''}`.trim();
-            if (c.id != null && fullName) clientsMap[String(c.id)] = fullName;
+            if (c.id != null && fullName) nextClients[String(c.id)] = fullName;
           }
         }
       }
       if (sRes.ok) {
         const sData = await sRes.json();
         if (Array.isArray(sData)) {
+          nextStaff = {};
           for (const s of sData) {
             const fullName = `${s.first_name || ''} ${s.last_name || ''}`.trim();
-            if (s.id != null && fullName) staffMap[String(s.id)] = fullName;
+            if (s.id != null && fullName) nextStaff[String(s.id)] = fullName;
           }
         }
       }
-      setDirectoryNameMap({ clients: clientsMap, staff: staffMap });
+      if (nextClients || nextStaff) {
+        setDirectoryNameMap((prev) => ({
+          clients: nextClients ?? prev.clients,
+          staff: nextStaff ?? prev.staff,
+        }));
+      }
     } catch {
       // Ignore directory lookup errors
     }
@@ -364,6 +374,7 @@ function Layout() {
           if (s.id != null && fullName) staffMap[String(s.id)] = fullName;
         }
       }
+      attemptedLookupKeysRef.current.clear();
       setDirectoryNameMap((prev) => ({
         clients: Object.keys(clientsMap).length > 0 ? clientsMap : prev.clients,
         staff: Object.keys(staffMap).length > 0 ? staffMap : prev.staff,
@@ -375,6 +386,7 @@ function Layout() {
 
   React.useEffect(() => {
     if (!isAdmin || !token) return;
+    attemptedLookupKeysRef.current.clear();
     // When landing directly on /roster, RosterCalendar already loads /api/clients?lite=1 & /api/staff?lite=1
     // and broadcasts them via 'roster-directory-loaded', avoiding duplicate startup API calls.
     if (location.pathname === '/roster') return;
@@ -390,14 +402,24 @@ function Layout() {
     const path = location.pathname;
     if (!path || path === '/' || path === '/login' || path === '/email') return;
 
-    // Trigger lightweight name refresh if opening an unknown client/staff ID
+    // Trigger a single lightweight name refresh per unknown client/staff ID
     const clientMatch = path.match(/^\/clients\/([^/]+)/);
-    if (clientMatch && !directoryNameMap.clients[clientMatch[1]]) {
-      refreshDirectoryNames();
+    if (clientMatch) {
+      const cid = clientMatch[1];
+      const lookupKey = `client:${cid}`;
+      if (!directoryNameMapRef.current.clients[cid] && !attemptedLookupKeysRef.current.has(lookupKey)) {
+        attemptedLookupKeysRef.current.add(lookupKey);
+        refreshDirectoryNames();
+      }
     }
     const staffMatch = path.match(/^\/staff\/([^/]+)/);
-    if (staffMatch && !directoryNameMap.staff[staffMatch[1]]) {
-      refreshDirectoryNames();
+    if (staffMatch) {
+      const sid = staffMatch[1];
+      const lookupKey = `staff:${sid}`;
+      if (!directoryNameMapRef.current.staff[sid] && !attemptedLookupKeysRef.current.has(lookupKey)) {
+        attemptedLookupKeysRef.current.add(lookupKey);
+        refreshDirectoryNames();
+      }
     }
 
     setWorkspaceTabs((prev) => {
@@ -407,7 +429,7 @@ function Layout() {
       const nextUnpinned = [...unpinned, { path }].slice(-7); // Keep Roster + up to 7 active tabs
       return [...pinned, ...nextUnpinned];
     });
-  }, [isAdmin, location.pathname, directoryNameMap.clients, directoryNameMap.staff, refreshDirectoryNames]);
+  }, [isAdmin, location.pathname, refreshDirectoryNames]);
 
   const resolveWorkspaceTabMeta = (path: string): { label: string; kind: 'roster' | 'client' | 'staff' | 'budget' | 'general' } => {
     if (STATIC_WORKSPACE_LABELS[path]) {
