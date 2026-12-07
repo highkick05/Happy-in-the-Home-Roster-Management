@@ -23,11 +23,13 @@ const loadAddShiftModal = () => import('./AddShiftModal');
 const loadShiftDetailsModal = () => import('./ShiftDetailsModal');
 const loadPrintRosterModal = () => import('./PrintRosterModal');
 const loadClientRosterModal = () => import('../Directory/ClientRosterModal');
+const loadBulkCancelShiftsModal = () => import('./BulkCancelShiftsModal');
 
 const AddShiftModal = React.lazy(loadAddShiftModal);
 const ShiftDetailsModal = React.lazy(loadShiftDetailsModal);
 const PrintRosterModal = React.lazy(loadPrintRosterModal);
 const ClientRosterModal = React.lazy(loadClientRosterModal);
+const BulkCancelShiftsModal = React.lazy(loadBulkCancelShiftsModal);
 import showerRunningImg from '../../assets/images/shower_running_card_1794192403171.jpg';
 import broomSweepingImg from '../../assets/images/broom_sweeping_card_1794192403811.jpg';
 import shoppingGroceriesImg from '../../assets/images/shopping_groceries_card_1794192406239.jpg';
@@ -956,6 +958,8 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
 
   const [batchActionLoading, setBatchActionLoading] = useState(false);
   const [confirmDeleteBatch, setConfirmDeleteBatch] = useState(false);
+  const [isBulkCancelModalOpen, setIsBulkCancelModalOpen] = useState(false);
+  const [batchActionError, setBatchActionError] = useState<string | null>(null);
 
   const handleBatchAction = async (action: 'publish' | 'unpublish' | 'delete', forceConfirm = false) => {
     if (!token || selectedEventIds.size === 0) return;
@@ -966,6 +970,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
     }
 
     setBatchActionLoading(true);
+    setBatchActionError(null);
     try {
       const res = await fetch('/api/shifts/batch-action', {
         method: 'POST',
@@ -978,12 +983,12 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
         setConfirmDeleteBatch(false);
         fetchData();
       } else {
-        const data = await res.json();
-        alert(data.error || `Failed to batch ${action}`);
+        const data = await res.json().catch(() => ({}));
+        setBatchActionError(data.error || `Failed to batch ${action}`);
       }
     } catch (e) {
       console.error(e);
-      alert('Network error during batch action');
+      setBatchActionError('Network error during batch action');
     } finally {
       setBatchActionLoading(false);
     }
@@ -1802,6 +1807,21 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
               style={{ background: statusGradient }}
             />
           </div>
+
+          {/* Top-Right Selection Checkbox in Select Mode */}
+          {user?.role === 'ADMIN' && multiSelectMode && (
+            <div className="absolute top-[2px] right-[3px] z-10 pointer-events-none">
+              <span
+                className={`w-[17px] h-[17px] rounded-[4px] flex items-center justify-center border shadow-xs transition-colors ${
+                  selectedEventIds.has(event.id)
+                    ? 'bg-brand-teal border-white text-zinc-950'
+                    : 'bg-black/65 border-white/85 text-transparent'
+                }`}
+              >
+                <Check className="w-[11px] h-[11px] stroke-[3]" />
+              </span>
+            </div>
+          )}
 
           {/* Top-Right Shortcut Icons: Client Budget Page & Client Roster Builder Template */}
           {user?.role === 'ADMIN' && !multiSelectMode && resolvedRosterClient && (
@@ -2675,7 +2695,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
         date: AgendaDate,
       }
     };
-  }, [multiSelectMode, holidayByDateMap, serviceByIdMap, staffByIdMap, clientByIdMap, isMobileOrTablet, user?.role, navigate]);
+  }, [multiSelectMode, multiSelectMode ? selectedEventIds : null, holidayByDateMap, serviceByIdMap, staffByIdMap, clientByIdMap, isMobileOrTablet, user?.role, navigate]);
 
   const customDayPropGetter = useCallback((date: Date) => {
     const dateStr = format(date, 'yyyy-MM-dd');
@@ -2707,6 +2727,50 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
     ...e,
     resourceId: groupBy === 'STAFF' ? e.staffId : e.clientId
   })), [filteredEvents, groupBy]);
+
+  // Shifts currently visible inside the active Month/Week/Day calendar window (excluding +/-1 day fetch buffer)
+  const visibleSelectableIds = React.useMemo(() => {
+    const startDayStr = settings?.invoicingStartDay || 'Monday';
+    const weekStartsOn = DAYS_OF_WEEK.indexOf(startDayStr) !== -1 ? DAYS_OF_WEEK.indexOf(startDayStr) : 1;
+
+    let viewStart = new Date(date);
+    let viewEnd = new Date(date);
+
+    if (activeView === Views.MONTH) {
+      viewStart.setDate(1);
+      viewStart.setHours(0, 0, 0, 0);
+      viewStart = startOfWeek(viewStart, { weekStartsOn: weekStartsOn as any });
+      viewEnd.setMonth(viewEnd.getMonth() + 1);
+      viewEnd.setDate(0);
+      viewEnd.setHours(23, 59, 59, 999);
+      viewEnd = endOfWeek(viewEnd, { weekStartsOn: weekStartsOn as any });
+    } else if (activeView === Views.WEEK) {
+      viewStart = startOfWeek(date, { weekStartsOn: weekStartsOn as any });
+      viewStart.setHours(0, 0, 0, 0);
+      viewEnd = endOfWeek(date, { weekStartsOn: weekStartsOn as any });
+      viewEnd.setHours(23, 59, 59, 999);
+    } else {
+      viewStart.setHours(0, 0, 0, 0);
+      viewEnd.setHours(23, 59, 59, 999);
+    }
+
+    const inWindow = mappedEvents.filter((ev) => {
+      const s = new Date(ev.start).getTime();
+      const e = new Date(ev.end).getTime();
+      return e >= viewStart.getTime() && s <= viewEnd.getTime();
+    });
+
+    const actionable = inWindow.filter(
+      (ev) => ev.status !== 'COMPLETED' && ev.status !== 'CANCELLED' && !ev.invoiceLocked
+    );
+
+    return (actionable.length > 0 ? actionable : inWindow).map((ev) => ev.id);
+  }, [mappedEvents, date, activeView, settings?.invoicingStartDay]);
+
+  const selectedShiftObjects = React.useMemo(
+    () => mappedEvents.filter((ev) => selectedEventIds.has(ev.id)),
+    [mappedEvents, selectedEventIds]
+  );
 
   const calendarContainerRef = React.useRef<HTMLDivElement>(null);
 
@@ -3135,21 +3199,60 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
               {/* Action Group */}
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 {multiSelectMode ? (
-                  <div className="flex items-center space-x-2 w-full sm:w-auto bg-brand-bg rounded p-1 border border-brand-teal/30"> 
-                    <span className="text-xs font-semibold px-2 text-brand-teal whitespace-nowrap">{selectedEventIds.size} Selected</span>
+                  <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto bg-brand-bg rounded-md p-1 border border-brand-teal/30"> 
+                    <span className="text-xs font-semibold px-2 text-brand-teal whitespace-nowrap tabular-nums">
+                      {selectedEventIds.size} Selected
+                    </span>
+
+                    {batchActionError && (
+                      <span className="text-xs text-red-300 px-1.5 whitespace-nowrap">
+                        {batchActionError}
+                      </span>
+                    )}
                     
                     {confirmDeleteBatch ? (
                       <>
                         <span className="text-xs text-zinc-300 px-2 border-l border-border-subtle whitespace-nowrap">Are you sure?</span>
-                        <button onClick={() => handleBatchAction('delete', true)} disabled={batchActionLoading} className="px-3 py-1.5 bg-red-600/80 hover:bg-red-600 text-white rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap transition-colors">Yes, Delete</button>
-                        <button onClick={() => setConfirmDeleteBatch(false)} disabled={batchActionLoading} className="px-3 py-1.5 bg-brand-navy hover:bg-[#1f262e] border border-border-subtle text-white rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap transition-colors">No</button>
+                        <button onClick={() => handleBatchAction('delete', true)} disabled={batchActionLoading} className="px-3 py-1.5 bg-red-600/80 hover:bg-red-600 text-white rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors">Yes, Delete</button>
+                        <button onClick={() => setConfirmDeleteBatch(false)} disabled={batchActionLoading} className="px-3 py-1.5 bg-brand-navy hover:bg-[#1f262e] border border-border-subtle text-white rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors">No</button>
                       </>
                     ) : (
-                      <div className="flex gap-1 overflow-x-auto">
-                        <button onClick={() => handleBatchAction('publish')} disabled={batchActionLoading} className="px-3 py-1.5 bg-brand-navy border border-border-subtle hover:border-brand-blue text-[#E6EDF3] rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap transition-colors">Publish</button>
-                        <button onClick={() => handleBatchAction('unpublish')} disabled={batchActionLoading} className="px-3 py-1.5 bg-brand-navy border border-border-subtle hover:border-brand-blue text-[#E6EDF3] rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap transition-colors">Unpublish</button>
-                        <button onClick={() => handleBatchAction('delete')} disabled={batchActionLoading} className="px-3 py-1.5 bg-red-600/80 hover:bg-red-600 text-white rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap transition-colors">Delete</button>
-                        <button onClick={() => { setMultiSelectMode(false); setSelectedEventIds(new Set()); }} disabled={batchActionLoading} className="px-3 py-1.5 bg-brand-navy border border-border-subtle hover:border-brand-blue text-[#E6EDF3] rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap transition-colors">Cancel</button>
+                      <div className="flex items-center gap-1 overflow-x-auto">
+                        {visibleSelectableIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBatchActionError(null);
+                              const allSelected = visibleSelectableIds.every((id) => selectedEventIds.has(id));
+                              if (allSelected) {
+                                setSelectedEventIds(new Set());
+                              } else {
+                                setSelectedEventIds(new Set(visibleSelectableIds));
+                              }
+                            }}
+                            disabled={batchActionLoading}
+                            className="px-2.5 py-1.5 bg-brand-navy border border-border-subtle hover:border-brand-teal text-brand-teal rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors"
+                          >
+                            {visibleSelectableIds.every((id) => selectedEventIds.has(id))
+                              ? 'Clear'
+                              : `Select All (${visibleSelectableIds.length})`}
+                          </button>
+                        )}
+                        <button onClick={() => handleBatchAction('publish')} disabled={batchActionLoading || selectedEventIds.size === 0} className="px-3 py-1.5 bg-brand-navy border border-border-subtle hover:border-brand-blue text-[#E6EDF3] rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors">Publish</button>
+                        <button onClick={() => handleBatchAction('unpublish')} disabled={batchActionLoading || selectedEventIds.size === 0} className="px-3 py-1.5 bg-brand-navy border border-border-subtle hover:border-brand-blue text-[#E6EDF3] rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors">Unpublish</button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBatchActionError(null);
+                            setIsBulkCancelModalOpen(true);
+                          }}
+                          disabled={batchActionLoading || selectedEventIds.size === 0}
+                          className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-md text-[12px] font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors"
+                        >
+                          Cancel Shifts
+                        </button>
+                        <button onClick={() => handleBatchAction('delete')} disabled={batchActionLoading || selectedEventIds.size === 0} className="px-3 py-1.5 bg-red-600/80 hover:bg-red-600 text-white rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors">Delete</button>
+                        <button onClick={() => { setMultiSelectMode(false); setSelectedEventIds(new Set()); setBatchActionError(null); setConfirmDeleteBatch(false); }} disabled={batchActionLoading} className="px-3 py-1.5 bg-brand-navy border border-border-subtle hover:border-brand-blue text-[#E6EDF3] rounded-md text-[12px] font-medium disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors">Exit</button>
                       </div>
                     )}
                   </div>
@@ -3159,7 +3262,11 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
                     <div className="flex items-center gap-2">
                       {activeView !== Views.AGENDA && (
                         <button 
-                          onClick={() => setMultiSelectMode(true)}
+                          onClick={() => {
+                            setBatchActionError(null);
+                            setMultiSelectMode(true);
+                            loadBulkCancelShiftsModal().catch(() => {});
+                          }}
                           className="flex items-center justify-center px-3 py-1.5 bg-brand-bg border border-border-subtle hover:border-brand-blue text-[#E6EDF3] text-[11px] font-medium rounded-md transition-colors w-full sm:w-auto"
                         >
                           Select Mode
@@ -3353,6 +3460,22 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
               fetchData();
             }}
             client={rosterBuilderClient}
+          />
+        )}
+
+        {isBulkCancelModalOpen && user?.role === 'ADMIN' && (
+          <BulkCancelShiftsModal
+            isOpen={isBulkCancelModalOpen}
+            onClose={() => setIsBulkCancelModalOpen(false)}
+            selectedShifts={selectedShiftObjects}
+            cancellationNoticePeriod={settings?.cancellationNoticePeriod}
+            token={token}
+            onCompleted={() => {
+              setIsBulkCancelModalOpen(false);
+              setMultiSelectMode(false);
+              setSelectedEventIds(new Set());
+              fetchData();
+            }}
           />
         )}
       </React.Suspense>

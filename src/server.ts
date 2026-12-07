@@ -24114,7 +24114,14 @@ app.get("/api/health", (req, res) => {
     requireAdmin,
     async (req: any, res: any) => {
       try {
-        const { action, shiftIds } = req.body;
+        const {
+          action,
+          shiftIds,
+          reason,
+          clientGaveNotice = true,
+          staffAttended = false,
+          staffPayHours = 0,
+        } = req.body;
         if (
           !action ||
           !shiftIds ||
@@ -24126,15 +24133,333 @@ app.get("/api/health", (req, res) => {
             .json({ error: "Valid action and shiftIds array required" });
         }
 
-        const validActions = ["publish", "unpublish", "delete"];
+        const validActions = ["publish", "unpublish", "delete", "cancel"];
         if (!validActions.includes(action)) {
           return res.status(400).json({ error: "Invalid action" });
         }
 
-        // Filter out any IDs starting with 'rb_' (respite wrapper shifts)
-        const pureShiftIds = shiftIds.filter(
-          (id) => typeof id === "number" || !String(id).startsWith("rb_"),
-        );
+        const pureShiftIds = shiftIds
+          .filter(
+            (id) => typeof id === "number" || !String(id).startsWith("rb_"),
+          )
+          .map((id) => Number(id))
+          .filter((n) => Number.isInteger(n) && n > 0);
+
+        const respiteBookingIds = shiftIds
+          .filter((id) => String(id).startsWith("rb_"))
+          .map((id) => Number(String(id).slice(3)))
+          .filter((n) => Number.isInteger(n) && n > 0);
+
+        if (action === "cancel") {
+          const trimmedReason =
+            typeof reason === "string" ? reason.trim().slice(0, 2000) : "";
+          if (!trimmedReason) {
+            return res
+              .status(400)
+              .json({ error: "A cancellation reason is required" });
+          }
+
+          const gaveNotice =
+            clientGaveNotice !== false && clientGaveNotice !== "false";
+          const attended = Boolean(staffAttended);
+          const finalCancelledPayHours = attended
+            ? Math.max(0, Number(staffPayHours) || 0)
+            : 0;
+
+          if (attended && finalCancelledPayHours <= 0) {
+            return res.status(400).json({
+              error:
+                "Valid staff pay hours are required when staff attended the shift",
+            });
+          }
+
+          if (pureShiftIds.length === 0 && respiteBookingIds.length === 0) {
+            return res.json({
+              success: true,
+              cancelledCount: 0,
+              skippedCount: 0,
+              message: "No valid shifts supplied for cancellation",
+            });
+          }
+
+          let finalReason = `Cancelled: ${trimmedReason}`;
+          if (!gaveNotice) {
+            finalReason += " (Less than required notice)";
+          }
+
+          const shiftsToCancel: any[] = [];
+          let skippedCount = 0;
+
+          if (pureShiftIds.length > 0) {
+            const shiftPlaceholders = pureShiftIds.map(() => "?").join(",");
+            const candidateShifts = db
+              .prepare(
+                `SELECT * FROM shifts WHERE id IN (${shiftPlaceholders})`,
+              )
+              .all(...pureShiftIds) as any[];
+
+            for (const s of candidateShifts) {
+              const lockInfo = getShiftInvoiceLockStatus(s.id);
+              if (
+                s.status === "CANCELLED" ||
+                s.status === "COMPLETED" ||
+                lockInfo.isLocked
+              ) {
+                skippedCount++;
+                continue;
+              }
+              shiftsToCancel.push(s);
+            }
+          }
+
+          const respiteIdsToCancel: number[] = [];
+          const respiteChildShifts: any[] = [];
+          if (respiteBookingIds.length > 0) {
+            const rbPlaceholders = respiteBookingIds.map(() => "?").join(",");
+            const bookings = db
+              .prepare(
+                `SELECT id, client_id, status FROM respite_bookings WHERE id IN (${rbPlaceholders})`,
+              )
+              .all(...respiteBookingIds) as any[];
+            for (const b of bookings) {
+              if (b.status === "CANCELLED" || b.status === "COMPLETED") {
+                skippedCount++;
+                continue;
+              }
+              respiteIdsToCancel.push(Number(b.id));
+              const children = db
+                .prepare(
+                  "SELECT * FROM shifts WHERE respite_booking_id = ? AND status NOT IN ('CANCELLED', 'COMPLETED')",
+                )
+                .all(b.id) as any[];
+              for (const child of children) {
+                respiteChildShifts.push(child);
+              }
+            }
+          }
+
+          if (shiftsToCancel.length === 0 && respiteIdsToCancel.length === 0) {
+            return res.json({
+              success: true,
+              cancelledCount: 0,
+              skippedCount,
+              message:
+                "All selected shifts were already completed, cancelled, or invoice-locked",
+            });
+          }
+
+          // Deduplicate (staff_id, YYYY-MM-DD) for travel cascade recalculation
+          const staffDayMap = new Map<string, { staffId: number; startTime: string }>();
+          const trackStaffDay = (s: any) => {
+            const sId = Number(s.staff_id);
+            if (sId > 0 && s.start_time) {
+              const dayKey = `${sId}|${String(s.start_time).slice(0, 10)}`;
+              if (!staffDayMap.has(dayKey)) {
+                staffDayMap.set(dayKey, {
+                  staffId: sId,
+                  startTime: String(s.start_time),
+                });
+              }
+            }
+          };
+
+          // Pre-recalculate travel when staff attended & travel was not yet initialized (matches single-shift cancel)
+          if (finalCancelledPayHours > 0) {
+            const preRecalcMap = new Map<string, { staffId: number; startTime: string }>();
+            for (const s of shiftsToCancel) {
+              const sId = Number(s.staff_id);
+              if (
+                sId > 0 &&
+                s.start_time &&
+                Number(s.provider_travel_km || 0) === 0 &&
+                Number(s.home_care_travel_km || 0) === 0
+              ) {
+                const dayKey = `${sId}|${String(s.start_time).slice(0, 10)}`;
+                if (!preRecalcMap.has(dayKey)) {
+                  preRecalcMap.set(dayKey, {
+                    staffId: sId,
+                    startTime: String(s.start_time),
+                  });
+                }
+              }
+            }
+            for (const item of preRecalcMap.values()) {
+              await recalculateDayTravelForStaff(item.staffId, item.startTime);
+            }
+          }
+
+          db.transaction(() => {
+            if (finalCancelledPayHours > 0) {
+              const updatePaidCancel = db.prepare(
+                "UPDATE shifts SET status = 'CANCELLED', notes = ?, cancelled_pay_hours = ? WHERE id = ?",
+              );
+              for (const s of shiftsToCancel) {
+                updatePaidCancel.run(finalReason, finalCancelledPayHours, s.id);
+                trackStaffDay(s);
+              }
+            } else {
+              const updateUnpaidCancel = db.prepare(
+                "UPDATE shifts SET status = 'CANCELLED', notes = ?, cancelled_pay_hours = 0, provider_travel_km = 0, provider_travel_minutes = 0, provider_travel_cost = 0, home_care_travel_km = 0, home_care_travel_total = 0, abt_km = 0, abt_cost = 0 WHERE id = ?",
+              );
+              for (const s of shiftsToCancel) {
+                updateUnpaidCancel.run(finalReason, s.id);
+                trackStaffDay(s);
+              }
+            }
+
+            if (respiteIdsToCancel.length > 0) {
+              const updateRespite = db.prepare(
+                "UPDATE respite_bookings SET status = 'CANCELLED' WHERE id = ?",
+              );
+              const updateRespiteChild = db.prepare(
+                "UPDATE shifts SET status = 'CANCELLED', notes = ?, cancelled_pay_hours = 0, provider_travel_km = 0, provider_travel_minutes = 0, provider_travel_cost = 0, home_care_travel_km = 0, home_care_travel_total = 0, abt_km = 0, abt_cost = 0 WHERE id = ?",
+              );
+              for (const rbId of respiteIdsToCancel) {
+                updateRespite.run(rbId);
+              }
+              for (const child of respiteChildShifts) {
+                updateRespiteChild.run(finalReason, child.id);
+                trackStaffDay(child);
+              }
+            }
+          })();
+
+          for (const item of staffDayMap.values()) {
+            await recalculateDayTravelForStaff(item.staffId, item.startTime);
+          }
+
+          if (!gaveNotice) {
+            for (const s of shiftsToCancel) {
+              try {
+                generateInvoiceForShift(s.id);
+                console.log(
+                  `[DEBUG] Generated invoice for cancelled shift ${s.id} due to late notice.`,
+                );
+              } catch (e) {
+                console.error(
+                  `[DEBUG] Failed to generate invoice for cancelled shift ${s.id}:`,
+                  e,
+                );
+              }
+            }
+          }
+
+          // Send grouped notifications to assigned support workers and administrators
+          try {
+            const allAffectedShifts = [...shiftsToCancel, ...respiteChildShifts];
+            if (allAffectedShifts.length > 0) {
+              const clientIds = Array.from(
+                new Set(
+                  allAffectedShifts
+                    .map((s) => Number(s.client_id))
+                    .filter((id) => id > 0),
+                ),
+              );
+              const clientNameMap = new Map<number, string>();
+              if (clientIds.length > 0) {
+                const cPlaceholders = clientIds.map(() => "?").join(",");
+                const clientRows = db
+                  .prepare(
+                    `SELECT id, first_name, last_name FROM clients WHERE id IN (${cPlaceholders})`,
+                  )
+                  .all(...clientIds) as any[];
+                for (const c of clientRows) {
+                  clientNameMap.set(
+                    Number(c.id),
+                    `${c.first_name || ""} ${c.last_name || ""}`.trim() ||
+                      "Client",
+                  );
+                }
+              }
+
+              const formatClientSummary = (shiftsSubset: any[]) => {
+                const names = Array.from(
+                  new Set(
+                    shiftsSubset.map(
+                      (s) =>
+                        clientNameMap.get(Number(s.client_id)) || "a client",
+                    ),
+                  ),
+                );
+                if (names.length === 1) return names[0];
+                if (names.length === 2) return `${names[0]} and ${names[1]}`;
+                return `${names[0]} and ${names.length - 1} other clients`;
+              };
+
+              const insertNotif = db.prepare(
+                "INSERT INTO notifications (user_id, type, title, message, link) VALUES (?, ?, ?, ?, ?)",
+              );
+
+              const admins = db
+                .prepare(
+                  "SELECT id FROM users WHERE role = 'ADMIN' OR can_switch_admin = 1",
+                )
+                .all() as any[];
+              const adminIdSet = new Set<number>(
+                admins.map((a) => Number(a.id)).filter((id) => id > 0),
+              );
+
+              // Notify each assigned staff member (excluding admins so admins receive one consolidated summary)
+              const shiftsByStaff = new Map<number, any[]>();
+              for (const s of allAffectedShifts) {
+                const sId = Number(s.staff_id);
+                if (sId > 0) {
+                  const arr = shiftsByStaff.get(sId) || [];
+                  arr.push(s);
+                  shiftsByStaff.set(sId, arr);
+                }
+              }
+
+              for (const [staffId, staffShifts] of shiftsByStaff.entries()) {
+                if (adminIdSet.has(staffId)) continue;
+                const clientSummary = formatClientSummary(staffShifts);
+                const count = staffShifts.length;
+                const msg =
+                  count === 1
+                    ? `Admin cancelled your shift with ${clientSummary}. Reason: ${trimmedReason}`
+                    : `Admin cancelled ${count} shifts with ${clientSummary}. Reason: ${trimmedReason}`;
+                insertNotif.run(
+                  staffId,
+                  "SHIFT_CANCELLED",
+                  count === 1 ? "Shift Cancelled" : "Shifts Cancelled",
+                  msg,
+                  "/roster",
+                );
+              }
+
+              const totalCancelled =
+                shiftsToCancel.length + respiteIdsToCancel.length;
+              const adminClientSummary = formatClientSummary(allAffectedShifts);
+              const adminMsg =
+                totalCancelled === 1
+                  ? `Admin cancelled 1 shift for ${adminClientSummary}. Reason: ${trimmedReason}`
+                  : `Admin cancelled ${totalCancelled} shifts for ${adminClientSummary}. Reason: ${trimmedReason}`;
+
+              for (const adminId of adminIdSet) {
+                insertNotif.run(
+                  adminId,
+                  "SHIFT_CANCELLED",
+                  totalCancelled === 1 ? "Shift Cancelled" : "Shifts Cancelled",
+                  adminMsg,
+                  "/roster",
+                );
+              }
+            }
+          } catch (notifErr) {
+            logger.error(
+              `Failed to create notifications for batch cancelled shifts: ${notifErr}`,
+            );
+          }
+
+          const cancelledCount =
+            shiftsToCancel.length + respiteIdsToCancel.length;
+          return res.json({
+            success: true,
+            cancelledCount,
+            skippedCount,
+            message: `Cancelled ${cancelledCount} shift${cancelledCount === 1 ? "" : "s"}`,
+          });
+        }
 
         if (pureShiftIds.length === 0) {
           return res.json({
@@ -24183,12 +24508,12 @@ app.get("/api/health", (req, res) => {
               if (inv.file_path) {
                 const filePath = path.join(
                   process.cwd(),
-              "data",
-              "invoices",
+                  "data",
+                  "invoices",
                   inv.file_path,
                 );
                 console.log("Checking path:", filePath, fs.existsSync(filePath));
-          if (fs.existsSync(filePath)) {
+                if (fs.existsSync(filePath)) {
                   try {
                     fs.unlinkSync(filePath);
                   } catch (e) {
