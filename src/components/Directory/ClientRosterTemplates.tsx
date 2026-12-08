@@ -579,47 +579,79 @@ export default function ClientRosterTemplates({
     }
   }, [settings?.timezone]);
 
-  const handleDurationChange = (val: string, baseStartOverride?: string) => {
-    setGenerateDuration(val);
-    const effectiveBaseStart =
-      baseStartOverride ||
-      viewedTemplateObj?.effective_start_date ||
-      activeQuarter.startDateStr;
-    if (val === 'Current Quarter') {
-      setGenerateStartDate(effectiveBaseStart);
-      setGenerateEndDate(activeQuarter.endDateStr);
-      return;
-    }
-    const startCandidate = baseStartOverride || generateStartDate || effectiveBaseStart;
-    if (!startCandidate) return;
-    const [y, m, d] = startCandidate.split('-');
-    const start = new Date(Number(y), Number(m) - 1, Number(d), 12, 0, 0);
+  const computePresetEndDateFromStart = (startDateStr: string, presetVal: string): string => {
+    if (!startDateStr) return '';
+    const [y, m, d] = startDateStr.split('-').map(Number);
+    if (!y || !m || !d) return '';
+    const start = new Date(y, m - 1, d, 12, 0, 0);
+    const addMonthsInclusive = (s: Date, monthsToAdd: number) => {
+      if (s.getDate() === 1) {
+        return new Date(s.getFullYear(), s.getMonth() + monthsToAdd, 0, 12, 0, 0);
+      }
+      const targetMonthLastDay = new Date(s.getFullYear(), s.getMonth() + monthsToAdd + 1, 0, 12, 0, 0).getDate();
+      const clampedDay = Math.min(s.getDate(), targetMonthLastDay);
+      const nextAnniv = new Date(s.getFullYear(), s.getMonth() + monthsToAdd, clampedDay, 12, 0, 0);
+      nextAnniv.setDate(nextAnniv.getDate() - 1);
+      return nextAnniv;
+    };
     let end = new Date(start);
-    if (val === 'Week') {
+    if (presetVal === 'Week') {
       end.setDate(start.getDate() + 6);
-    } else if (val === 'Fortnight') {
+    } else if (presetVal === 'Fortnight') {
       end.setDate(start.getDate() + 13);
-    } else if (val === 'Month') {
-      end = new Date(start.getFullYear(), start.getMonth() + 1, 0, 12, 0, 0);
-    } else if (val === '2 Months') {
-      end = new Date(start.getFullYear(), start.getMonth() + 2, 0, 12, 0, 0);
-    } else if (val === '3 Months') {
-      end = new Date(start.getFullYear(), start.getMonth() + 3, 0, 12, 0, 0);
-    } else if (val === '6 Months') {
-      end = new Date(start.getFullYear(), start.getMonth() + 6, 0, 12, 0, 0);
-    } else if (val === '9 Months') {
-      end = new Date(start.getFullYear(), start.getMonth() + 9, 0, 12, 0, 0);
-    } else if (val === '12 Months') {
-      end = new Date(start.getFullYear(), start.getMonth() + 12, 0, 12, 0, 0);
+    } else if (presetVal === 'Month') {
+      end = addMonthsInclusive(start, 1);
+    } else if (presetVal === '2 Months') {
+      end = addMonthsInclusive(start, 2);
+    } else if (presetVal === '3 Months') {
+      end = addMonthsInclusive(start, 3);
+    } else if (presetVal === '6 Months') {
+      end = addMonthsInclusive(start, 6);
+    } else if (presetVal === '9 Months') {
+      end = addMonthsInclusive(start, 9);
+    } else if (presetVal === '12 Months') {
+      end = addMonthsInclusive(start, 12);
     }
     const yEnd = end.getFullYear();
     const mEnd = String(end.getMonth() + 1).padStart(2, '0');
     const dEnd = String(end.getDate()).padStart(2, '0');
-    setGenerateEndDate(`${yEnd}-${mEnd}-${dEnd}`);
+    return `${yEnd}-${mEnd}-${dEnd}`;
+  };
+
+  const handleDurationChange = (val: string, baseStartOverride?: string) => {
+    const prevDuration = generateDuration;
+    setGenerateDuration(val);
+    setGenerateError(null);
+    const quarterEffectiveStart =
+      baseStartOverride ||
+      viewedTemplateObj?.effective_start_date ||
+      activeQuarter.startDateStr;
+    if (val === 'Current Quarter') {
+      setGenerateStartDate(quarterEffectiveStart);
+      setGenerateEndDate(activeQuarter.endDateStr);
+      return;
+    }
+    let startCandidate = baseStartOverride || generateStartDate || todayStr || quarterEffectiveStart;
+    if (
+      !baseStartOverride &&
+      prevDuration === 'Current Quarter' &&
+      todayStr &&
+      startCandidate < todayStr &&
+      todayStr <= activeQuarter.endDateStr
+    ) {
+      startCandidate = todayStr;
+    }
+    if (!startCandidate) return;
+    setGenerateStartDate(startCandidate);
+    const nextEnd = computePresetEndDateFromStart(startCandidate, val);
+    if (nextEnd) {
+      setGenerateEndDate(nextEnd);
+    }
   };
 
   const [generating, setGenerating] = useState(false);
   const [generateResult, setGenerateResult] = useState<any>(null);
+  const [generateError, setGenerateError] = useState<string | null>(null);
 
   // Conflicts modal state
   const [showConflictsModal, setShowConflictsModal] = useState(false);
@@ -3227,11 +3259,12 @@ export default function ClientRosterTemplates({
 
   const handleGenerateRoster = async () => {
     if (!generateStartDate || !generateEndDate) {
-      alert('Please select start and end dates.');
+      setGenerateError('Please select start and end dates.');
       return;
     }
     setGenerating(true);
     setGenerateResult(null);
+    setGenerateError(null);
 
     if (clearExisting) {
       executeGenerateRoster('all');
@@ -3245,7 +3278,7 @@ export default function ClientRosterTemplates({
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ startDate: generateStartDate, endDate: generateEndDate, dryRun: true, templateName: targetGenTemplate, clearExisting: false })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         if (data.existingShiftsCount > 0 || (data.conflicts && data.conflicts.length > 0)) {
           setExistingShiftsCount(data.existingShiftsCount || 0);
@@ -3257,12 +3290,12 @@ export default function ClientRosterTemplates({
           executeGenerateRoster('all');
         }
       } else {
-        alert(data.error || 'Failed to check roster.');
+        setGenerateError(data.error || 'Failed to check roster.');
         setGenerating(false);
       }
     } catch (e) {
       console.error(e);
-      alert('Error connecting to server.');
+      setGenerateError('Error connecting to server.');
       setGenerating(false);
     }
   };
@@ -3270,6 +3303,7 @@ export default function ClientRosterTemplates({
   const executeGenerateRoster = async (overwriteParam: any) => {
     setResolvingConflicts(true);
     setGenerating(true);
+    setGenerateError(null);
     try {
       const targetGenTemplate = viewedTemplateObj?.template_name || activeTemplateName || 'Default Template';
       const res = await fetch(`/api/clients/${clientId}/generate-roster`, {
@@ -3277,20 +3311,23 @@ export default function ClientRosterTemplates({
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ startDate: generateStartDate, endDate: generateEndDate, dryRun: false, overwriteConflicts: overwriteParam, templateName: targetGenTemplate, clearExisting })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (res.ok && data.success) {
         setGenerateResult(data);
+        setGenerateError(null);
         setShowConflictsModal(false);
         setShowRunBuilderModal(false);
         fetchData();
         window.dispatchEvent(new CustomEvent('offline-sync-completed'));
       } else {
-        alert(data.error || 'Failed to generate roster.');
+        setShowConflictsModal(false);
+        setGenerateError(data.error || 'Failed to generate roster.');
       }
     } catch (e) {
       console.error(e);
-      alert('Error generating roster.');
+      setShowConflictsModal(false);
+      setGenerateError('Error generating roster.');
     } finally {
       setResolvingConflicts(false);
       setGenerating(false);
@@ -6106,6 +6143,7 @@ export default function ClientRosterTemplates({
                         const targetGenTemplate = viewedTemplateObj?.template_name || activeTemplateName || 'Default Template';
                         setRunBuilderTemplate(targetGenTemplate);
                         setGenerateResult(null);
+                        setGenerateError(null);
                         const startForBuild = resolvedEffectiveStartDateStr;
                         const endForBuild =
                           homeCareQuarterlySummary?.templateEffectiveEndStr ||
@@ -6115,8 +6153,15 @@ export default function ClientRosterTemplates({
                           setGenerateStartDate(startForBuild);
                           setGenerateEndDate(endForBuild);
                         } else {
-                          handleDurationChange(generateDuration || 'Month', startForBuild);
-                          setGenerateStartDate(startForBuild);
+                          const defaultNdisStart =
+                            todayStr && todayStr >= activeQuarter.startDateStr && todayStr <= activeQuarter.endDateStr
+                              ? todayStr
+                              : startForBuild;
+                          const initialPreset =
+                            generateDuration && generateDuration !== 'Current Quarter'
+                              ? generateDuration
+                              : 'Month';
+                          handleDurationChange(initialPreset, defaultNdisStart);
                         }
                         setShowRunBuilderModal(true);
                       }}
@@ -6715,7 +6760,12 @@ export default function ClientRosterTemplates({
                 <label className="block text-xs font-medium text-zinc-400 mb-2">Duration Preset</label>
                 <select
                   value={generateDuration}
-                  onChange={(e) => handleDurationChange(e.target.value, resolvedEffectiveStartDateStr)}
+                  onChange={(e) =>
+                    handleDurationChange(
+                      e.target.value,
+                      e.target.value === 'Current Quarter' ? resolvedEffectiveStartDateStr : undefined
+                    )
+                  }
                   className="w-full bg-[#121214] border border-white/[0.08] rounded-md px-3 py-2 text-sm text-white focus:border-brand-teal outline-none transition-colors"
                 >
                   {isClientHomeCare && (
@@ -6741,22 +6791,12 @@ export default function ClientRosterTemplates({
                     onChange={e => {
                       const newStartStr = e.target.value;
                       setGenerateStartDate(newStartStr);
+                      setGenerateError(null);
                       if (!newStartStr || generateDuration === 'Current Quarter') return;
-                      const [y, m, d] = newStartStr.split('-');
-                      const start = new Date(Number(y), Number(m) - 1, Number(d), 12, 0, 0);
-                      let end = new Date(start);
-                      if (generateDuration === 'Week') end.setDate(start.getDate() + 6);
-                      else if (generateDuration === 'Fortnight') end.setDate(start.getDate() + 13);
-                      else if (generateDuration === 'Month') end = new Date(start.getFullYear(), start.getMonth() + 1, 0, 12, 0, 0);
-                      else if (generateDuration === '2 Months') end = new Date(start.getFullYear(), start.getMonth() + 2, 0, 12, 0, 0);
-                      else if (generateDuration === '3 Months') end = new Date(start.getFullYear(), start.getMonth() + 3, 0, 12, 0, 0);
-                      else if (generateDuration === '6 Months') end = new Date(start.getFullYear(), start.getMonth() + 6, 0, 12, 0, 0);
-                      else if (generateDuration === '9 Months') end = new Date(start.getFullYear(), start.getMonth() + 9, 0, 12, 0, 0);
-                      else if (generateDuration === '12 Months') end = new Date(start.getFullYear(), start.getMonth() + 12, 0, 12, 0, 0);
-                      const yEnd = end.getFullYear();
-                      const mEnd = String(end.getMonth() + 1).padStart(2, '0');
-                      const dEnd = String(end.getDate()).padStart(2, '0');
-                      setGenerateEndDate(`${yEnd}-${mEnd}-${dEnd}`);
+                      const nextEnd = computePresetEndDateFromStart(newStartStr, generateDuration);
+                      if (nextEnd) {
+                        setGenerateEndDate(nextEnd);
+                      }
                     }}
                     className="w-full bg-[#121214] border border-white/[0.08] rounded-md px-3 py-2 text-sm text-white focus:border-brand-teal outline-none transition-colors"
                   />
@@ -6766,7 +6806,10 @@ export default function ClientRosterTemplates({
                   <CustomDatePicker
                     position="bottom"
                     value={generateEndDate}
-                    onChange={e => setGenerateEndDate(e.target.value)}
+                    onChange={e => {
+                      setGenerateEndDate(e.target.value);
+                      setGenerateError(null);
+                    }}
                     className="w-full bg-[#121214] border border-white/[0.08] rounded-md px-3 py-2 text-sm text-white focus:border-brand-teal outline-none transition-colors"
                   />
                 </div>
@@ -6819,6 +6862,13 @@ export default function ClientRosterTemplates({
                       );
                     })}
                   </ul>
+                </div>
+              )}
+
+              {generateError && (
+                <div className="bg-red-500/10 border border-red-500/40 rounded-lg p-3 text-xs text-red-200 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{generateError}</span>
                 </div>
               )}
 

@@ -21813,6 +21813,20 @@ app.get("/api/health", (req, res) => {
           let endDt = new Date(`${endDate}T12:00:00Z`);
           
           const masterPl = db.prepare("SELECT effective_date FROM price_lists WHERE is_master = 1 LIMIT 1").get() as any;
+          const todayInTz = formatInTimeZone(new Date(), timezone, "yyyy-MM-dd");
+
+          const hasLockedCalendarOverlap = (slotStartUtc: Date, slotEndUtc: Date): boolean => {
+            const row = db
+              .prepare(
+                `SELECT 1 FROM shifts
+                 WHERE client_id = ?
+                   AND start_time < ? AND end_time > ?
+                   AND UPPER(COALESCE(status, '')) IN ('COMPLETED', 'IN_PROGRESS', 'CANCELLED')
+                 LIMIT 1`
+              )
+              .get(clientId, slotEndUtc.toISOString(), slotStartUtc.toISOString());
+            return Boolean(row);
+          };
 
           // Loop through dates
           for (
@@ -21825,8 +21839,14 @@ app.get("/api/health", (req, res) => {
             const dayOfWeek = localNoon.getUTCDay(); // 0 is Sunday, 6 is Saturday
 
             let todaysTemplates = templates.filter((t: any) => {
+              if (Boolean(t.is_manual_invoice) || (t.start_time === "00:00" && t.end_time === "00:00")) {
+                return false;
+              }
               const sType = String(t.schedule_type || "ONGOING").toUpperCase();
-              if (sType === "ONE_OFF" && t.one_off_date) {
+              const linkedStatus = t.linked_shift_status ? String(t.linked_shift_status).toUpperCase() : "";
+              if (sType === "ONE_OFF") {
+                if (linkedStatus === "CANCELLED") return false;
+                if (!t.one_off_date) return false;
                 return shiftDateStr === String(t.one_off_date).split("T")[0];
               }
               if (t.day_of_week !== dayOfWeek) return false;
@@ -21878,13 +21898,19 @@ app.get("/api/health", (req, res) => {
               return true;
             });
 
-            // Guard against intra-template time clashes on the same calendar date (if a ONE_OFF shift overlaps a recurring shift on this date, let the ONE_OFF shift take priority)
+            // Guard against intra-template time clashes on the same calendar date (ONE_OFF overrides recurring; past/locked dates resolve deterministically without failing the build)
             if (todaysTemplates.length > 1) {
-              const recurringIdsOverriddenByOneOff = new Set<number>();
+              const overriddenTemplateIds = new Set<number>();
               for (let i = 0; i < todaysTemplates.length; i++) {
                 for (let j = i + 1; j < todaysTemplates.length; j++) {
                   const a = todaysTemplates[i];
                   const b = todaysTemplates[j];
+                  if (
+                    (a.id && overriddenTemplateIds.has(Number(a.id))) ||
+                    (b.id && overriddenTemplateIds.has(Number(b.id)))
+                  ) {
+                    continue;
+                  }
                   if ((a.start_time === "00:00" && a.end_time === "00:00") || (b.start_time === "00:00" && b.end_time === "00:00")) {
                     continue;
                   }
@@ -21893,30 +21919,80 @@ app.get("/api/health", (req, res) => {
                   const bStartDt = getUtcTimeFromLocal(shiftDateStr, b.start_time, timezone);
                   const bEndDt = getUtcTimeFromLocal(shiftDateStr, b.end_time, timezone);
                   if (aStartDt < bEndDt && aEndDt > bStartDt) {
-                    const aIsOneOff = String(a.schedule_type || "ONGOING").toUpperCase() === "ONE_OFF";
-                    const bIsOneOff = String(b.schedule_type || "ONGOING").toUpperCase() === "ONE_OFF";
+                    const aType = String(a.schedule_type || "ONGOING").toUpperCase();
+                    const bType = String(b.schedule_type || "ONGOING").toUpperCase();
+                    const aIsOneOff = aType === "ONE_OFF";
+                    const bIsOneOff = bType === "ONE_OFF";
                     if (aIsOneOff && !bIsOneOff && b.id) {
-                      recurringIdsOverriddenByOneOff.add(Number(b.id));
+                      overriddenTemplateIds.add(Number(b.id));
                       continue;
                     }
                     if (bIsOneOff && !aIsOneOff && a.id) {
-                      recurringIdsOverriddenByOneOff.add(Number(a.id));
+                      overriddenTemplateIds.add(Number(a.id));
                       continue;
                     }
+
+                    // If two ONE_OFF rows overlap and either is already COMPLETED / IN_PROGRESS on the calendar, skip the already-locked one
+                    const aLinked = a.linked_shift_status ? String(a.linked_shift_status).toUpperCase() : "";
+                    const bLinked = b.linked_shift_status ? String(b.linked_shift_status).toUpperCase() : "";
+                    const aLockedOneOff = aIsOneOff && (aLinked === "COMPLETED" || aLinked === "IN_PROGRESS");
+                    const bLockedOneOff = bIsOneOff && (bLinked === "COMPLETED" || bLinked === "IN_PROGRESS");
+                    if (aLockedOneOff && a.id) {
+                      overriddenTemplateIds.add(Number(a.id));
+                      continue;
+                    }
+                    if (bLockedOneOff && b.id) {
+                      overriddenTemplateIds.add(Number(b.id));
+                      continue;
+                    }
+
+                    // Never fail the build on past dates (< todayInTz), matching the frontend template clash detector
+                    if (shiftDateStr < todayInTz) {
+                      if (aType === "FIXED" && bType !== "FIXED" && b.id) {
+                        overriddenTemplateIds.add(Number(b.id));
+                      } else if (bType === "FIXED" && aType !== "FIXED" && a.id) {
+                        overriddenTemplateIds.add(Number(a.id));
+                      } else if (b.id) {
+                        overriddenTemplateIds.add(Number(b.id));
+                      }
+                      continue;
+                    }
+
+                    // If an existing locked calendar shift (COMPLETED, IN_PROGRESS, CANCELLED) already occupies either slot, let the locked check skip it rather than aborting the build
+                    const aBlockedByLocked = hasLockedCalendarOverlap(aStartDt, aEndDt);
+                    const bBlockedByLocked = hasLockedCalendarOverlap(bStartDt, bEndDt);
+                    if (aBlockedByLocked && a.id) {
+                      overriddenTemplateIds.add(Number(a.id));
+                      continue;
+                    }
+                    if (bBlockedByLocked && b.id) {
+                      overriddenTemplateIds.add(Number(b.id));
+                      continue;
+                    }
+
                     const [yStr, mStr, dStr] = shiftDateStr.split("-");
                     const formattedClashDate = `${dStr}/${mStr}/${yStr}`;
-                    throw new Error(
+                    const clashErr: any = new Error(
                       `Template "${targetTemplateName || templateName}" contains overlapping shifts on ${formattedClashDate} (${a.start_time}–${a.end_time} and ${b.start_time}–${b.end_time}). Please resolve the shift time clash in the template builder first.`
                     );
+                    clashErr.statusCode = 400;
+                    throw clashErr;
                   }
                 }
               }
-              if (recurringIdsOverriddenByOneOff.size > 0) {
+              if (overriddenTemplateIds.size > 0) {
                 todaysTemplates = todaysTemplates.filter(
-                  (t: any) => !recurringIdsOverriddenByOneOff.has(Number(t.id)),
+                  (t: any) => !overriddenTemplateIds.has(Number(t.id)),
                 );
               }
             }
+
+            // Skip ONE_OFF rows whose linked shift is already COMPLETED / IN_PROGRESS / CANCELLED on the calendar
+            todaysTemplates = todaysTemplates.filter((t: any) => {
+              if (String(t.schedule_type || "ONGOING").toUpperCase() !== "ONE_OFF") return true;
+              const linkedStatus = t.linked_shift_status ? String(t.linked_shift_status).toUpperCase() : "";
+              return !["COMPLETED", "IN_PROGRESS", "CANCELLED"].includes(linkedStatus);
+            });
 
             for (const tmpl of todaysTemplates) {
               // Create timestamps
@@ -22249,6 +22325,9 @@ app.get("/api/health", (req, res) => {
           dryRun,
         });
       } catch (e: any) {
+        if (e?.statusCode === 400 && e?.message) {
+          return res.status(400).json({ error: e.message });
+        }
         logger.error(`API Error: ${e}`, { error: "Internal Server Error" });
         res.status(500).json({ error: "Internal Server Error" });
       }
