@@ -2309,6 +2309,27 @@ export default function ClientRosterTemplates({
     setServicesData(prev => prev.filter((_, i) => i !== index));
   };
 
+  const calcTemplateDurationHours = (sTime: string, eTime: string): number | null => {
+    if (!sTime || !eTime) return null;
+    const start = new Date(`1970-01-01T${sTime}:00`);
+    const end = new Date(`1970-01-01T${eTime}:00`);
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || end <= start) return null;
+    const diffHrs = (end.getTime() - start.getTime()) / (1000 * 60 * 60);
+    return diffHrs % 1 === 0 ? diffHrs : Number(diffHrs.toFixed(2));
+  };
+
+  const isMainTemplateHourlyService = (serviceId: string, dayNum: number, timeStr: string): boolean => {
+    if (!serviceId) return false;
+    const details = getServiceDetails(serviceId, dayNum, timeStr);
+    if (details.unit !== 'Hour') return false;
+    const lowerName = (details.name || '').toLowerCase();
+    const isProviderTravel = lowerName.includes('provider travel');
+    const isABT =
+      lowerName.includes('activity based transport') ||
+      lowerName.includes('activity-based transport');
+    return !isProviderTravel && !isABT;
+  };
+
   const handleServiceChange = (index: number, newServiceId: string) => {
     setServicesData(prev => {
       const copy = [...prev];
@@ -2316,14 +2337,17 @@ export default function ClientRosterTemplates({
         copy[index] = { ...copy[index], serviceId: '', rateOverride: '', qtyOverride: '', fundingStream: 'ON' };
         return copy;
       }
-      const sDetails = getServiceDetails(newServiceId, daysOfWeek[0] ?? 1, startTime);
+      const day = daysOfWeek[0] ?? 1;
+      const sDetails = getServiceDetails(newServiceId, day, startTime);
       const effectiveRate = sDetails.rate > 0 ? sDetails.rate.toFixed(2) : '';
-      const effectiveQty = sDetails.unit === 'Hour' ? shiftHours : 1;
+      const isMainHourly = isMainTemplateHourlyService(newServiceId, day, startTime);
+      const roundedShiftHrs = shiftHours % 1 === 0 ? shiftHours : Number(shiftHours.toFixed(2));
+      const defaultQty = isMainHourly ? roundedShiftHrs : 1;
       copy[index] = {
         ...copy[index],
         serviceId: newServiceId,
         rateOverride: effectiveRate,
-        qtyOverride: copy[index].qtyOverride || (effectiveQty % 1 === 0 ? effectiveQty : Number(effectiveQty.toFixed(2))),
+        qtyOverride: defaultQty,
         fundingStream: sDetails.fundingStream || 'ON'
       };
       return copy;
@@ -2333,15 +2357,35 @@ export default function ClientRosterTemplates({
   const handleStartTimeChange = (newStartTime: string) => {
     setStartTime(newStartTime);
     const day = daysOfWeek[0] ?? 1;
+    const nextDuration = calcTemplateDurationHours(newStartTime, endTime);
     setServicesData(prev => prev.map(s => {
       if (!s.serviceId) return s;
       const oldDetails = getServiceDetails(s.serviceId, day, startTime);
       const newDetails = getServiceDetails(s.serviceId, day, newStartTime);
+      const updated = { ...s };
       if (!s.rateOverride || Number(s.rateOverride) === oldDetails.rate) {
-        return { ...s, rateOverride: newDetails.rate > 0 ? newDetails.rate.toFixed(2) : '' };
+        updated.rateOverride = newDetails.rate > 0 ? newDetails.rate.toFixed(2) : '';
       }
-      return s;
+      if (nextDuration !== null && isMainTemplateHourlyService(s.serviceId, day, newStartTime)) {
+        updated.qtyOverride = nextDuration;
+      }
+      return updated;
     }));
+  };
+
+  const handleEndTimeChange = (newEndTime: string) => {
+    setEndTime(newEndTime);
+    const day = daysOfWeek[0] ?? 1;
+    const nextDuration = calcTemplateDurationHours(startTime, newEndTime);
+    if (nextDuration !== null) {
+      setServicesData(prev => prev.map(s => {
+        if (!s.serviceId) return s;
+        if (isMainTemplateHourlyService(s.serviceId, day, startTime)) {
+          return { ...s, qtyOverride: nextDuration };
+        }
+        return s;
+      }));
+    }
   };
 
   const handleDayToggle = (idx: number) => {
@@ -6337,7 +6381,7 @@ export default function ClientRosterTemplates({
                         <CustomTimePicker
                           required
                           value={endTime}
-                          onChange={e => setEndTime(e.target.value)}
+                          onChange={e => handleEndTimeChange(e.target.value)}
                           className="w-full bg-[#121214] border border-white/[0.08] rounded-md px-3 py-2 text-sm text-white focus:border-brand-teal outline-none transition-colors"
                         />
                       </div>
