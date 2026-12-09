@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { motion } from 'motion/react';
-import { Plus, Edit2, Ban, CheckCircle, UsersIcon, UserPlus, Calendar, FileText, Tractor, Sparkles, Zap, Wrench, Activity, Droplet, Apple, Footprints, Smile, Mic, Mail, Copy, Check, Download, ChevronDown, X } from 'lucide-react';
+import { Plus, Edit2, Ban, CheckCircle, UsersIcon, UserPlus, Calendar, FileText, Tractor, Sparkles, Zap, Wrench, Activity, Droplet, Apple, Footprints, Smile, Mic, Mail, Copy, Check, Download, X } from 'lucide-react';
 import StaffModal from './StaffModal';
 import InviteStaffModal from './InviteStaffModal';
 import ClientModal from './ClientModal';
@@ -10,6 +10,7 @@ import ClientRosterModal from './ClientRosterModal';
 import ProviderModal from './ProviderModal';
 import ContractorModal from './ContractorModal';
 import EmploymentContractModal from './EmploymentContractModal';
+import ListmonkExportModal from './ListmonkExportModal';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { getAvatarUrl } from '../../utils/avatar';
 import { buildClientColorMap, getClientColor } from '../../utils/clientColors';
@@ -190,36 +191,14 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
   const [clientBudgetHealthMap, setClientBudgetHealthMap] = useState<Record<number, any>>({});
   const [budgetHealthLoaded, setBudgetHealthLoaded] = useState<boolean>(false);
   const [copiedHomeCareIdClientId, setCopiedHomeCareIdClientId] = useState<number | null>(null);
-  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const [isListmonkModalOpen, setIsListmonkModalOpen] = useState(false);
   const [exportNotice, setExportNotice] = useState<{ type: 'success' | 'warning'; message: string } | null>(null);
-  const exportMenuRef = React.useRef<HTMLDivElement | null>(null);
   const exportNoticeTimerRef = React.useRef<number | null>(null);
   const hasInitializedCoordinatorDefaultRef = React.useRef(false);
 
   useEffect(() => {
-    setIsExportMenuOpen(false);
     setExportNotice(null);
   }, [activeTab]);
-
-  useEffect(() => {
-    if (!isExportMenuOpen) return;
-    const handleClickOutside = (event: MouseEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
-        setIsExportMenuOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setIsExportMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isExportMenuOpen]);
 
   useEffect(() => {
     return () => {
@@ -579,56 +558,6 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
     return nameA.localeCompare(nameB);
   });
 
-  const normalizeListmonkEmail = (raw?: any): string | null => {
-    if (!raw) return null;
-    const cleaned = String(raw).trim().toLowerCase();
-    if (!cleaned || cleaned === 'n/a' || cleaned === 'none' || cleaned === 'null' || cleaned === 'undefined') {
-      return null;
-    }
-    if (cleaned.endsWith('@external.local')) {
-      return null;
-    }
-    if (!/^[^\s@,"]+@[^\s@,"]+\.[^\s@,"]+$/.test(cleaned)) {
-      return null;
-    }
-    return cleaned;
-  };
-
-  const sanitizeCsvText = (raw?: any): string => {
-    if (raw === null || raw === undefined) return '';
-    return String(raw)
-      .replace(/[\r\n\t]+/g, ' ')
-      .trim()
-      .replace(/^[=+\-@]+/, '');
-  };
-
-  const resolveStaffExportEmail = (s: any): string | null => {
-    if (Boolean(s?.is_external) && (!s?.email || String(s.email).toLowerCase().endsWith('@external.local'))) {
-      return null;
-    }
-    return normalizeListmonkEmail(s?.email);
-  };
-
-  const resolveClientExportEmail = (c: any): string | null => {
-    return normalizeListmonkEmail(c?.contact_email) || normalizeListmonkEmail(c?.representative_email);
-  };
-
-  const countUniqueExportEmails = (records: any[], resolver: (item: any) => string | null): number => {
-    const seen = new Set<string>();
-    for (const item of records) {
-      const email = resolver(item);
-      if (email) seen.add(email);
-    }
-    return seen.size;
-  };
-
-  const allActiveStaffForExport = sortedStaff.filter(
-    s => s.status !== 'SUSPENDED' && !Boolean(s.is_external)
-  );
-  const allActiveClientsForExport = [...clients]
-    .filter(c => c.status !== 'SUSPENDED')
-    .sort(sortClients);
-
   const showExportFeedback = (type: 'success' | 'warning', message: string) => {
     setExportNotice({ type, message });
     if (exportNoticeTimerRef.current) {
@@ -637,154 +566,6 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
     exportNoticeTimerRef.current = window.setTimeout(() => {
       setExportNotice(null);
     }, 5500);
-  };
-
-  const handleExportListmonkCsv = (scope: 'ALL_ACTIVE' | 'CURRENT_VIEW') => {
-    setIsExportMenuOpen(false);
-    const todayIso = new Date().toISOString().slice(0, 10);
-
-    if (activeTab === 'STAFF') {
-      const pool = scope === 'ALL_ACTIVE' ? allActiveStaffForExport : displayStaff;
-      const scopeSlug =
-        scope === 'ALL_ACTIVE'
-          ? 'active'
-          : staffTab.toLowerCase();
-      const seenEmails = new Set<string>();
-      const rows: string[] = ['email,name,attributes'];
-      let skippedMissingEmail = 0;
-      let skippedDuplicate = 0;
-
-      for (const s of pool) {
-        const email = resolveStaffExportEmail(s);
-        if (!email) {
-          skippedMissingEmail++;
-          continue;
-        }
-        if (seenEmails.has(email)) {
-          skippedDuplicate++;
-          continue;
-        }
-        seenEmails.add(email);
-
-        const firstName = sanitizeCsvText(s.first_name);
-        const lastName = sanitizeCsvText(s.last_name);
-        const fullName = sanitizeCsvText(`${firstName} ${lastName}`) || email.split('@')[0];
-        const attributes = {
-          first_name: firstName,
-          last_name: lastName,
-          phone: sanitizeCsvText(s.phone),
-          role: Boolean(s.is_external) ? 'EXTERNAL' : sanitizeCsvText(s.role || 'STAFF'),
-          position: sanitizeCsvText(s.primary_position),
-          status: sanitizeCsvText(s.status || 'ACTIVE'),
-        };
-
-        const escapedName = `"${fullName.replace(/"/g, '""')}"`;
-        const escapedAttrs = `"${JSON.stringify(attributes).replace(/"/g, '""')}"`;
-        rows.push(`${email},${escapedName},${escapedAttrs}`);
-      }
-
-      const exportedCount = rows.length - 1;
-      if (exportedCount === 0) {
-        showExportFeedback('warning', 'No staff records with a valid email address were found in this view.');
-        return;
-      }
-
-      const filename = `listmonk-staff-${scopeSlug}-${todayIso}.csv`;
-      const blob = new Blob([rows.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-
-      const skippedNotes: string[] = [];
-      if (skippedMissingEmail > 0) skippedNotes.push(`${skippedMissingEmail} without email`);
-      if (skippedDuplicate > 0) skippedNotes.push(`${skippedDuplicate} duplicate`);
-      showExportFeedback(
-        'success',
-        `Exported ${exportedCount} staff subscriber${exportedCount === 1 ? '' : 's'} to ${filename}${skippedNotes.length ? ` (${skippedNotes.join(', ')} skipped)` : ''}.`
-      );
-      return;
-    }
-
-    if (activeTab === 'CLIENTS') {
-      const pool = scope === 'ALL_ACTIVE' ? allActiveClientsForExport : displayClients;
-      const scopeSlug =
-        scope === 'ALL_ACTIVE'
-          ? 'active'
-          : clientTab.toLowerCase().replace(/_/g, '-');
-      const seenEmails = new Set<string>();
-      const rows: string[] = ['email,name,attributes'];
-      let skippedMissingEmail = 0;
-      let skippedDuplicate = 0;
-
-      for (const c of pool) {
-        const email = resolveClientExportEmail(c);
-        if (!email) {
-          skippedMissingEmail++;
-          continue;
-        }
-        if (seenEmails.has(email)) {
-          skippedDuplicate++;
-          continue;
-        }
-        seenEmails.add(email);
-
-        const firstName = sanitizeCsvText(c.first_name);
-        const lastName = sanitizeCsvText(c.last_name);
-        const fullName = sanitizeCsvText(`${firstName} ${lastName}`) || email.split('@')[0];
-        const hcClient = isHomeCare(c);
-        const fundingLabel = hcClient
-          ? String(c.home_care_sub_type || 'HCP').toUpperCase() === 'SAH'
-            ? 'Support at Home'
-            : 'Home Care'
-          : 'NDIS';
-
-        const attributes = {
-          first_name: firstName,
-          last_name: lastName,
-          phone: sanitizeCsvText(c.contact_phone || c.representative_phone),
-          funding_type: fundingLabel,
-          package_level: hcClient ? sanitizeCsvText(c.home_care_level_or_class) : '',
-          care_coordinator: sanitizeCsvText(c.care_coordinator_name),
-          provider: sanitizeCsvText(c.provider_name),
-          representative_name: sanitizeCsvText(c.representative_name),
-          status: sanitizeCsvText(c.status || 'ACTIVE'),
-        };
-
-        const escapedName = `"${fullName.replace(/"/g, '""')}"`;
-        const escapedAttrs = `"${JSON.stringify(attributes).replace(/"/g, '""')}"`;
-        rows.push(`${email},${escapedName},${escapedAttrs}`);
-      }
-
-      const exportedCount = rows.length - 1;
-      if (exportedCount === 0) {
-        showExportFeedback('warning', 'No client records with a valid email address were found in this view.');
-        return;
-      }
-
-      const filename = `listmonk-clients-${scopeSlug}-${todayIso}.csv`;
-      const blob = new Blob([rows.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-
-      const skippedNotes: string[] = [];
-      if (skippedMissingEmail > 0) skippedNotes.push(`${skippedMissingEmail} without email`);
-      if (skippedDuplicate > 0) skippedNotes.push(`${skippedDuplicate} duplicate`);
-      showExportFeedback(
-        'success',
-        `Exported ${exportedCount} client subscriber${exportedCount === 1 ? '' : 's'} to ${filename}${skippedNotes.length ? ` (${skippedNotes.join(', ')} skipped)` : ''}.`
-      );
-    }
   };
 
   return (
@@ -873,96 +654,16 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
               </div>
             )}
             {(activeTab === 'STAFF' || activeTab === 'CLIENTS') && (
-              <div className="relative" ref={exportMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setIsExportMenuOpen(prev => !prev)}
-                  disabled={loading}
-                  className="flex items-center px-3 py-1.5 bg-[#121214] hover:bg-white/[0.06] text-[#E6EDF3] border border-white/[0.12] hover:border-brand-teal/50 text-xs font-medium rounded-md transition-colors shadow-sm whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                  title="Export Listmonk subscriber CSV (email, name, attributes)"
-                >
-                  <Download className="w-3.5 h-3.5 mr-1.5 text-brand-teal" />
-                  Export CSV
-                  <ChevronDown className={`w-3.5 h-3.5 ml-1.5 text-[#8B949E] transition-transform duration-150 ${isExportMenuOpen ? 'rotate-180' : ''}`} />
-                </button>
-
-                {isExportMenuOpen && (
-                  <div className="absolute right-0 top-full mt-1.5 w-72 bg-[#121214] border border-white/[0.12] rounded-lg shadow-xl z-40 py-1.5">
-                    <div className="px-3 py-1.5 border-b border-white/[0.08]">
-                      <div className="text-[11px] font-semibold text-[#E6EDF3]">
-                        Export for Listmonk
-                      </div>
-                      <div className="text-[10px] font-mono text-[#8B949E] mt-0.5">
-                        email,name,attributes
-                      </div>
-                    </div>
-
-                    {activeTab === 'STAFF' ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleExportListmonkCsv('ALL_ACTIVE')}
-                          className="w-full px-3 py-2 text-left hover:bg-white/[0.06] transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <div>
-                            <div className="text-xs font-medium text-[#E6EDF3]">All Active Staff &amp; Admins</div>
-                            <div className="text-[10px] text-[#8B949E]">Excludes suspended &amp; external profiles</div>
-                          </div>
-                          <span className="text-[11px] font-mono tabular-nums text-brand-teal shrink-0">
-                            {countUniqueExportEmails(allActiveStaffForExport, resolveStaffExportEmail)}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleExportListmonkCsv('CURRENT_VIEW')}
-                          className="w-full px-3 py-2 text-left hover:bg-white/[0.06] transition-colors flex items-center justify-between gap-2 border-t border-white/[0.06] cursor-pointer"
-                        >
-                          <div>
-                            <div className="text-xs font-medium text-[#E6EDF3]">
-                              Current Tab ({staffTab === 'STAFF' ? 'Staff' : staffTab === 'ADMIN' ? 'Admins' : staffTab === 'EXTERNAL' ? 'External' : 'Suspended'})
-                            </div>
-                            <div className="text-[10px] text-[#8B949E]">Only records visible in this tab</div>
-                          </div>
-                          <span className="text-[11px] font-mono tabular-nums text-[#8B949E] shrink-0">
-                            {countUniqueExportEmails(displayStaff, resolveStaffExportEmail)}
-                          </span>
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleExportListmonkCsv('ALL_ACTIVE')}
-                          className="w-full px-3 py-2 text-left hover:bg-white/[0.06] transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <div>
-                            <div className="text-xs font-medium text-[#E6EDF3]">All Active Clients</div>
-                            <div className="text-[10px] text-[#8B949E]">NDIS &amp; Home Care across all coordinators</div>
-                          </div>
-                          <span className="text-[11px] font-mono tabular-nums text-brand-teal shrink-0">
-                            {countUniqueExportEmails(allActiveClientsForExport, resolveClientExportEmail)}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleExportListmonkCsv('CURRENT_VIEW')}
-                          className="w-full px-3 py-2 text-left hover:bg-white/[0.06] transition-colors flex items-center justify-between gap-2 border-t border-white/[0.06] cursor-pointer"
-                        >
-                          <div>
-                            <div className="text-xs font-medium text-[#E6EDF3]">
-                              Current View ({clientTab === 'NDIS' ? 'NDIS' : clientTab === 'HOME_CARE' ? 'Home Care' : 'Suspended'}{coordinatorFilter ? ' · Filtered' : ''})
-                            </div>
-                            <div className="text-[10px] text-[#8B949E]">Matches active tab &amp; coordinator filter</div>
-                          </div>
-                          <span className="text-[11px] font-mono tabular-nums text-[#8B949E] shrink-0">
-                            {countUniqueExportEmails(displayClients, resolveClientExportEmail)}
-                          </span>
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
+              <button
+                type="button"
+                onClick={() => setIsListmonkModalOpen(true)}
+                disabled={loading}
+                className="flex items-center px-3 py-1.5 bg-[#121214] hover:bg-white/[0.06] text-[#E6EDF3] border border-white/[0.12] hover:border-brand-teal/50 text-xs font-medium rounded-md transition-colors shadow-sm whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                title="Choose staff and clients to export as a Listmonk subscriber CSV"
+              >
+                <Download className="w-3.5 h-3.5 mr-1.5 text-brand-teal" />
+                Export CSV
+              </button>
             )}
             <button 
               onClick={handleAddNew}
@@ -1720,6 +1421,16 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
           }}
         />
       )}
+
+      <ListmonkExportModal
+        isOpen={isListmonkModalOpen}
+        onClose={() => setIsListmonkModalOpen(false)}
+        initialSection={activeTab === 'CLIENTS' ? 'CLIENTS' : 'STAFF'}
+        staffList={staff}
+        clientsList={clients}
+        token={token || ''}
+        onExportSuccess={(msg) => showExportFeedback('success', msg)}
+      />
     </div>
   );
 }
