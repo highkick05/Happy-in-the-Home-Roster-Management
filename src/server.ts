@@ -19784,7 +19784,15 @@ app.get("/api/health", (req, res) => {
         targetTemplateName = existingTemplates[existingTemplates.length - 1]?.template_name || "Default Template";
       }
 
+      const parseHHMMToMinutes = (hhmm?: string | null): number | null => {
+        if (!hhmm || typeof hhmm !== "string") return null;
+        const m = hhmm.trim().match(/^(\d{1,2}):(\d{2})/);
+        if (!m) return null;
+        return Number(m[1]) * 60 + Number(m[2]);
+      };
+
       const recurringSlots = new Set<string>();
+      const recurringIntervalsByDay = new Map<number, Array<{ startMin: number; endMin: number }>>();
       const existingOneOffByShiftId = new Map<number, any>();
       const existingOneOffDateSlots = new Set<string>();
 
@@ -19792,9 +19800,26 @@ app.get("/api/health", (req, res) => {
         const sType = String(t.schedule_type || "ONGOING").toUpperCase();
         const tName = t.template_name || "Default Template";
         if (sType !== "ONE_OFF" && tName === targetTemplateName) {
-          recurringSlots.add(`${Number(t.day_of_week)}|${t.start_time}|${t.end_time}`);
+          const dow = Number(t.day_of_week);
+          recurringSlots.add(`${dow}|${t.start_time}|${t.end_time}`);
+          const sMin = parseHHMMToMinutes(t.start_time);
+          const eMin = parseHHMMToMinutes(t.end_time);
+          if (sMin !== null && eMin !== null && eMin > sMin) {
+            const list = recurringIntervalsByDay.get(dow) || [];
+            list.push({ startMin: sMin, endMin: eMin });
+            recurringIntervalsByDay.set(dow, list);
+          }
         }
       }
+
+      const overlapsRecurringOnDay = (dow: number, startHHMM?: string | null, endHHMM?: string | null): boolean => {
+        const intervals = recurringIntervalsByDay.get(dow);
+        if (!intervals || intervals.length === 0) return false;
+        const sMin = parseHHMMToMinutes(startHHMM);
+        const eMin = parseHHMMToMinutes(endHHMM);
+        if (sMin === null || eMin === null || eMin <= sMin) return false;
+        return intervals.some((iv) => sMin < iv.endMin && eMin > iv.startMin);
+      };
 
       const calShifts = db
         .prepare(
@@ -19815,13 +19840,13 @@ app.get("/api/health", (req, res) => {
         calShiftMap.set(Number(s.id), s);
       }
 
-      // Self-healing cleanup: remove any ONE_OFF template row that matches an active recurring slot OR whose linked calendar shift was cancelled with > 24hr notice (no invoice)
+      // Pre-resolve linked shifts for ONE_OFF template rows so we can detect recurring-batch backfills
+      const resolvedLinkedByTemplateId = new Map<number, any | null>();
+      const batchOneOffSlotCounts = new Map<string, number>();
       for (const t of existingTemplates) {
         const sType = String(t.schedule_type || "ONGOING").toUpperCase();
         if (sType !== "ONE_OFF") continue;
-        const d = String(t.one_off_date || t.start_date || "").split("T")[0];
-        const slotKey = `${Number(t.day_of_week)}|${t.start_time}|${t.end_time}`;
-        const rawLinkedShift = findLinkedCalendarShiftForOneOff(
+        const rawLinked = findLinkedCalendarShiftForOneOff(
           clientId,
           t.source_shift_id,
           t.one_off_date,
@@ -19829,6 +19854,37 @@ app.get("/api/health", (req, res) => {
           t.end_time,
           tz,
         );
+        resolvedLinkedByTemplateId.set(Number(t.id), rawLinked);
+        if (rawLinked && Boolean(rawLinked.batch_id)) {
+          const sk = `${Number(t.day_of_week)}|${t.start_time}|${t.end_time}`;
+          batchOneOffSlotCounts.set(sk, (batchOneOffSlotCounts.get(sk) || 0) + 1);
+        }
+      }
+
+      // Self-healing cleanup: remove any ONE_OFF template row that:
+      // 1. Points to a deleted calendar shift (orphaned after Clear Roster / Overwrite / Delete Batch)
+      // 2. Was cancelled with > 24hr notice (no invoice)
+      // 3. Matches an active recurring slot
+      // 4. Was mistakenly backfilled from a Roster Builder batch (has batch_id and repeats or overlaps an edited recurring slot)
+      for (const t of existingTemplates) {
+        const sType = String(t.schedule_type || "ONGOING").toUpperCase();
+        if (sType !== "ONE_OFF") continue;
+        const d = String(t.one_off_date || t.start_date || "").split("T")[0];
+        const dow = Number(t.day_of_week);
+        const slotKey = `${dow}|${t.start_time}|${t.end_time}`;
+        const rawLinkedShift = resolvedLinkedByTemplateId.get(Number(t.id)) ?? null;
+
+        const linkedShift = t.source_shift_id ? calShiftMap.get(Number(t.source_shift_id)) : null;
+        const isManualInv =
+          rawLinkedShift?.notes === "Manually generated invoice" ||
+          linkedShift?.notes === "Manually generated invoice" ||
+          (t.start_time === "00:00" && t.end_time === "00:00");
+
+        if (!isManualInv && t.source_shift_id && !rawLinkedShift) {
+          db.prepare("DELETE FROM client_roster_templates WHERE id = ?").run(t.id);
+          continue;
+        }
+
         if (
           rawLinkedShift &&
           String(rawLinkedShift.status || "").toUpperCase() === "CANCELLED" &&
@@ -19838,10 +19894,18 @@ app.get("/api/health", (req, res) => {
           continue;
         }
 
-        const linkedShift = t.source_shift_id ? calShiftMap.get(Number(t.source_shift_id)) : null;
-        const isManualInv = linkedShift?.notes === "Manually generated invoice" || (t.start_time === "00:00" && t.end_time === "00:00");
-
         if (!isManualInv && recurringSlots.has(slotKey)) {
+          db.prepare("DELETE FROM client_roster_templates WHERE id = ?").run(t.id);
+          continue;
+        }
+
+        if (
+          !isManualInv &&
+          rawLinkedShift &&
+          Boolean(rawLinkedShift.batch_id) &&
+          ((batchOneOffSlotCounts.get(slotKey) || 0) >= 2 ||
+            overlapsRecurringOnDay(dow, t.start_time, t.end_time))
+        ) {
           db.prepare("DELETE FROM client_roster_templates WHERE id = ?").run(t.id);
           continue;
         }
@@ -19878,9 +19942,10 @@ app.get("/api/health", (req, res) => {
 
           const isManualInvoice = s.notes === "Manually generated invoice";
           const slotKey = `${dayOfWeek}|${localStartTime}|${localEndTime}`;
+          // Never backfill Roster Builder batch shifts (s.batch_id) into ONE_OFF template rows
           const isNonTemplateShift =
             isManualInvoice ||
-            (recurringSlots.size > 0 ? !recurringSlots.has(slotKey) : !s.batch_id);
+            (!s.batch_id && !recurringSlots.has(slotKey));
 
           if (!isNonTemplateShift) continue;
 
@@ -21154,6 +21219,13 @@ app.get("/api/health", (req, res) => {
             .run(clientId);
           revertedShiftsCount = delResult.changes;
           db.prepare("DELETE FROM roster_builds WHERE client_id = ?").run(clientId);
+          db.prepare(
+            `DELETE FROM client_roster_templates
+             WHERE client_id = ?
+               AND UPPER(COALESCE(schedule_type, '')) = 'ONE_OFF'
+               AND source_shift_id IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM shifts s WHERE s.id = client_roster_templates.source_shift_id)`,
+          ).run(clientId);
         })();
 
         if (uniqueStaffDates.size > 0) {
@@ -22232,6 +22304,7 @@ app.get("/api/health", (req, res) => {
                     .get(assignedStaffId) as { id: number } | undefined)
                 : undefined;
 
+              const isOneOffTmpl = String(tmpl.schedule_type || "").toUpperCase() === "ONE_OFF";
               const stmt = db.prepare(`
               INSERT INTO shifts (client_id, staff_id, service_id, services_json, start_time, end_time, status, batch_id, funding_type, is_abt_approved, vehicle_id)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -22244,13 +22317,13 @@ app.get("/api/health", (req, res) => {
                 startDateTime.toISOString(),
                 endDateTime.toISOString(),
                 "DRAFT", // Always set generated shifts to DRAFT so they can be reviewed
-                generatedBatchId,
+                isOneOffTmpl ? null : generatedBatchId,
                 fundingType,
                 isAbtApproved ? 1 : 0,
                 primaryVehicleRow ? primaryVehicleRow.id : null,
               );
               shiftsCreated.push(shiftInfo.lastInsertRowid);
-              if (String(tmpl.schedule_type || "").toUpperCase() === "ONE_OFF" && tmpl.id) {
+              if (isOneOffTmpl && tmpl.id) {
                 db.prepare("UPDATE client_roster_templates SET source_shift_id = ? WHERE id = ?").run(
                   Number(shiftInfo.lastInsertRowid),
                   tmpl.id
@@ -22890,6 +22963,12 @@ app.get("/api/health", (req, res) => {
           db.prepare("DELETE FROM roster_builds WHERE id = ?").run(
             req.params.batchId,
           );
+          db.prepare(
+            `DELETE FROM client_roster_templates
+             WHERE UPPER(COALESCE(schedule_type, '')) = 'ONE_OFF'
+               AND source_shift_id IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM shifts s WHERE s.id = client_roster_templates.source_shift_id)`,
+          ).run();
         })();
 
         // Recalculate day travel for affected staff after deleting published/draft shifts
