@@ -3634,13 +3634,24 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
       let srv = null;
       if (
         sd.isCustom ||
-        (sd.serviceId && String(sd.serviceId).startsWith("custom-"))
+        sd.serviceId === "orientation" ||
+        (sd.serviceId && String(sd.serviceId).startsWith("custom")) ||
+        sd.serviceId === null
       ) {
         srv = {
-          id: sd.serviceId,
-          name: sd.customName || "Custom Service",
-          rate: Number(sd.customRate || 0),
-          unit: sd.customUnit || "Hour",
+          id: sd.serviceId || "custom",
+          name:
+            sd.serviceId === "orientation"
+              ? "Orientation"
+              : sd.customName || sd.name || "Custom Service",
+          rate:
+            sd.serviceId === "orientation"
+              ? 0
+              : Number(sd.customRate ?? sd.rateOverride ?? 0),
+          unit:
+            sd.serviceId === "orientation"
+              ? "Hour"
+              : sd.customUnit || "Hour",
           code: sd.customCode || "CUSTOM",
           type: "CUSTOM",
         };
@@ -3657,12 +3668,17 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
           sd.qtyOverride !== ""
             ? Number(sd.qtyOverride)
             : 1;
+        if (qty <= 0) {
+          return;
+        }
         let finalRate =
-          sd.rateOverride !== undefined &&
-          sd.rateOverride !== null &&
-          sd.rateOverride !== ""
-            ? Number(sd.rateOverride)
-            : Number(srv.rate || 0);
+          sd.serviceId === "orientation"
+            ? 0
+            : sd.rateOverride !== undefined &&
+                sd.rateOverride !== null &&
+                sd.rateOverride !== ""
+              ? Number(sd.rateOverride)
+              : Number(srv.rate || 0);
 
         const amt = qty * finalRate;
         subtotal += amt;
@@ -3691,6 +3707,7 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
         lineItems.push({
           date: sd.date || "",
           time: sd.omitTime ? "" : (sd.time || ""),
+          serviceId: srv.id,
           serviceName: srv.name,
           code: srv.code || srv.id,
           metadata: sd.staffName ? `Provided by ${sd.staffName}` : "",
@@ -30428,8 +30445,14 @@ app.post(
               } catch (e) {}
             }
 
+            const resolvedShiftInvoice = getInvoiceDataForShift(shift.id);
+
             if (servicesData.length > 0) {
+              let resolvedIdx = 0;
               for (const sd of servicesData) {
+                if (sd.serviceId === "custom-merged-removed" && Number(sd.qtyOverride) === 0) {
+                  continue;
+                }
                 let finalQty = sd.qtyOverride;
                 if (
                   finalQty === undefined ||
@@ -30439,7 +30462,7 @@ app.post(
                   let srv = null;
                   if (
                     sd.isCustom ||
-                    (sd.serviceId && String(sd.serviceId).startsWith("custom-"))
+                    (sd.serviceId && String(sd.serviceId).startsWith("custom"))
                   ) {
                     const unit = sd.customUnit || "Hour";
                     srv = { unit };
@@ -30452,13 +30475,71 @@ app.post(
                   finalQty = unit === "Hour" ? hours.toFixed(2) : "1";
                 }
 
+                let finalRateOverride = sd.rateOverride;
+                const matchedLine = resolvedShiftInvoice?.lineItems?.[resolvedIdx];
+                if (
+                  (finalRateOverride === undefined ||
+                    finalRateOverride === null ||
+                    finalRateOverride === "") &&
+                  matchedLine &&
+                  matchedLine.rate !== undefined
+                ) {
+                  finalRateOverride = String(matchedLine.rate);
+                }
+                resolvedIdx++;
+
                 allMergedServices.push({
                   ...sd,
                   qtyOverride: finalQty,
+                  ...(finalRateOverride !== undefined &&
+                  finalRateOverride !== null &&
+                  finalRateOverride !== ""
+                    ? { rateOverride: finalRateOverride }
+                    : {}),
                   date: sd.date || shiftDateStr,
                   time: sd.omitTime ? "" : (sd.time || timeStr),
                   staffName: sd.staffName || staffName,
+                  sourceShiftId: shift.id,
                 });
+              }
+            } else if (resolvedShiftInvoice?.lineItems && resolvedShiftInvoice.lineItems.length > 0) {
+              for (let liIdx = 0; liIdx < resolvedShiftInvoice.lineItems.length; liIdx++) {
+                const li = resolvedShiftInvoice.lineItems[liIdx];
+                let catalogId: any = li.serviceId || null;
+                if (!catalogId && li.code) {
+                  const foundByCode = db
+                    .prepare("SELECT id FROM services WHERE code = ? LIMIT 1")
+                    .get(String(li.code)) as any;
+                  if (foundByCode) catalogId = foundByCode.id;
+                }
+                if (catalogId) {
+                  allMergedServices.push({
+                    serviceId: catalogId,
+                    qtyOverride: String(li.qty),
+                    rateOverride: String(li.rate),
+                    gstType: li.gstType || (li.hasGst ? "10%" : "GST Free"),
+                    date: li.date || shiftDateStr,
+                    time: li.time || timeStr,
+                    staffName: staffName,
+                    sourceShiftId: shift.id,
+                  });
+                } else {
+                  allMergedServices.push({
+                    serviceId: `custom-${shift.id}-${liIdx}`,
+                    isCustom: true,
+                    customName: li.serviceName || "Custom Service",
+                    customCode: li.code || "CUSTOM",
+                    customUnit: li.unit === "KM" ? "Kilometre" : "Hour",
+                    customRate: String(li.rate),
+                    qtyOverride: String(li.qty),
+                    rateOverride: String(li.rate),
+                    gstType: li.gstType || (li.hasGst ? "10%" : "GST Free"),
+                    date: li.date || shiftDateStr,
+                    time: li.time || timeStr,
+                    staffName: staffName,
+                    sourceShiftId: shift.id,
+                  });
+                }
               }
             } else if (shift.service_id) {
               allMergedServices.push({
@@ -30467,6 +30548,7 @@ app.post(
                 date: shiftDateStr,
                 time: timeStr,
                 staffName: staffName,
+                sourceShiftId: shift.id,
               });
             }
           }
@@ -30627,6 +30709,838 @@ app.post(
       } catch (e: any) {
         logger.error(`API Error: ${e}`, { error: "Internal Server Error" });
         res.status(500).json({ error: "Internal Server Error" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/invoices/:id/edit-data",
+    authenticateToken,
+    requireAdmin,
+    (req: any, res: any) => {
+      const invoiceId = Number(req.params.id);
+      if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+        return res.status(400).json({ error: "Invalid invoice ID" });
+      }
+
+      try {
+        const invoice = db
+          .prepare(
+            `SELECT i.*,
+                    TRIM(c.first_name) as client_first_name,
+                    TRIM(c.last_name) as client_last_name,
+                    c.funding_type as client_funding_type,
+                    (((SELECT COUNT(*) FROM invoices sub WHERE sub.merged_into_shift_id = i.shift_id OR sub.merged_into_invoice_id = i.id) > 0) OR i.services_json IS NOT NULL) as is_merged
+             FROM invoices i
+             LEFT JOIN clients c ON i.client_id = c.id
+             WHERE i.id = ?`,
+          )
+          .get(invoiceId) as any;
+
+        if (!invoice) {
+          return res.status(404).json({ error: "Invoice not found" });
+        }
+        if (invoice.status !== "GENERATED") {
+          return res.status(400).json({
+            error: "Only Active (GENERATED) invoices can be amended directly.",
+          });
+        }
+        if (invoice.respite_booking_id) {
+          return res.status(400).json({
+            error: "Respite multi-day rollup invoices must be edited from the Respite booking.",
+          });
+        }
+
+        const settingsRows = db
+          .prepare("SELECT key, value FROM settings")
+          .all() as any[];
+        const settingsMap: Record<string, any> = {};
+        settingsRows.forEach((r) => {
+          try {
+            settingsMap[r.key] = JSON.parse(r.value);
+          } catch {
+            settingsMap[r.key] = r.value;
+          }
+        });
+        const rawTz = settingsMap.timezone || "Australia/Perth";
+        const timezone =
+          typeof rawTz === "string" ? rawTz.replace(/['"]+/g, "") : rawTz;
+
+        const shiftDateFormatter = getSafeDateTimeFormat("en-GB", {
+          timeZone: timezone,
+          day: "2-digit",
+          month: "2-digit",
+          year: "numeric",
+        });
+        const timeFormatter = getSafeDateTimeFormat("en-US", {
+          timeZone: timezone,
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+
+        const clientName = `${invoice.client_first_name || ""} ${invoice.client_last_name || ""}`
+          .replace(/\s+/g, " ")
+          .trim();
+        const fundingType = invoice.client_funding_type || "NDIS";
+        const isHomeCare =
+          fundingType === "HCP" ||
+          fundingType === "Home Care" ||
+          fundingType === "HOME_CARE";
+
+        const normalizeCustomUnit = (rawUnit?: string | null) => {
+          const u = String(rawUnit || "Hour").trim();
+          if (/^(km|kilometre|kilometres|kilometer|kilometers)$/i.test(u)) {
+            return "Kilometre";
+          }
+          if (/^each$/i.test(u)) return "Each";
+          if (/^standard$/i.test(u)) return "Standard";
+          return "Hour";
+        };
+
+        // Case A: Merged Invoice (invoices.services_json is populated and shift_id is null)
+        if (invoice.services_json && !invoice.shift_id) {
+          const childRows = db
+            .prepare(
+              `SELECT i.id as child_invoice_id,
+                      i.shift_id,
+                      s.start_time,
+                      s.end_time,
+                      COALESCE(s.custom_staff_name, u.first_name) as s_fn,
+                      COALESCE(CASE WHEN s.custom_staff_name IS NOT NULL THEN '' ELSE u.last_name END, '') as s_ln
+               FROM invoices i
+               JOIN shifts s ON i.shift_id = s.id
+               LEFT JOIN users u ON s.staff_id = u.id
+               WHERE i.merged_into_invoice_id = ?
+               ORDER BY s.start_time ASC, s.id ASC`,
+            )
+            .all(invoice.id) as any[];
+
+          const linkedShifts = childRows.map((cr) => {
+            const st = new Date(cr.start_time);
+            const en = new Date(cr.end_time);
+            return {
+              shiftId: Number(cr.shift_id),
+              date: shiftDateFormatter.format(st).replace(/\//g, "-"),
+              time: `${timeFormatter.format(st)} - ${timeFormatter.format(en)}`,
+              staffName: `${cr.s_fn || ""} ${cr.s_ln || ""}`.replace(/\s+/g, " ").trim(),
+            };
+          });
+
+          const validLinkedIds = new Set(linkedShifts.map((ls) => ls.shiftId));
+
+          const matchChildShiftId = (sd: any): number | null => {
+            if (sd.sourceShiftId && validLinkedIds.has(Number(sd.sourceShiftId))) {
+              return Number(sd.sourceShiftId);
+            }
+            const itemDate = String(sd.date || "").trim();
+            const itemTime = String(sd.time || "").trim();
+            const itemStaff = String(sd.staffName || "").replace(/\s+/g, " ").trim().toLowerCase();
+
+            if (itemDate && itemTime && itemStaff) {
+              const exact = linkedShifts.find(
+                (ls) =>
+                  ls.date === itemDate &&
+                  ls.time === itemTime &&
+                  ls.staffName.toLowerCase() === itemStaff,
+              );
+              if (exact) return exact.shiftId;
+            }
+            if (itemDate && itemStaff) {
+              const byDateStaff = linkedShifts.find(
+                (ls) =>
+                  ls.date === itemDate &&
+                  ls.staffName.toLowerCase() === itemStaff,
+              );
+              if (byDateStaff) return byDateStaff.shiftId;
+            }
+            if (itemDate) {
+              const byDate = linkedShifts.find((ls) => ls.date === itemDate);
+              if (byDate) return byDate.shiftId;
+            }
+            return linkedShifts[0]?.shiftId ?? null;
+          };
+
+          const resolvedMerged = getInvoiceDataForMergedInvoice(invoice);
+          let rawServices: any[] = [];
+          try {
+            rawServices = JSON.parse(invoice.services_json || "[]");
+          } catch {
+            rawServices = [];
+          }
+
+          const items: any[] = [];
+          rawServices.forEach((sd, idx) => {
+            if (sd.serviceId === "custom-merged-removed" && Number(sd.qtyOverride) === 0) {
+              return;
+            }
+            const isOrientation = sd.serviceId === "orientation";
+            const isCustom = Boolean(
+              !isOrientation &&
+                (sd.isCustom ||
+                  (sd.serviceId && String(sd.serviceId).startsWith("custom")) ||
+                  sd.serviceId === null ||
+                  sd.serviceId === undefined ||
+                  sd.serviceId === ""),
+            );
+
+            let srv: any = null;
+            if (!isCustom && !isOrientation && sd.serviceId) {
+              srv = db
+                .prepare("SELECT * FROM services WHERE id = ?")
+                .get(sd.serviceId) as any;
+            }
+
+            const qtyNum =
+              sd.qtyOverride !== undefined &&
+              sd.qtyOverride !== null &&
+              sd.qtyOverride !== ""
+                ? Number(sd.qtyOverride)
+                : 1;
+            if (qtyNum <= 0) return;
+
+            const rateNum = isOrientation
+              ? 0
+              : sd.rateOverride !== undefined &&
+                  sd.rateOverride !== null &&
+                  sd.rateOverride !== ""
+                ? Number(sd.rateOverride)
+                : isCustom
+                  ? Number(sd.customRate ?? 0)
+                  : Number(srv?.rate ?? 0);
+
+            let itemHasGst = false;
+            if (sd.gstType !== undefined && sd.gstType !== null && sd.gstType !== "") {
+              itemHasGst =
+                sd.gstType === "10%" ||
+                sd.gstType === "10" ||
+                sd.gstType === "GST 10%" ||
+                sd.hasGst === true;
+            } else if (sd.hasGst !== undefined) {
+              itemHasGst = Boolean(sd.hasGst);
+            } else {
+              itemHasGst = isHomeCare;
+            }
+
+            items.push({
+              serviceId: isOrientation
+                ? "orientation"
+                : isCustom
+                  ? String(sd.serviceId || "").startsWith("custom")
+                    ? String(sd.serviceId)
+                    : `custom-${invoice.id}-${idx}`
+                  : String(sd.serviceId),
+              isCustom,
+              customName: isCustom ? String(sd.customName || sd.name || "Custom Service") : "",
+              customCode: isCustom ? String(sd.customCode || "CUSTOM") : "",
+              customUnit: isCustom ? normalizeCustomUnit(sd.customUnit) : (srv?.unit || "Hour"),
+              customRate: isCustom ? String(rateNum.toFixed(2)) : "",
+              qtyOverride: String(parseFloat(qtyNum.toFixed(2))),
+              rateOverride: String(rateNum.toFixed(2)),
+              gstType: itemHasGst ? "10%" : "GST Free",
+              date: String(sd.date || ""),
+              time: sd.omitTime ? "" : String(sd.time || ""),
+              omitTime: Boolean(sd.omitTime),
+              staffName: String(sd.staffName || ""),
+              sourceShiftId: matchChildShiftId(sd),
+            });
+          });
+
+          return res.json({
+            invoice: {
+              id: invoice.id,
+              invoiceNumber: resolvedMerged?.invoiceNum || invoice.invoice_number,
+              clientId: invoice.client_id,
+              clientName,
+              fundingType,
+              status: invoice.status,
+              isMerged: true,
+              currentAmount: resolvedMerged?.totalAmount ?? Number(invoice.amount || 0),
+            },
+            linkedShifts,
+            items,
+          });
+        }
+
+        // Case B: Single-Shift Active Invoice (linked via invoice.shift_id)
+        if (!invoice.shift_id) {
+          return res.status(400).json({
+            error: "This invoice has no linked shift or editable service items.",
+          });
+        }
+
+        const shift = db
+          .prepare(
+            `SELECT s.*,
+                    COALESCE(s.custom_staff_name, u.first_name) as s_fn,
+                    COALESCE(CASE WHEN s.custom_staff_name IS NOT NULL THEN '' ELSE u.last_name END, '') as s_ln
+             FROM shifts s
+             LEFT JOIN users u ON s.staff_id = u.id
+             WHERE s.id = ?`,
+          )
+          .get(invoice.shift_id) as any;
+
+        if (!shift) {
+          return res.status(404).json({ error: "Linked shift record not found" });
+        }
+
+        const start = new Date(shift.start_time);
+        const end = new Date(shift.end_time);
+        const shiftDateStr = shiftDateFormatter.format(start).replace(/\//g, "-");
+        const timeStr = `${timeFormatter.format(start)} - ${timeFormatter.format(end)}`;
+        const staffName = `${shift.s_fn || ""} ${shift.s_ln || ""}`.replace(/\s+/g, " ").trim();
+
+        const resolvedShift = getInvoiceDataForShift(shift.id);
+        let shiftServices: any[] = [];
+        try {
+          if (shift.services_json) {
+            shiftServices = JSON.parse(shift.services_json);
+          }
+        } catch {
+          shiftServices = [];
+        }
+
+        const items: any[] = [];
+        if (shiftServices.length > 0) {
+          let lineIdx = 0;
+          shiftServices.forEach((sd, idx) => {
+            if (sd.serviceId === "custom-merged-removed" && Number(sd.qtyOverride) === 0) {
+              return;
+            }
+            const isOrientation = sd.serviceId === "orientation";
+            const isCustom = Boolean(
+              !isOrientation &&
+                (sd.isCustom ||
+                  (sd.serviceId && String(sd.serviceId).startsWith("custom")) ||
+                  sd.serviceId === null ||
+                  sd.serviceId === undefined ||
+                  sd.serviceId === ""),
+            );
+
+            let srv: any = null;
+            if (isOrientation) {
+              srv = { id: "orientation", name: "Orientation", rate: 0, unit: "Hour" };
+            } else if (isCustom) {
+              srv = {
+                id: sd.serviceId || `custom-${shift.id}-${idx}`,
+                name: sd.customName || sd.name || "Custom Service",
+                rate: Number(sd.rateOverride ?? sd.customRate ?? 0),
+                unit: normalizeCustomUnit(sd.customUnit),
+              };
+            } else {
+              srv = db
+                .prepare("SELECT * FROM services WHERE id = ?")
+                .get(sd.serviceId) as any;
+            }
+
+            if (!srv) return;
+
+            const lowerSrvName = String(
+              srv.name || sd.serviceName || sd.customName || sd.name || "",
+            ).toLowerCase();
+            const isHcTravelOrAbt =
+              lowerSrvName.includes("activity based transport") ||
+              lowerSrvName.includes("activity-based transport") ||
+              lowerSrvName.includes("provider travel") ||
+              lowerSrvName.includes("travel - provider");
+            if (isHomeCare && isHcTravelOrAbt) {
+              return;
+            }
+
+            const hours = Math.abs(end.getTime() - start.getTime()) / 36e5;
+            const qtyNum =
+              sd.qtyOverride !== undefined && sd.qtyOverride !== null && sd.qtyOverride !== ""
+                ? Number(sd.qtyOverride)
+                : srv.unit === "Hour"
+                  ? hours
+                  : 1;
+            if (qtyNum <= 0) return;
+
+            const matchedLine = resolvedShift?.lineItems?.[lineIdx];
+            lineIdx++;
+
+            const resolvedRate =
+              sd.rateOverride !== undefined &&
+              sd.rateOverride !== null &&
+              sd.rateOverride !== ""
+                ? Number(sd.rateOverride)
+                : matchedLine?.rate !== undefined
+                  ? Number(matchedLine.rate)
+                  : Number(srv.rate || 0);
+
+            const resolvedGst =
+              matchedLine?.gstType ||
+              (sd.gstType === "10%" || sd.hasGst === true
+                ? "10%"
+                : sd.gstType === "GST Free" || sd.hasGst === false
+                  ? "GST Free"
+                  : isHomeCare
+                    ? "10%"
+                    : "GST Free");
+
+            items.push({
+              serviceId: isOrientation
+                ? "orientation"
+                : isCustom
+                  ? String(sd.serviceId || "").startsWith("custom")
+                    ? String(sd.serviceId)
+                    : `custom-${shift.id}-${idx}`
+                  : String(sd.serviceId),
+              isCustom,
+              customName: isCustom ? String(sd.customName || sd.name || "Custom Service") : "",
+              customCode: isCustom ? String(sd.customCode || "CUSTOM") : "",
+              customUnit: isCustom ? normalizeCustomUnit(sd.customUnit) : (srv.unit || "Hour"),
+              customRate: isCustom ? String(resolvedRate.toFixed(2)) : "",
+              qtyOverride: String(parseFloat(qtyNum.toFixed(2))),
+              rateOverride: String(resolvedRate.toFixed(2)),
+              gstType: resolvedGst === "10%" ? "10%" : "GST Free",
+              date: String(sd.date || shiftDateStr),
+              time: sd.omitTime ? "" : String(sd.time || timeStr),
+              omitTime: Boolean(sd.omitTime),
+              staffName: String(sd.staffName || staffName),
+              sourceShiftId: shift.id,
+            });
+          });
+        } else if (resolvedShift?.lineItems && resolvedShift.lineItems.length > 0) {
+          resolvedShift.lineItems.forEach((li: any, idx: number) => {
+            let catalogId: any = li.serviceId || null;
+            if (!catalogId && li.code) {
+              const byCode = db
+                .prepare("SELECT id FROM services WHERE code = ? LIMIT 1")
+                .get(String(li.code)) as any;
+              if (byCode) catalogId = byCode.id;
+            }
+            if (!catalogId && li.serviceName) {
+              const byName = db
+                .prepare("SELECT id FROM services WHERE LOWER(name) = LOWER(?) LIMIT 1")
+                .get(String(li.serviceName)) as any;
+              if (byName) catalogId = byName.id;
+            }
+
+            if (catalogId) {
+              const srv = db
+                .prepare("SELECT unit FROM services WHERE id = ?")
+                .get(catalogId) as any;
+              items.push({
+                serviceId: String(catalogId),
+                isCustom: false,
+                customName: "",
+                customCode: "",
+                customUnit: srv?.unit || "Hour",
+                customRate: "",
+                qtyOverride: String(parseFloat(Number(li.qty || 0).toFixed(2))),
+                rateOverride: String(Number(li.rate || 0).toFixed(2)),
+                gstType: li.gstType === "10%" || li.hasGst ? "10%" : "GST Free",
+                date: String(li.date || shiftDateStr),
+                time: String(li.time || timeStr),
+                omitTime: !li.time,
+                staffName,
+                sourceShiftId: shift.id,
+              });
+            } else {
+              items.push({
+                serviceId: `custom-${shift.id}-${idx}`,
+                isCustom: true,
+                customName: String(li.serviceName || "Custom Service"),
+                customCode: String(li.code || "CUSTOM"),
+                customUnit: li.unit === "KM" ? "Kilometre" : "Hour",
+                customRate: String(Number(li.rate || 0).toFixed(2)),
+                qtyOverride: String(parseFloat(Number(li.qty || 0).toFixed(2))),
+                rateOverride: String(Number(li.rate || 0).toFixed(2)),
+                gstType: li.gstType === "10%" || li.hasGst ? "10%" : "GST Free",
+                date: String(li.date || shiftDateStr),
+                time: String(li.time || timeStr),
+                omitTime: !li.time,
+                staffName,
+                sourceShiftId: shift.id,
+              });
+            }
+          });
+        }
+
+        return res.json({
+          invoice: {
+            id: invoice.id,
+            invoiceNumber: resolvedShift?.invoiceNum || invoice.invoice_number,
+            clientId: invoice.client_id,
+            clientName,
+            fundingType,
+            status: invoice.status,
+            isMerged: Boolean(invoice.is_merged),
+            currentAmount: resolvedShift?.totalAmount ?? Number(invoice.amount || 0),
+          },
+          linkedShifts: [
+            {
+              shiftId: shift.id,
+              date: shiftDateStr,
+              time: timeStr,
+              staffName,
+            },
+          ],
+          items,
+        });
+      } catch (e: any) {
+        logger.error(`API Error loading invoice edit data: ${e}`, {
+          error: "Internal Server Error",
+        });
+        return res.status(500).json({ error: "Internal Server Error" });
+      }
+    },
+  );
+
+  app.put(
+    "/api/invoices/:id/edit",
+    authenticateToken,
+    requireAdmin,
+    (req: any, res: any) => {
+      const invoiceId = Number(req.params.id);
+      if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+        return res.status(400).json({ error: "Invalid invoice ID" });
+      }
+
+      const rawItems = req.body?.items;
+      if (!Array.isArray(rawItems) || rawItems.length === 0) {
+        return res
+          .status(400)
+          .json({ error: "At least one billable service item is required." });
+      }
+
+      try {
+        const invoice = db
+          .prepare("SELECT * FROM invoices WHERE id = ?")
+          .get(invoiceId) as any;
+
+        if (!invoice) {
+          return res.status(404).json({ error: "Invoice not found" });
+        }
+        if (invoice.status !== "GENERATED") {
+          return res.status(400).json({
+            error: "Only Active (GENERATED) invoices can be amended.",
+          });
+        }
+        if (invoice.respite_booking_id) {
+          return res.status(400).json({
+            error: "Respite rollup invoices cannot be edited here.",
+          });
+        }
+
+        const sanitizedItems: any[] = [];
+        for (let idx = 0; idx < rawItems.length; idx++) {
+          const item = rawItems[idx] || {};
+          const isOrientation = String(item.serviceId || "") === "orientation";
+          const isCustom = Boolean(
+            !isOrientation &&
+              (item.isCustom ||
+                (item.serviceId && String(item.serviceId).startsWith("custom"))),
+          );
+
+          const qtyNum = Number(item.qtyOverride);
+          if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+            return res.status(400).json({
+              error: `Line item #${idx + 1} must have a quantity greater than 0.`,
+            });
+          }
+
+          const rawRate = isOrientation
+            ? 0
+            : isCustom
+              ? Number(item.customRate ?? item.rateOverride ?? 0)
+              : Number(item.rateOverride ?? 0);
+          if (!Number.isFinite(rawRate) || rawRate < 0) {
+            return res.status(400).json({
+              error: `Line item #${idx + 1} has an invalid rate.`,
+            });
+          }
+
+          const gstType =
+            item.gstType === "10%" ||
+            item.gstType === "GST 10%" ||
+            item.hasGst === true
+              ? "10%"
+              : "GST Free";
+
+          const dateStr = String(item.date || "").trim().slice(0, 32);
+          const omitTime = Boolean(item.omitTime);
+          const timeStr = omitTime ? "" : String(item.time || "").trim().slice(0, 64);
+          const staffNameStr = String(item.staffName || "").replace(/\s+/g, " ").trim().slice(0, 120);
+          const parsedSourceShiftId =
+            item.sourceShiftId !== undefined &&
+            item.sourceShiftId !== null &&
+            item.sourceShiftId !== "" &&
+            Number.isInteger(Number(item.sourceShiftId)) &&
+            Number(item.sourceShiftId) > 0
+              ? Number(item.sourceShiftId)
+              : null;
+
+          if (isOrientation) {
+            sanitizedItems.push({
+              serviceId: "orientation",
+              qtyOverride: String(parseFloat(qtyNum.toFixed(2))),
+              rateOverride: "0.00",
+              gstType,
+              date: dateStr,
+              time: timeStr,
+              omitTime,
+              staffName: staffNameStr,
+              sourceShiftId: parsedSourceShiftId,
+            });
+          } else if (isCustom) {
+            const customName = String(item.customName || "").trim().slice(0, 200);
+            if (!customName) {
+              return res.status(400).json({
+                error: `Custom line item #${idx + 1} requires a service name.`,
+              });
+            }
+            const customCode =
+              String(item.customCode || "CUSTOM").trim().slice(0, 80) || "CUSTOM";
+            const customUnit = ["Hour", "Kilometre", "Standard", "Each"].includes(
+              String(item.customUnit || ""),
+            )
+              ? String(item.customUnit)
+              : "Hour";
+            const customId = String(item.serviceId || "").startsWith("custom")
+              ? String(item.serviceId)
+              : `custom-${Date.now()}-${idx}`;
+
+            sanitizedItems.push({
+              serviceId: customId,
+              isCustom: true,
+              customName,
+              customCode,
+              customUnit,
+              customRate: rawRate.toFixed(2),
+              qtyOverride: String(parseFloat(qtyNum.toFixed(2))),
+              rateOverride: rawRate.toFixed(2),
+              gstType,
+              date: dateStr,
+              time: timeStr,
+              omitTime,
+              staffName: staffNameStr,
+              sourceShiftId: parsedSourceShiftId,
+            });
+          } else {
+            const catalogId = Number(item.serviceId);
+            if (!Number.isInteger(catalogId) || catalogId <= 0) {
+              return res.status(400).json({
+                error: `Please select a valid service on line item #${idx + 1}.`,
+              });
+            }
+            const existingService = db
+              .prepare("SELECT id FROM services WHERE id = ?")
+              .get(catalogId) as any;
+            if (!existingService) {
+              return res.status(400).json({
+                error: `Selected service on line item #${idx + 1} was not found.`,
+              });
+            }
+
+            sanitizedItems.push({
+              serviceId: catalogId,
+              qtyOverride: String(parseFloat(qtyNum.toFixed(2))),
+              rateOverride: rawRate.toFixed(2),
+              gstType,
+              date: dateStr,
+              time: timeStr,
+              omitTime,
+              staffName: staffNameStr,
+              sourceShiftId: parsedSourceShiftId,
+            });
+          }
+        }
+
+        const settingsRows = db
+          .prepare("SELECT key, value FROM settings")
+          .all() as any[];
+        const settingsMap: Record<string, any> = {};
+        settingsRows.forEach((r) => {
+          try {
+            settingsMap[r.key] = JSON.parse(r.value);
+          } catch {
+            settingsMap[r.key] = r.value;
+          }
+        });
+        const rawTz = settingsMap.timezone || "Australia/Perth";
+        const timezone =
+          typeof rawTz === "string" ? rawTz.replace(/['"]+/g, "") : rawTz;
+        const shiftDateFormatter = getSafeDateTimeFormat("en-GB", {
+          timeZone: timezone,
+          day: "2-digit",
+          month: "2-digit",
+          year: "numeric",
+        });
+
+        let updatedTotal = Number(invoice.amount || 0);
+        let syncedShiftsCount = 0;
+
+        db.transaction(() => {
+          // Case A: Merged Invoice — update merged snapshot AND sync back to linked child shifts (Option A)
+          if (invoice.services_json && !invoice.shift_id) {
+            const childRows = db
+              .prepare(
+                `SELECT i.shift_id,
+                        s.start_time,
+                        COALESCE(s.custom_staff_name, u.first_name) as s_fn,
+                        COALESCE(CASE WHEN s.custom_staff_name IS NOT NULL THEN '' ELSE u.last_name END, '') as s_ln
+                 FROM invoices i
+                 JOIN shifts s ON i.shift_id = s.id
+                 LEFT JOIN users u ON s.staff_id = u.id
+                 WHERE i.merged_into_invoice_id = ?
+                 ORDER BY s.start_time ASC, s.id ASC`,
+              )
+              .all(invoice.id) as any[];
+
+            const childShiftMeta = childRows.map((cr) => ({
+              shiftId: Number(cr.shift_id),
+              date: shiftDateFormatter.format(new Date(cr.start_time)).replace(/\//g, "-"),
+              staffName: `${cr.s_fn || ""} ${cr.s_ln || ""}`.replace(/\s+/g, " ").trim().toLowerCase(),
+            }));
+
+            const validShiftIds = new Set<number>(childShiftMeta.map((c) => c.shiftId));
+
+            // Also verify any explicit sourceShiftId belonging to this same client
+            for (const si of sanitizedItems) {
+              if (si.sourceShiftId && !validShiftIds.has(si.sourceShiftId)) {
+                const ownedShift = db
+                  .prepare("SELECT id FROM shifts WHERE id = ? AND client_id = ?")
+                  .get(si.sourceShiftId, invoice.client_id) as any;
+                if (ownedShift) {
+                  validShiftIds.add(Number(ownedShift.id));
+                }
+              }
+            }
+
+            const finalMergedItems = sanitizedItems.map((si) => {
+              let targetShiftId: number | null =
+                si.sourceShiftId && validShiftIds.has(si.sourceShiftId)
+                  ? si.sourceShiftId
+                  : null;
+
+              if (!targetShiftId && childShiftMeta.length > 0) {
+                const d = String(si.date || "").trim();
+                const stf = String(si.staffName || "").trim().toLowerCase();
+                if (d && stf) {
+                  const byDateStaff = childShiftMeta.find(
+                    (c) => c.date === d && c.staffName === stf,
+                  );
+                  if (byDateStaff) targetShiftId = byDateStaff.shiftId;
+                }
+                if (!targetShiftId && d) {
+                  const byDate = childShiftMeta.find((c) => c.date === d);
+                  if (byDate) targetShiftId = byDate.shiftId;
+                }
+                if (!targetShiftId) {
+                  targetShiftId = childShiftMeta[0].shiftId;
+                }
+              }
+
+              return {
+                ...si,
+                sourceShiftId: targetShiftId,
+              };
+            });
+
+            db.prepare("UPDATE invoices SET services_json = ? WHERE id = ?").run(
+              JSON.stringify(finalMergedItems),
+              invoice.id,
+            );
+
+            const refreshedInvoice = db
+              .prepare("SELECT * FROM invoices WHERE id = ?")
+              .get(invoice.id) as any;
+            const mergedData = getInvoiceDataForMergedInvoice(refreshedInvoice);
+            if (mergedData && mergedData.totalAmount !== undefined) {
+              updatedTotal = Math.round(mergedData.totalAmount * 100) / 100;
+              db.prepare("UPDATE invoices SET amount = ? WHERE id = ?").run(
+                updatedTotal,
+                invoice.id,
+              );
+            }
+
+            // Option A: Sync grouped line items back to all linked child shifts so Client Budgets stay 100% matched
+            if (validShiftIds.size > 0) {
+              const itemsByShift = new Map<number, any[]>();
+              for (const item of finalMergedItems) {
+                if (item.sourceShiftId && validShiftIds.has(item.sourceShiftId)) {
+                  if (!itemsByShift.has(item.sourceShiftId)) {
+                    itemsByShift.set(item.sourceShiftId, []);
+                  }
+                  itemsByShift.get(item.sourceShiftId)!.push(item);
+                }
+              }
+
+              const updateShiftStmt = db.prepare(
+                "UPDATE shifts SET services_json = ? WHERE id = ?",
+              );
+              for (const sid of validShiftIds) {
+                const shiftItems = itemsByShift.get(sid) || [];
+                if (shiftItems.length > 0) {
+                  updateShiftStmt.run(JSON.stringify(shiftItems), sid);
+                } else {
+                  // Zero-qty sentinel prevents getInvoiceDataForShift from falling back to hours * shift.rate
+                  const removedSentinel = [
+                    {
+                      serviceId: "custom-merged-removed",
+                      isCustom: true,
+                      customName: "Removed in merged invoice",
+                      customCode: "ADJ",
+                      customUnit: "Each",
+                      customRate: "0.00",
+                      qtyOverride: "0",
+                      rateOverride: "0.00",
+                      gstType: "GST Free",
+                    },
+                  ];
+                  updateShiftStmt.run(JSON.stringify(removedSentinel), sid);
+                }
+                syncedShiftsCount++;
+              }
+            }
+          } else if (invoice.shift_id) {
+            // Case B: Single-Shift Active Invoice — update shifts.services_json directly (keeps Budgets in sync, preserves payroll times)
+            const shiftItems = sanitizedItems.map((si) => ({
+              ...si,
+              sourceShiftId: Number(invoice.shift_id),
+            }));
+
+            const firstCatalogItem = shiftItems.find(
+              (si) => typeof si.serviceId === "number" && si.serviceId > 0,
+            );
+            if (firstCatalogItem) {
+              db.prepare(
+                "UPDATE shifts SET services_json = ?, service_id = COALESCE(service_id, ?) WHERE id = ?",
+              ).run(
+                JSON.stringify(shiftItems),
+                firstCatalogItem.serviceId,
+                invoice.shift_id,
+              );
+            } else {
+              db.prepare("UPDATE shifts SET services_json = ? WHERE id = ?").run(
+                JSON.stringify(shiftItems),
+                invoice.shift_id,
+              );
+            }
+            syncedShiftsCount = 1;
+
+            const shiftData = getInvoiceDataForShift(invoice.shift_id);
+            if (shiftData && shiftData.totalAmount !== undefined) {
+              updatedTotal = Math.round(shiftData.totalAmount * 100) / 100;
+              db.prepare("UPDATE invoices SET amount = ? WHERE id = ?").run(
+                updatedTotal,
+                invoice.id,
+              );
+            }
+          }
+        })();
+
+        return res.json({
+          success: true,
+          amount: updatedTotal,
+          syncedShiftsCount,
+        });
+      } catch (e: any) {
+        logger.error(`API Error saving amended invoice: ${e}`, {
+          error: "Internal Server Error",
+        });
+        return res.status(500).json({ error: "Internal Server Error" });
       }
     },
   );

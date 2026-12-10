@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { FileText, Copy, ChevronUp, ChevronDown, Download, CheckCircle, Eye, Trash2, Undo, Send, DollarSign, AlertCircle, X, Upload, Edit, Bug, Building2, ExternalLink } from 'lucide-react';
 import InvoicePreviewModal from './InvoicePreviewModal';
+import EditActiveInvoiceModal from './EditActiveInvoiceModal';
 import { RefreshCw, Search, Mail } from 'lucide-react';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 
@@ -832,6 +833,7 @@ export default function InvoicingView() {
   const [filterEndDate, setFilterEndDate] = useState<Date | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [showManualModal, setShowManualModal] = useState(false);
+  const [editingActiveInvoiceId, setEditingActiveInvoiceId] = useState<number | null>(null);
 
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [uploadClientId, setUploadClientId] = useState('');
@@ -1825,13 +1827,14 @@ const totalAmount = filteredInvoices.reduce((acc, curr) => acc + Number(curr.amo
             <CheckCircle className="w-3.5 h-3.5 mr-1.5 text-brand-teal shrink-0" />
             Auto-gen Active
           </div>
-          <div className="flex flex-wrap items-center gap-2 bg-amber-500/10 border border-amber-500/20 px-3 py-1.5 rounded-lg select-none">
-            <AlertCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-            <span className="text-[10px] md:text-xs font-bold text-amber-500 tracking-wide uppercase">
-              ANY EDITS TO INVOICES MUST BE DONE THROUGH
+          <div className="flex flex-wrap items-center gap-2 bg-brand-teal/10 border border-brand-teal/25 px-3 py-1.5 rounded-lg select-none">
+            <Edit className="w-3.5 h-3.5 text-brand-teal shrink-0" />
+            <span className="text-[10px] md:text-xs font-semibold text-[#E6EDF3] tracking-wide">
+              Active invoices can be amended directly (auto-syncs Client Budgets)
             </span>
-            <span className="inline-flex items-center bg-cyan-500/15 text-cyan-400 border border-cyan-500/30 px-2 py-0.5 rounded text-[10px] md:text-[11px] font-bold tracking-wider uppercase">
-              ROSTER &gt; SHIFT DETAILS &gt; EDIT SHIFT
+            <span className="text-zinc-500 text-xs" aria-hidden="true">·</span>
+            <span className="text-[10px] md:text-xs text-[#8B949E]">
+              Staff payroll clock times via Roster &gt; Edit Shift
             </span>
           </div>
         </div>
@@ -2199,6 +2202,15 @@ const totalAmount = filteredInvoices.reduce((acc, curr) => acc + Number(curr.amo
                     <td className="px-3 py-1.5 text-right flex items-center justify-end space-x-1">
                        {subTab === 'active' && (
                          <>
+                           {!i.respite_booking_id && i.status === 'GENERATED' && (
+                             <button
+                               title="Amend Active Invoice"
+                               onClick={() => setEditingActiveInvoiceId(i.id)}
+                               className="p-1.5 text-zinc-400 hover:text-brand-teal hover:bg-brand-teal/10 rounded-md transition-colors"
+                             >
+                               <Edit className="w-4 h-4" />
+                             </button>
+                           )}
                            {i.submission_method && i.submission_method !== 'manual' && (
                              <>
                                {i.submission_method === 'trilogy_form' && i.is_test_mode_enabled === 1 && (
@@ -2437,6 +2449,25 @@ const totalAmount = filteredInvoices.reduce((acc, curr) => acc + Number(curr.amo
         <InvoicePreviewModal
           shiftId={previewShiftId} invoiceId={previewInvoiceId}
           onClose={() => { setPreviewShiftId(null); setPreviewInvoiceId(null); }}
+        />
+      )}
+      {editingActiveInvoiceId !== null && (
+        <EditActiveInvoiceModal
+          invoiceId={editingActiveInvoiceId}
+          token={token}
+          onClose={() => setEditingActiveInvoiceId(null)}
+          onSaved={(summaryMsg) => {
+            fetchInvoices(true);
+            clearToastTimer();
+            setIsToastExpanded(false);
+            setToastLogs([]);
+            setToastMessage('Active Invoice Amended');
+            setToastSubtext(summaryMsg);
+            toastTimerRef.current = setTimeout(() => {
+              setToastMessage(null);
+              setToastSubtext(null);
+            }, 5000);
+          }}
         />
       )}
       </div>
