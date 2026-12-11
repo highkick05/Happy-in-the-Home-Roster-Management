@@ -19,30 +19,30 @@
 
 /* Opt-in White Theme based on Happy in the Home company logo colours (default remains dark) */
 html.light {
-  --color-brand-bg: #E5EEF5;
+  --color-brand-bg: #D6E5F0;
   --color-brand-navy: #FFFFFF;
-  --color-brand-blue: #1A75A3;
-  --color-brand-teal: #1E8498;
-  --color-brand-green: #6EAD2F;
-  --color-border-subtle: #C2D6E5;
-  --color-text-primary: #123B56;
-  --color-text-secondary: #486378;
+  --color-brand-blue: #14618A;
+  --color-brand-teal: #177183;
+  --color-brand-green: #5C9824;
+  --color-border-subtle: #A9C6DA;
+  --color-text-primary: #0E3148;
+  --color-text-secondary: #3D596E;
   color-scheme: light;
 }
 
 /* Option A Coastal Brand Chrome (Sidemenu, Top Header, Card Tab Strips & UI Data Table Headers) */
 html.light .hith-light-sidebar {
-  background-color: #E4F1F7;
+  background-color: #CFE5F1;
   background-image: linear-gradient(
     180deg,
     #FFFFFF 0%,
-    #FFFFFF 10.5%,
-    #E4F1F7 46%,
-    #E1EFF5 74%,
-    #E7F4EA 100%
+    #FFFFFF 9.8%,
+    #CFE5F1 38%,
+    #C9E3EE 69%,
+    #D2EAD8 100%
   );
-  border-right-color: #B6CFE1;
-  box-shadow: 2px 0 12px rgba(18, 59, 86, 0.05);
+  border-right-color: #9BBFD6;
+  box-shadow: 2px 0 14px rgba(14, 49, 72, 0.07);
 }
 
 html.light .hith-light-sidebar::before {
@@ -51,22 +51,22 @@ html.light .hith-light-sidebar::before {
   top: 0;
   left: 0;
   right: 0;
-  height: 3px;
-  background: linear-gradient(90deg, #123B56 0%, #1A75A3 100%);
+  height: 3.5px;
+  background: linear-gradient(90deg, #0E2F46 0%, #14618A 100%);
   z-index: 30;
   pointer-events: none;
 }
 
 html.light .hith-light-header {
-  background-color: #E6F2F8;
+  background-color: #D1E6F1;
   background-image: linear-gradient(
     90deg,
-    #E3F0F7 0%,
-    #EAF4F8 52%,
-    #E9F4EA 100%
+    #CEE4F0 0%,
+    #D4E8F1 52%,
+    #D4EBDA 100%
   );
-  border-bottom-color: #B6CFE1;
-  box-shadow: 0 2px 10px rgba(18, 59, 86, 0.045);
+  border-bottom-color: #9BBFD6;
+  box-shadow: 0 2px 10px rgba(14, 49, 72, 0.06);
 }
 
 html.light .hith-light-header::before {
@@ -75,35 +75,35 @@ html.light .hith-light-header::before {
   top: 0;
   left: 0;
   right: 0;
-  height: 3px;
-  background: linear-gradient(90deg, #1A75A3 0%, #218b9f 52%, #89c540 100%);
+  height: 3.5px;
+  background: linear-gradient(90deg, #14618A 0%, #177183 52%, #639F28 100%);
   z-index: 30;
   pointer-events: none;
 }
 
 html.light .hith-header-date {
-  color: #144666;
+  color: #0E3955;
 }
 
 html.light .hith-light-header :where(button.text-\[\#8B949E\], button.text-zinc-400) {
-  color: #195A7D;
+  color: #124A6B;
 }
 
 html.light .hith-light-header :where(button.text-\[\#8B949E\], button.text-zinc-400):hover {
-  color: #123B56;
-  background-color: rgba(255, 255, 255, 0.78);
+  color: #0B293E;
+  background-color: rgba(255, 255, 255, 0.8);
 }
 
 /* Soft coastal elevation on main white data cards (excludes sidemenu & header) */
 html.light .bg-brand-navy:not(.hith-light-sidebar):not(.hith-light-header) {
-  box-shadow: 0 2px 10px rgba(18, 59, 86, 0.045);
+  box-shadow: 0 2px 12px rgba(14, 49, 72, 0.06);
 }
 
 /* Card top tab strips (e.g. NDIS | Home Care | Suspended) */
 html.light .bg-brand-navy > :where(.bg-brand-bg\/30, .bg-brand-bg\/40, .bg-brand-bg\/50) {
-  background-color: #E8F2F8;
-  background-image: linear-gradient(90deg, #E5F0F7 0%, #ECF5F8 58%, #EEF6EF 100%);
-  border-bottom-color: #C2D7E6;
+  background-color: #D5E7F2;
+  background-image: linear-gradient(90deg, #CFE4F0 0%, #D8EAF2 58%, #DBEEE0 100%);
+  border-bottom-color: #A6C5DB;
 }
 
 /* UI Data Table Header Rows (excludes plain <thead> inside printable A4 white invoice/quote/remittance sheets) */
@@ -123,7 +123,8 @@ html.light thead:is(
   .bg-zinc-900\/80,
   .bg-black\/20,
   .bg-black\/30,
-  .bg-black\/40
+  .bg-black\/40,
+  .bg-white\/\[0\.02\]
 ),
 html.light thead > tr:is(
   .bg-brand-bg,
@@ -141,11 +142,12 @@ html.light thead > tr:is(
   .bg-zinc-900\/80,
   .bg-black\/20,
   .bg-black\/30,
-  .bg-black\/40
+  .bg-black\/40,
+  .bg-white\/\[0\.02\]
 ) {
-  background-color: #E7F2F7;
-  background-image: linear-gradient(90deg, #E3EFF6 0%, #EBF4F8 55%, #EDF6EE 100%);
-  border-bottom-color: #C2D7E6;
+  background-color: #CFE4F1;
+  background-image: linear-gradient(90deg, #C7DFEE 0%, #D1E5F0 54%, #D4EADA 100%);
+  border-bottom-color: #9EC0D7;
 }
 
 html.light thead:is(
@@ -164,7 +166,8 @@ html.light thead:is(
   .bg-zinc-900\/80,
   .bg-black\/20,
   .bg-black\/30,
-  .bg-black\/40
+  .bg-black\/40,
+  .bg-white\/\[0\.02\]
 ) th,
 html.light thead > tr:is(
   .bg-brand-bg,
@@ -182,9 +185,10 @@ html.light thead > tr:is(
   .bg-zinc-900\/80,
   .bg-black\/20,
   .bg-black\/30,
-  .bg-black\/40
+  .bg-black\/40,
+  .bg-white\/\[0\.02\]
 ) > th {
-  color: #144666;
+  color: #0D3550;
 }
 
 body {
@@ -1416,7 +1420,7 @@ html.light .magazine-day-pay {
 /* react-big-calendar White Theme overrides */
 html.light .rbc-month-view,
 html.light .rbc-time-view {
-  border: 1px solid #C2D6E5 !important;
+  border: 1px solid #A9C6DA !important;
   background-color: #FFFFFF !important;
 }
 html.light .rbc-time-header,
@@ -1424,9 +1428,9 @@ html.light .rbc-header,
 html.light .rbc-time-gutter,
 html.light .rbc-time-header-gutter,
 html.light .rbc-allday-cell {
-  background-color: #E8F2F8 !important;
-  border-color: #C6DAE8 !important;
-  color: #123B56 !important;
+  background-color: #D4E6F2 !important;
+  border-color: #AECBE0 !important;
+  color: #0E3148 !important;
 }
 html.light .rbc-header.rbc-public-holiday-day {
   background-color: #FEF3C7 !important;
@@ -1438,23 +1442,23 @@ html.light .rbc-month-row,
 html.light .rbc-time-content,
 html.light .rbc-time-header-content,
 html.light .rbc-timeslot-group {
-  border-color: #DAE7F1 !important;
+  border-color: #C7DBEA !important;
 }
 html.light .rbc-day-slot .rbc-time-slot {
-  border-top: 1px solid #E8F0F7 !important;
+  border-top: 1px solid #DCE9F3 !important;
 }
 html.light .rbc-off-range-bg {
-  background: #EAF2F8 !important;
+  background: #DFECF5 !important;
 }
 html.light .rbc-today {
-  background: rgba(33, 139, 159, 0.09) !important;
+  background: rgba(23, 113, 131, 0.12) !important;
 }
 html.light .rbc-month-view .rbc-today {
-  background: rgba(33, 139, 159, 0.13) !important;
+  background: rgba(23, 113, 131, 0.17) !important;
 }
 html.light .rbc-today.rbc-date-cell,
 html.light .rbc-date-cell.rbc-now {
-  color: #1A75A3 !important;
+  color: #14618A !important;
 }
 html.light .rbc-label,
 html.light .rbc-time-slot {
@@ -1666,7 +1670,7 @@ html.light .editorjs-wrapper *::selection {
     background-color: #FFFFFF;
   }
 
-  /* Secondary workspace canvas, recessed wells & sub-surfaces -> Cool Coastal Mist (#ECF3F9) */
+  /* Secondary workspace canvas, recessed wells & sub-surfaces -> Deeper Coastal Mist (#DFECF5) */
   html.light :where(
     .bg-\[\#09090b\],
     .bg-\[\#09090b\]\/90,
@@ -1690,7 +1694,7 @@ html.light .editorjs-wrapper *::selection {
     .bg-slate-950\/85,
     .bg-neutral-950
   ):not(:where(.rbc-event, .rbc-event *)) {
-    background-color: #ECF3F9;
+    background-color: #DFECF5;
   }
 
   /* Form controls using bg-black/40 or dark hexes -> Crisp White input field */
@@ -1723,11 +1727,11 @@ html.light .editorjs-wrapper *::selection {
     .bg-slate-950
   ) {
     background-color: #FFFFFF;
-    color: #123B56;
-    border-color: #CBD8E6;
+    color: #0E3148;
+    border-color: #A9C6DA;
   }
 
-  /* Non-overlay containers using bg-black/10..50 (segmented tracks, dropzones, footers) -> Cool Ice Well
+  /* Non-overlay containers using bg-black/10..50 (segmented tracks, dropzones, footers) -> Coastal Well
      (Excludes .fixed.inset-0 modal backdrops so modals keep a dimmed backdrop scrim) */
   html.light :where(
     .bg-black:not(.fixed),
@@ -1739,7 +1743,7 @@ html.light .editorjs-wrapper *::selection {
     .bg-black\/45:not(.fixed),
     .bg-black\/50:not(.fixed)
   ):not(input):not(select):not(textarea):not(:where(.rbc-event, .rbc-event *)) {
-    background-color: #F2F6FA;
+    background-color: #E2EEF6;
   }
 
   /* Modal backdrop scrims in White Theme: refined translucent navy scrim */
@@ -1753,10 +1757,10 @@ html.light .editorjs-wrapper *::selection {
     .fixed.inset-0.bg-black\/85,
     .fixed.inset-0.bg-black\/90
   ) {
-    background-color: rgba(18, 59, 86, 0.42);
+    background-color: rgba(14, 49, 72, 0.45);
   }
 
-  /* Neutral interactive chips, secondary buttons & pills -> Soft Cool Slate (#EAF0F6) */
+  /* Neutral interactive chips, secondary buttons & pills -> Deeper Coastal Slate (#DAE7F2) */
   html.light :where(
     .bg-zinc-800,
     .bg-zinc-800\/90,
@@ -1775,7 +1779,7 @@ html.light .editorjs-wrapper *::selection {
     .bg-\[\#2D333B\],
     .bg-\[\#30363D\]
   ):not(:where(.rbc-event, .rbc-event *)) {
-    background-color: #EAF0F6;
+    background-color: #DAE7F2;
   }
 
   /* Subtle translucent white fills designed for dark mode -> Subtle cool navy wash */
@@ -1840,10 +1844,10 @@ html.light .editorjs-wrapper *::selection {
     .hover\:bg-white\/\[0\.1\],
     .hover\:bg-white\/\[0\.12\]
   ):not(:where(.rbc-event, .rbc-event *)):hover {
-    background-color: rgba(30, 132, 152, 0.085);
+    background-color: rgba(23, 113, 131, 0.11);
   }
 
-  /* Hairline Borders & Dividers -> Crisp Coastal Slate (#C9DBE9 / #DCE8F2) */
+  /* Hairline Borders & Dividers -> Deeper Coastal Slate (#B3CCE0 / #CBDCEB) */
   html.light :where(
     .border-white\/5,
     .border-white\/10,
@@ -1873,7 +1877,7 @@ html.light .editorjs-wrapper *::selection {
     .border-\[\#30363D\],
     .border-\[\#27272a\]
   ):not(:where(.rbc-event, .rbc-event *)) {
-    border-color: #C9DBE9;
+    border-color: #B3CCE0;
   }
 
   html.light :where(
@@ -1889,7 +1893,7 @@ html.light .editorjs-wrapper *::selection {
     .divide-slate-800,
     .divide-\[\#30363D\]
   ) > :not([hidden]) ~ :not([hidden]) {
-    border-color: #DCE8F2;
+    border-color: #CBDCEB;
   }
 
   /* Primary & Secondary Typography Pairings -> Deep Logo Navy (#123B56) & Cool Slate (#526A7E) */

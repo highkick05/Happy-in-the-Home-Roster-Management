@@ -43,7 +43,7 @@ function applyThemeToDocument(theme: PortalTheme) {
   }
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute('content', theme === 'light' ? '#E3F0F7' : '#0b1120');
+    metaTheme.setAttribute('content', theme === 'light' ? '#CEE4F0' : '#0b1120');
   }
 }
 
@@ -97,7 +97,7 @@ export function ThemeToggleButton() {
       aria-label={isLight ? 'Switch to Default Black Theme' : 'Switch to White Theme'}
       className={`relative p-1.5 rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-brand-teal cursor-pointer ${
         isLight
-          ? 'text-[#195A7D] hover:text-[#123B56] hover:bg-white/80'
+          ? 'text-[#124A6B] hover:text-[#0B293E] hover:bg-white/80'
           : 'text-[#8B949E] hover:text-[#E6EDF3] hover:bg-white/[0.04]'
       }`}
     >
