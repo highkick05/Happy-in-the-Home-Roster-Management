@@ -13,6 +13,7 @@ import 'react-big-calendar/lib/addons/dragAndDrop/styles.css';
 import { Plus, Maximize, Minimize, Bed, Star, Copy, Printer, Clock, User, Briefcase, Pill, HeartHandshake, Compass, Car, Users, Utensils, Sparkles, ShoppingBag, ShoppingCart, Flower2, Activity, GraduationCap, Users2, Check, ChevronDown, X, Calendar as CalendarIcon, DollarSign } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 // Keep ActiveShiftModal eagerly imported for Staff Mobile PWA reliability; lazy-load heavy Admin-only modals
 import ActiveShiftModal from './ActiveShiftModal';
@@ -247,6 +248,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [rosterBuilderClient, setRosterBuilderClient] = useState<any | null>(null);
   const navigate = useNavigate();
+  const { isLight } = useTheme();
 
   const [isClientDropdownOpen, setIsClientDropdownOpen] = useState(false);
   const [isStaffDropdownOpen, setIsStaffDropdownOpen] = useState(false);
@@ -2182,7 +2184,9 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       }, []);
       if (!event) return null;
 
-      let containerClass = 'agenda-card-virtual transition-transform duration-150 rounded-xl border border-zinc-700/80 p-2.5 sm:p-3 lg:p-3.5 relative overflow-hidden shadow-lg shadow-black/40 hover:shadow-xl hover:border-zinc-500 hover:-translate-y-px ';
+      let containerClass = isLight
+        ? 'agenda-card-virtual transition-transform duration-150 rounded-xl border border-[#D5E1EC] p-2.5 sm:p-3 lg:p-3.5 relative overflow-hidden shadow-md shadow-slate-900/5 hover:shadow-lg hover:border-brand-teal/55 hover:-translate-y-px '
+        : 'agenda-card-virtual transition-transform duration-150 rounded-xl border border-zinc-700/80 p-2.5 sm:p-3 lg:p-3.5 relative overflow-hidden shadow-lg shadow-black/40 hover:shadow-xl hover:border-zinc-500 hover:-translate-y-px ';
       let badgeLabel = event.status;
       let badgeClass = 'text-zinc-400 bg-zinc-800/80';
       
@@ -2191,33 +2195,49 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       const isInProgress = event.status === 'IN_PROGRESS' && !isCancelled;
 
       if (event.isRespiteWrapper) {
-         containerClass += 'border-l-[6px] border-l-violet-500 bg-zinc-900/95 bg-gradient-to-r from-violet-500/20 via-zinc-900/90 to-zinc-900 hover:from-violet-500/30';
+         containerClass += isLight
+           ? 'border-l-[6px] border-l-violet-500 bg-white bg-gradient-to-r from-violet-500/12 via-white/95 to-slate-50 hover:from-violet-500/20'
+           : 'border-l-[6px] border-l-violet-500 bg-zinc-900/95 bg-gradient-to-r from-violet-500/20 via-zinc-900/90 to-zinc-900 hover:from-violet-500/30';
          badgeClass = 'text-violet-300 bg-violet-500/20 group-hover:bg-violet-500/30';
       } else if (isCancelled) {
-         containerClass += 'border-l-[6px] border-l-red-500 bg-zinc-900/95 bg-gradient-to-r from-red-500/15 via-zinc-900/90 to-zinc-900 hover:from-red-500/25';
+         containerClass += isLight
+           ? 'border-l-[6px] border-l-red-500 bg-white bg-gradient-to-r from-red-500/10 via-white/95 to-slate-50 hover:from-red-500/18'
+           : 'border-l-[6px] border-l-red-500 bg-zinc-900/95 bg-gradient-to-r from-red-500/15 via-zinc-900/90 to-zinc-900 hover:from-red-500/25';
          badgeClass = 'text-red-400 bg-red-500/20 group-hover:bg-red-500/30';
          badgeLabel = 'Cancelled';
       } else if (event.status === 'DRAFT') {
-         containerClass += 'border-l-[6px] border-l-zinc-500 bg-zinc-900/95 bg-gradient-to-r from-zinc-700/25 via-zinc-900/90 to-zinc-900 hover:from-zinc-700/35';
+         containerClass += isLight
+           ? 'border-l-[6px] border-l-slate-400 bg-white bg-gradient-to-r from-slate-200/70 via-white/95 to-slate-50 hover:from-slate-200'
+           : 'border-l-[6px] border-l-zinc-500 bg-zinc-900/95 bg-gradient-to-r from-zinc-700/25 via-zinc-900/90 to-zinc-900 hover:from-zinc-700/35';
          badgeClass = 'text-zinc-400 bg-zinc-800/80 group-hover:bg-zinc-800';
          badgeLabel = 'Draft';
       } else if (event.status === 'PENDING_SYNC') {
-         containerClass += 'border-l-[6px] border-l-amber-500 bg-zinc-900/95 bg-gradient-to-r from-amber-500/15 via-zinc-900/90 to-zinc-900 hover:from-amber-500/25';
+         containerClass += isLight
+           ? 'border-l-[6px] border-l-amber-500 bg-white bg-gradient-to-r from-amber-500/12 via-white/95 to-slate-50 hover:from-amber-500/20'
+           : 'border-l-[6px] border-l-amber-500 bg-zinc-900/95 bg-gradient-to-r from-amber-500/15 via-zinc-900/90 to-zinc-900 hover:from-amber-500/25';
          badgeClass = 'text-amber-400 bg-amber-500/20 group-hover:bg-amber-500/30';
          badgeLabel = 'Pending Sync';
       } else if (event.status === 'PUBLISHED') {
-         containerClass += 'border-l-[6px] border-l-brand-teal bg-zinc-900/95 bg-gradient-to-r from-brand-teal/15 via-zinc-900/90 to-zinc-900 hover:from-brand-teal/25';
+         containerClass += isLight
+           ? 'border-l-[6px] border-l-brand-teal bg-white bg-gradient-to-r from-brand-teal/12 via-white/95 to-slate-50 hover:from-brand-teal/20'
+           : 'border-l-[6px] border-l-brand-teal bg-zinc-900/95 bg-gradient-to-r from-brand-teal/15 via-zinc-900/90 to-zinc-900 hover:from-brand-teal/25';
          badgeClass = 'text-brand-teal bg-brand-teal/20 group-hover:bg-brand-teal/30';
       } else if (isCompleted) {
-         containerClass += 'border-l-[6px] border-l-brand-green bg-zinc-900/95 bg-gradient-to-r from-brand-green/15 via-zinc-900/90 to-zinc-900 hover:from-brand-green/25';
+         containerClass += isLight
+           ? 'border-l-[6px] border-l-brand-green bg-white bg-gradient-to-r from-brand-green/12 via-white/95 to-slate-50 hover:from-brand-green/20'
+           : 'border-l-[6px] border-l-brand-green bg-zinc-900/95 bg-gradient-to-r from-brand-green/15 via-zinc-900/90 to-zinc-900 hover:from-brand-green/25';
          badgeClass = 'text-brand-green bg-brand-green/20 group-hover:bg-brand-green/30';
          badgeLabel = 'Completed';
       } else if (isInProgress) {
-         containerClass += 'border-l-[6px] border-l-amber-400 bg-zinc-900/95 bg-gradient-to-r from-amber-500/20 via-zinc-900/90 to-zinc-900 hover:from-amber-500/30 ring-1 ring-amber-500/40 in-progress-agenda-item ';
+         containerClass += isLight
+           ? 'border-l-[6px] border-l-amber-400 bg-white bg-gradient-to-r from-amber-500/15 via-white/95 to-slate-50 hover:from-amber-500/25 ring-1 ring-amber-500/40 in-progress-agenda-item '
+           : 'border-l-[6px] border-l-amber-400 bg-zinc-900/95 bg-gradient-to-r from-amber-500/20 via-zinc-900/90 to-zinc-900 hover:from-amber-500/30 ring-1 ring-amber-500/40 in-progress-agenda-item ';
          badgeClass = 'text-amber-300 bg-amber-500/25 group-hover:bg-amber-500/35';
          badgeLabel = 'In Progress';
       } else {
-         containerClass += 'border-l-[6px] border-l-zinc-600 bg-zinc-900/95 bg-gradient-to-r from-zinc-800/40 via-zinc-900/90 to-zinc-900 hover:bg-zinc-850';
+         containerClass += isLight
+           ? 'border-l-[6px] border-l-slate-400 bg-white bg-gradient-to-r from-slate-100 via-white/95 to-slate-50 hover:bg-slate-50'
+           : 'border-l-[6px] border-l-zinc-600 bg-zinc-900/95 bg-gradient-to-r from-zinc-800/40 via-zinc-900/90 to-zinc-900 hover:bg-zinc-850';
          badgeClass = 'text-zinc-400 bg-zinc-800/60 group-hover:bg-zinc-800';
       }
 
@@ -2369,7 +2389,9 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
             <div
               className="absolute inset-0"
               style={{
-                background: 'linear-gradient(to right, rgba(24, 24, 27, 0.72) 0%, rgba(24, 24, 27, 0.22) 35%, rgba(24, 24, 27, 0.08) 100%)',
+                background: isLight
+                  ? 'linear-gradient(to right, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0.36) 38%, rgba(255, 255, 255, 0.04) 100%)'
+                  : 'linear-gradient(to right, rgba(24, 24, 27, 0.72) 0%, rgba(24, 24, 27, 0.22) 35%, rgba(24, 24, 27, 0.08) 100%)',
               }}
             />
           </div>
@@ -2575,7 +2597,11 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
 
             {/* Shift status ribbon on the end of the card, spanning the entire height like a vertical ribbon */}
             <div 
-              className="self-stretch -my-2.5 -mr-2.5 sm:-my-3 sm:-mr-3 lg:-my-3.5 lg:-mr-3.5 flex flex-col items-center justify-center shrink-0 px-1.5 sm:px-2 min-w-[30px] sm:min-w-[34px] lg:min-w-[38px] bg-white/88 group-hover:bg-white/95 border-l border-white/70 text-black transition-colors select-none shadow-xs"
+              className={`self-stretch -my-2.5 -mr-2.5 sm:-my-3 sm:-mr-3 lg:-my-3.5 lg:-mr-3.5 flex flex-col items-center justify-center shrink-0 px-1.5 sm:px-2 min-w-[30px] sm:min-w-[34px] lg:min-w-[38px] transition-colors select-none shadow-xs ${
+                isLight
+                  ? 'bg-[#EDF4F8]/95 group-hover:bg-[#E1EEF5] border-l border-[#D5E1EC] text-[#123B56]'
+                  : 'bg-white/88 group-hover:bg-white/95 border-l border-white/70 text-black'
+              }`}
             >
               {isInProgress && (
                 <span className="relative flex h-2 w-2 mb-1.5 shrink-0">
@@ -2584,7 +2610,9 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
                 </span>
               )}
               <span 
-                className="font-sans font-extrabold uppercase text-center select-none text-[11px] sm:text-[11.5px] lg:text-[12px] tracking-[0.16em] leading-none text-black antialiased whitespace-nowrap"
+                className={`font-sans font-extrabold uppercase text-center select-none text-[11px] sm:text-[11.5px] lg:text-[12px] tracking-[0.16em] leading-none antialiased whitespace-nowrap ${
+                  isLight ? 'text-[#123B56]' : 'text-black'
+                }`}
                 style={{ 
                   writingMode: 'vertical-rl',
                 }}
@@ -2620,13 +2648,13 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
           title={holiday ? `${holiday.name} (Public Holiday)` : undefined}
         >
           {holiday ? (
-            <span className="text-[10px] font-semibold text-amber-300 truncate min-w-0 text-left">
+            <span className={`text-[10px] font-semibold truncate min-w-0 text-left ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
               {holiday.name}
             </span>
           ) : (
             <span />
           )}
-          <span className={`text-xs font-semibold shrink-0 tabular-nums ${holiday ? 'text-amber-100' : 'text-zinc-300'}`}>
+          <span className={`text-xs font-semibold shrink-0 tabular-nums ${holiday ? (isLight ? 'text-amber-950' : 'text-amber-100') : 'text-zinc-300'}`}>
             {label}
           </span>
         </div>
@@ -2641,11 +2669,11 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
           className="flex flex-col items-center justify-center w-full py-0.5 leading-tight"
           title={holiday ? `${label} — ${holiday.name} (Public Holiday)` : label}
         >
-          <span className={`text-xs font-semibold ${holiday ? 'text-amber-100' : ''}`}>
+          <span className={`text-xs font-semibold ${holiday ? (isLight ? 'text-amber-950' : 'text-amber-100') : ''}`}>
             {label}
           </span>
           {holiday && (
-            <span className="text-[10px] font-semibold text-amber-300 truncate w-full text-center mt-0.5">
+            <span className={`text-[10px] font-semibold truncate w-full text-center mt-0.5 ${isLight ? 'text-amber-800' : 'text-amber-300'}`}>
               {holiday.name}
             </span>
           )}
@@ -2763,7 +2791,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
         getHoliday: (d: Date) => (d ? holidayByDateMap.get(format(d, 'yyyy-MM-dd')) : undefined),
       } as any
     };
-  }, [multiSelectMode, multiSelectMode ? selectedEventIds : null, holidayByDateMap, serviceByIdMap, staffByIdMap, clientByIdMap, isMobileOrTablet, user?.role, navigate, settings?.invoicingStartDay]);
+  }, [multiSelectMode, multiSelectMode ? selectedEventIds : null, holidayByDateMap, serviceByIdMap, staffByIdMap, clientByIdMap, isMobileOrTablet, user?.role, navigate, settings?.invoicingStartDay, isLight]);
 
   const customDayPropGetter = useCallback((date: Date) => {
     const dateStr = format(date, 'yyyy-MM-dd');
@@ -2771,12 +2799,12 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       return {
         className: 'rbc-public-holiday-day bg-amber-500/5',
         style: {
-          backgroundColor: '#3b2313' // dark yellow/amber for dark mode
+          backgroundColor: isLight ? '#FEF3C7' : '#3b2313'
         }
       };
     }
     return {};
-  }, [holidayByDateMap]);
+  }, [holidayByDateMap, isLight]);
 
   const resources = React.useMemo(() => (
     groupBy === 'STAFF'

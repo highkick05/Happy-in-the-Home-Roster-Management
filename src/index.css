@@ -1,5 +1,6 @@
 @import url('https://fonts.googleapis.com/css2?family=Anton&family=Bebas+Neue&family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=Oswald:wght@500;600;700&family=Playfair+Display:wght@600;700&display=swap');
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 @plugin "@tailwindcss/typography";
 @source "../node_modules/tailwind-datepicker-react/dist/**/*.js";
 
@@ -14,6 +15,19 @@
   --color-text-secondary: #8B949E;
   --font-display: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+/* Opt-in White Theme based on Happy in the Home company logo colours (default remains dark) */
+html.light {
+  --color-brand-bg: #F2F6FA;
+  --color-brand-navy: #FFFFFF;
+  --color-brand-blue: #1A75A3;
+  --color-brand-teal: #1E8498;
+  --color-brand-green: #6EAD2F;
+  --color-border-subtle: #D5E1EC;
+  --color-text-primary: #123B56;
+  --color-text-secondary: #526A7E;
+  color-scheme: light;
 }
 
 body {
@@ -1154,3 +1168,766 @@ it might be cut off if padding is not sufficient */
   animation: magColorFlowReverse 8s linear infinite;
 }
 
+/* ==========================================================================
+   HAPPY IN THE HOME — WHITE THEME (OPT-IN ONLY, DEFAULT REMAINS BLACK/DARK)
+   Palette anchored on Primary Logo:
+   - Deep Logo Navy Ink: #123B56
+   - Muted Maritime Slate: #526A7E
+   - Ocean Blue: #1A75A3
+   - Logo Teal: #1E8498
+   - Leaf Green: #6EAD2F / #89c540
+   - Pure White Surfaces & All-White Sidebar: #FFFFFF
+   - Cool Ice Canvas: #F2F6FA
+   - Crisp Cool Border: #D5E1EC
+   ========================================================================== */
+
+/* Chrome autofill light mode */
+html.light input:-webkit-autofill,
+html.light input:-webkit-autofill:hover,
+html.light input:-webkit-autofill:focus,
+html.light input:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 30px #ffffff inset !important;
+  -webkit-text-fill-color: #123B56 !important;
+}
+
+/* Scrollbars in White Theme */
+html.light ::-webkit-scrollbar-thumb {
+  background-color: #C7D6E4;
+}
+html.light ::-webkit-scrollbar-thumb:hover {
+  background-color: #9BB2C7;
+}
+html.light .hide-scrollbar-y::-webkit-scrollbar-thumb:horizontal {
+  background-color: rgba(18, 59, 86, 0.16);
+}
+html.light .hide-scrollbar-y::-webkit-scrollbar-thumb:horizontal:hover {
+  background-color: rgba(18, 59, 86, 0.3);
+}
+
+/* Magazine Animated Day Header in White Theme (replaces white stops with Deep Logo Navy) */
+html.light .magazine-day-default {
+  background: linear-gradient(
+    90deg,
+    #1E8498 0%,
+    #123B56 15%,
+    #1A75A3 30%,
+    #123B56 45%,
+    #6EAD2F 60%,
+    #89c540 72%,
+    #123B56 85%,
+    #1A75A3 93%,
+    #1E8498 100%
+  );
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 1px 3px rgba(18, 59, 86, 0.12));
+}
+
+html.light .magazine-day-invoice {
+  background: linear-gradient(
+    90deg,
+    #B45309 0%,
+    #123B56 18%,
+    #D97706 36%,
+    #92400E 54%,
+    #F59E0B 72%,
+    #123B56 86%,
+    #B45309 100%
+  );
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+html.light .magazine-day-pay {
+  background: linear-gradient(
+    90deg,
+    #1E8498 0%,
+    #123B56 18%,
+    #6EAD2F 36%,
+    #123B56 52%,
+    #1A75A3 70%,
+    #1E8498 85%,
+    #6EAD2F 100%
+  );
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* react-big-calendar White Theme overrides */
+html.light .rbc-month-view,
+html.light .rbc-time-view {
+  border: 1px solid #D5E1EC !important;
+  background-color: #FFFFFF !important;
+}
+html.light .rbc-time-header,
+html.light .rbc-header,
+html.light .rbc-time-gutter,
+html.light .rbc-time-header-gutter,
+html.light .rbc-allday-cell {
+  background-color: #F6F9FC !important;
+  border-color: #DCE6F0 !important;
+  color: #123B56 !important;
+}
+html.light .rbc-header.rbc-public-holiday-day {
+  background-color: #FEF3C7 !important;
+  border-bottom-color: rgba(217, 119, 6, 0.4) !important;
+  color: #92400E !important;
+}
+html.light .rbc-day-bg,
+html.light .rbc-month-row,
+html.light .rbc-time-content,
+html.light .rbc-time-header-content,
+html.light .rbc-timeslot-group {
+  border-color: #E2EBF3 !important;
+}
+html.light .rbc-day-slot .rbc-time-slot {
+  border-top: 1px solid #EDF3F8 !important;
+}
+html.light .rbc-off-range-bg {
+  background: #EEF3F8 !important;
+}
+html.light .rbc-today {
+  background: rgba(30, 132, 152, 0.07) !important;
+}
+html.light .rbc-month-view .rbc-today {
+  background: rgba(30, 132, 152, 0.11) !important;
+}
+html.light .rbc-today.rbc-date-cell,
+html.light .rbc-date-cell.rbc-now {
+  color: #1A75A3 !important;
+}
+html.light .rbc-label,
+html.light .rbc-time-slot {
+  color: #526A7E !important;
+}
+html.light .rbc-toolbar button {
+  color: #123B56 !important;
+  border-color: #CBD8E6 !important;
+  background-color: #FFFFFF !important;
+}
+html.light .rbc-toolbar button:hover,
+html.light .rbc-toolbar button:active,
+html.light .rbc-toolbar button.rbc-active,
+html.light .rbc-toolbar button:focus {
+  background-color: #E6F2F6 !important;
+  color: #123B56 !important;
+  border-color: #1E8498 !important;
+}
+html.light .rbc-agenda-view {
+  border: 1px solid #D5E1EC !important;
+}
+html.light .rbc-agenda-view table.rbc-agenda-table tbody > tr {
+  background-color: #FFFFFF !important;
+}
+html.light .rbc-agenda-view table.rbc-agenda-table tbody > tr:hover {
+  background-color: #F4F8FB !important;
+}
+html.light .rbc-agenda-view table.rbc-agenda-table tbody > tr > td {
+  border-color: #E3ECF4 !important;
+}
+html.light .rbc-agenda-date-cell {
+  border-right: 1px solid #E3ECF4 !important;
+  color: #1E8498 !important;
+}
+html.light .rbc-agenda-view table.rbc-agenda-table tbody > tr > td.rbc-agenda-time-cell {
+  color: #526A7E;
+}
+@media (max-width: 1023px) {
+  html.light .rbc-agenda-view table.rbc-agenda-table tbody > tr {
+    border-bottom: 1px solid #D5E1EC !important;
+  }
+  html.light .rbc-agenda-date-cell {
+    color: #1E8498 !important;
+  }
+}
+html.light .rbc-time-view .rbc-event:hover,
+html.light .rbc-month-view .rbc-event:hover {
+  box-shadow: 0 6px 16px rgba(18, 59, 86, 0.22), 0 2px 6px rgba(18, 59, 86, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
+}
+html.light .in-progress-agenda-badge {
+  background-color: rgba(245, 158, 11, 0.16) !important;
+  border-color: rgba(217, 119, 6, 0.45) !important;
+  color: #B45309 !important;
+}
+
+/* EditorJS White Theme overrides */
+html.light .editorjs-wrapper .ce-toolbar__actions {
+  color: #123B56;
+}
+html.light .editorjs-wrapper .ce-popover {
+  background: #FFFFFF;
+  border: 1px solid #D5E1EC;
+  color: #123B56;
+  box-shadow: 0 10px 24px rgba(18, 59, 86, 0.12);
+}
+html.light .editorjs-wrapper .ce-popover__item:hover {
+  background: #EFF5F9;
+}
+html.light .editorjs-wrapper .ce-popover__item-icon {
+  color: #123B56;
+  border: 1px solid #D5E1EC;
+}
+html.light .editorjs-wrapper .cdx-button {
+  background: #F4F8FB;
+  color: #123B56;
+  border: 1px solid #D5E1EC;
+}
+html.light .editorjs-wrapper .cdx-button:hover {
+  background: #E6EFF6;
+}
+html.light .editorjs-wrapper .tc-wrap {
+  border-color: #D5E1EC;
+}
+html.light .editorjs-wrapper .ce-inline-toolbar,
+html.light .ce-inline-toolbar,
+html.light .codex-editor .ce-inline-toolbar {
+  background: #FFFFFF !important;
+  border: 1px solid #CBD8E6 !important;
+  color: #123B56 !important;
+  box-shadow: 0 10px 25px -5px rgba(18, 59, 86, 0.16), 0 8px 10px -6px rgba(18, 59, 86, 0.1) !important;
+}
+html.light .editorjs-wrapper .ce-inline-toolbar__buttons,
+html.light .ce-inline-toolbar__buttons,
+html.light .codex-editor .ce-inline-toolbar__buttons {
+  background: #FFFFFF !important;
+}
+html.light .editorjs-wrapper .ce-inline-tool,
+html.light .ce-inline-tool,
+html.light .codex-editor .ce-inline-tool {
+  color: #264B66 !important;
+}
+html.light .editorjs-wrapper .ce-inline-tool:hover,
+html.light .ce-inline-tool:hover,
+html.light .codex-editor .ce-inline-tool:hover,
+html.light .editorjs-wrapper .ce-inline-tool--active,
+html.light .ce-inline-tool--active,
+html.light .codex-editor .ce-inline-tool--active {
+  background: rgba(30, 132, 152, 0.12) !important;
+  color: #123B56 !important;
+}
+html.light .editorjs-wrapper .ce-inline-toolbar__dropdown,
+html.light .ce-inline-toolbar__dropdown,
+html.light .codex-editor .ce-inline-toolbar__dropdown {
+  color: #123B56 !important;
+  border-right: 1px solid #D5E1EC !important;
+}
+html.light .editorjs-wrapper .ce-inline-toolbar__dropdown:hover,
+html.light .ce-inline-toolbar__dropdown:hover {
+  background: rgba(30, 132, 152, 0.1) !important;
+  color: #123B56 !important;
+}
+html.light .editorjs-wrapper .ce-inline-tool-input,
+html.light .ce-inline-tool-input,
+html.light .codex-editor .ce-inline-tool-input,
+html.light .editorjs-wrapper .ce-inline-tool-input--showed,
+html.light .ce-inline-tool-input--showed,
+html.light .codex-editor .ce-inline-tool-input--showed,
+html.light .editorjs-wrapper .ce-inline-toolbar input,
+html.light .ce-inline-toolbar input,
+html.light .codex-editor .ce-inline-toolbar input {
+  background: #F8FAFC !important;
+  color: #123B56 !important;
+  -webkit-text-fill-color: #123B56 !important;
+  border: 1px solid #CBD8E6 !important;
+  box-shadow: 0 2px 8px rgba(18, 59, 86, 0.08) !important;
+}
+html.light .editorjs-wrapper .ce-inline-tool-input:focus,
+html.light .ce-inline-tool-input:focus,
+html.light .codex-editor .ce-inline-tool-input:focus,
+html.light .editorjs-wrapper .ce-inline-toolbar input:focus,
+html.light .ce-inline-toolbar input:focus {
+  border-color: #1E8498 !important;
+  background: #FFFFFF !important;
+  color: #123B56 !important;
+  -webkit-text-fill-color: #123B56 !important;
+}
+html.light .editorjs-wrapper blockquote {
+  border-left: 3px solid #1E8498 !important;
+  color: #264B66 !important;
+  background: rgba(30, 132, 152, 0.06) !important;
+}
+html.light .editorjs-wrapper code {
+  background: #EAF0F6 !important;
+  color: #0F766E !important;
+}
+html.light .editorjs-wrapper ::selection,
+html.light .editorjs-wrapper *::selection {
+  background: rgba(110, 173, 47, 0.25) !important;
+  color: #123B56 !important;
+}
+
+/* Scoped Light-Mode Utility Surface, Border & Text Pairings (inside @layer utilities with :where()
+   so specificity is minimal — zero !important inversion hacks, hover/focus utilities work natively,
+   and filled CTA buttons + calendar shift cards preserve crisp #FFFFFF white text) */
+@layer utilities {
+  html.light .custom-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(18, 59, 86, 0.16);
+  }
+  html.light .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(18, 59, 86, 0.3);
+  }
+
+  /* Native date/time inputs use light picker icons in White Theme */
+  html.light :where(.\[color-scheme\:dark\]) {
+    color-scheme: light;
+  }
+
+  /* Primary elevated card, modal, panel & table surfaces -> Pure White (#FFFFFF) */
+  html.light :where(
+    .bg-\[\#111\],
+    .bg-\[\#111111\],
+    .bg-\[\#121214\],
+    .bg-\[\#121216\],
+    .bg-\[\#141414\],
+    .bg-\[\#151515\],
+    .bg-\[\#161B22\],
+    .bg-\[\#161b22\],
+    .bg-\[\#161B22\]\/80,
+    .bg-\[\#161820\],
+    .bg-\[\#18181b\],
+    .bg-\[\#18181c\],
+    .bg-\[\#1A1A1A\],
+    .bg-\[\#1c2128\],
+    .bg-\[\#1f262e\],
+    .bg-zinc-900,
+    .bg-zinc-900\/95,
+    .bg-zinc-900\/90,
+    .bg-zinc-900\/80,
+    .bg-zinc-900\/70,
+    .bg-zinc-900\/60,
+    .bg-zinc-900\/50,
+    .bg-zinc-900\/40,
+    .bg-zinc-850,
+    .bg-slate-900,
+    .bg-slate-900\/90,
+    .bg-slate-900\/80,
+    .bg-neutral-900
+  ):not(:where(.rbc-event, .rbc-event *)) {
+    background-color: #FFFFFF;
+  }
+
+  /* Secondary workspace canvas, recessed wells & table header backgrounds -> Cool Ice (#F4F8FB) */
+  html.light :where(
+    .bg-\[\#09090b\],
+    .bg-\[\#09090b\]\/90,
+    .bg-\[\#09090b\]\/80,
+    .bg-\[\#09090b\]\/70,
+    .bg-\[\#09090b\]\/50,
+    .bg-\[\#0a0a0a\],
+    .bg-\[\#0B0E14\],
+    .bg-\[\#0B0F17\],
+    .bg-\[\#0c0d10\],
+    .bg-\[\#0d0e12\],
+    .bg-\[\#0D1117\],
+    .bg-\[\#0d1117\],
+    .bg-\[\#0D1117\]\/70,
+    .bg-\[\#0e0f14\],
+    .bg-\[\#101217\],
+    .bg-\[\#121214\]\/50,
+    .bg-zinc-950,
+    .bg-zinc-950\/70,
+    .bg-slate-950,
+    .bg-slate-950\/85,
+    .bg-neutral-950
+  ):not(:where(.rbc-event, .rbc-event *)) {
+    background-color: #F4F8FB;
+  }
+
+  /* Form controls using bg-black/40 or dark hexes -> Crisp White input field */
+  html.light :where(input, select, textarea):where(
+    .bg-black,
+    .bg-black\/10,
+    .bg-black\/20,
+    .bg-black\/30,
+    .bg-black\/35,
+    .bg-black\/40,
+    .bg-black\/45,
+    .bg-black\/50,
+    .bg-black\/60,
+    .bg-\[\#09090b\],
+    .bg-\[\#0a0a0a\],
+    .bg-\[\#0B0E14\],
+    .bg-\[\#0D1117\],
+    .bg-\[\#0d1117\],
+    .bg-\[\#111\],
+    .bg-\[\#111111\],
+    .bg-\[\#121214\],
+    .bg-\[\#141414\],
+    .bg-\[\#151515\],
+    .bg-\[\#161B22\],
+    .bg-\[\#18181b\],
+    .bg-zinc-950,
+    .bg-zinc-900,
+    .bg-zinc-800,
+    .bg-slate-900,
+    .bg-slate-950
+  ) {
+    background-color: #FFFFFF;
+    color: #123B56;
+    border-color: #CBD8E6;
+  }
+
+  /* Non-overlay containers using bg-black/10..50 (segmented tracks, dropzones, footers) -> Cool Ice Well
+     (Excludes .fixed.inset-0 modal backdrops so modals keep a dimmed backdrop scrim) */
+  html.light :where(
+    .bg-black:not(.fixed),
+    .bg-black\/10:not(.fixed),
+    .bg-black\/20:not(.fixed),
+    .bg-black\/30:not(.fixed),
+    .bg-black\/35:not(.fixed),
+    .bg-black\/40:not(.fixed),
+    .bg-black\/45:not(.fixed),
+    .bg-black\/50:not(.fixed)
+  ):not(input):not(select):not(textarea):not(:where(.rbc-event, .rbc-event *)) {
+    background-color: #F2F6FA;
+  }
+
+  /* Modal backdrop scrims in White Theme: refined translucent navy scrim */
+  html.light :where(
+    .fixed.inset-0.bg-black\/50,
+    .fixed.inset-0.bg-black\/60,
+    .fixed.inset-0.bg-black\/65,
+    .fixed.inset-0.bg-black\/70,
+    .fixed.inset-0.bg-black\/75,
+    .fixed.inset-0.bg-black\/80,
+    .fixed.inset-0.bg-black\/85,
+    .fixed.inset-0.bg-black\/90
+  ) {
+    background-color: rgba(18, 59, 86, 0.42);
+  }
+
+  /* Neutral interactive chips, secondary buttons & pills -> Soft Cool Slate (#EAF0F6) */
+  html.light :where(
+    .bg-zinc-800,
+    .bg-zinc-800\/90,
+    .bg-zinc-800\/80,
+    .bg-zinc-800\/60,
+    .bg-zinc-800\/50,
+    .bg-zinc-800\/40,
+    .bg-zinc-800\/30,
+    .bg-zinc-700,
+    .bg-zinc-700\/80,
+    .bg-zinc-700\/60,
+    .bg-zinc-700\/50,
+    .bg-slate-800,
+    .bg-slate-700,
+    .bg-\[\#27272a\],
+    .bg-\[\#2D333B\],
+    .bg-\[\#30363D\]
+  ):not(:where(.rbc-event, .rbc-event *)) {
+    background-color: #EAF0F6;
+  }
+
+  /* Subtle translucent white fills designed for dark mode -> Subtle cool navy wash */
+  html.light :where(
+    .bg-white\/5,
+    .bg-white\/10,
+    .bg-white\/15,
+    .bg-white\/20,
+    .bg-white\/\[0\.02\],
+    .bg-white\/\[0\.03\],
+    .bg-white\/\[0\.04\],
+    .bg-white\/\[0\.05\],
+    .bg-white\/\[0\.06\],
+    .bg-white\/\[0\.07\],
+    .bg-white\/\[0\.08\],
+    .bg-white\/\[0\.1\],
+    .bg-white\/\[0\.12\],
+    .bg-white\/\[0\.15\]
+  ):not(:where(.rbc-event, .rbc-event *)) {
+    background-color: rgba(18, 59, 86, 0.045);
+  }
+
+  /* Dark-tinted semantic status wells (950/900 shades) -> Crisp pastel semantic tints */
+  html.light :where(.bg-cyan-950\/40, .bg-cyan-950\/50, .bg-cyan-900\/30, .bg-cyan-900\/40) {
+    background-color: #ECFEFF;
+  }
+  html.light :where(.bg-amber-950\/30, .bg-amber-950\/40, .bg-amber-950\/50, .bg-amber-900\/20, .bg-amber-900\/30, .bg-amber-900\/40) {
+    background-color: #FFFBEB;
+  }
+  html.light :where(.bg-emerald-950\/30, .bg-emerald-950\/40, .bg-emerald-950\/50, .bg-emerald-900\/20, .bg-emerald-900\/30, .bg-emerald-900\/40) {
+    background-color: #ECFDF5;
+  }
+  html.light :where(.bg-red-950\/30, .bg-red-950\/40, .bg-red-950\/50, .bg-red-900\/20, .bg-red-900\/30, .bg-rose-950\/40, .bg-rose-900\/30) {
+    background-color: #FEF2F2;
+  }
+  html.light :where(.bg-indigo-950\/40, .bg-violet-950\/40, .bg-purple-950\/40, .bg-purple-900\/30, .bg-indigo-900\/30) {
+    background-color: #F5F3FF;
+  }
+  html.light :where(.bg-blue-950\/40, .bg-sky-950\/40, .bg-blue-900\/30, .bg-sky-900\/30) {
+    background-color: #F0F9FF;
+  }
+
+  /* Neutral surface hover states */
+  html.light :where(
+    .hover\:bg-zinc-800,
+    .hover\:bg-zinc-800\/80,
+    .hover\:bg-zinc-700,
+    .hover\:bg-zinc-700\/90,
+    .hover\:bg-slate-800,
+    .hover\:bg-\[\#18181b\],
+    .hover\:bg-\[\#1f262e\],
+    .hover\:bg-white\/5,
+    .hover\:bg-white\/10,
+    .hover\:bg-white\/15,
+    .hover\:bg-white\/20,
+    .hover\:bg-white\/\[0\.02\],
+    .hover\:bg-white\/\[0\.03\],
+    .hover\:bg-white\/\[0\.04\],
+    .hover\:bg-white\/\[0\.05\],
+    .hover\:bg-white\/\[0\.06\],
+    .hover\:bg-white\/\[0\.08\],
+    .hover\:bg-white\/\[0\.1\],
+    .hover\:bg-white\/\[0\.12\]
+  ):not(:where(.rbc-event, .rbc-event *)):hover {
+    background-color: rgba(30, 132, 152, 0.085);
+  }
+
+  /* Hairline Borders & Dividers -> Crisp Cool Slate (#D5E1EC / #E3ECF4) */
+  html.light :where(
+    .border-white\/5,
+    .border-white\/10,
+    .border-white\/15,
+    .border-white\/20,
+    .border-white\/25,
+    .border-white\/30,
+    .border-white\/\[0\.04\],
+    .border-white\/\[0\.05\],
+    .border-white\/\[0\.06\],
+    .border-white\/\[0\.07\],
+    .border-white\/\[0\.08\],
+    .border-white\/\[0\.1\],
+    .border-white\/\[0\.12\],
+    .border-white\/\[0\.14\],
+    .border-white\/\[0\.15\],
+    .border-zinc-800,
+    .border-zinc-800\/90,
+    .border-zinc-800\/60,
+    .border-zinc-700,
+    .border-zinc-700\/80,
+    .border-zinc-700\/70,
+    .border-zinc-700\/60,
+    .border-zinc-700\/50,
+    .border-slate-800,
+    .border-slate-700,
+    .border-\[\#30363D\],
+    .border-\[\#27272a\]
+  ):not(:where(.rbc-event, .rbc-event *)) {
+    border-color: #D5E1EC;
+  }
+
+  html.light :where(
+    .divide-white\/5,
+    .divide-white\/10,
+    .divide-white\/\[0\.04\],
+    .divide-white\/\[0\.05\],
+    .divide-white\/\[0\.06\],
+    .divide-white\/\[0\.08\],
+    .divide-zinc-800,
+    .divide-zinc-800\/60,
+    .divide-zinc-700,
+    .divide-slate-800,
+    .divide-\[\#30363D\]
+  ) > :not([hidden]) ~ :not([hidden]) {
+    border-color: #E3ECF4;
+  }
+
+  /* Primary & Secondary Typography Pairings -> Deep Logo Navy (#123B56) & Cool Slate (#526A7E) */
+  html.light :where(.text-\[\#E6EDF3\]) {
+    color: #123B56;
+  }
+  html.light :where(.text-\[\#8B949E\]) {
+    color: #526A7E;
+  }
+  html.light :where(.hover\:text-\[\#E6EDF3\]):hover {
+    color: #123B56;
+  }
+
+  html.light :where(
+    .text-zinc-100,
+    .text-zinc-200,
+    .text-slate-100,
+    .text-slate-200,
+    .text-gray-100,
+    .text-gray-200,
+    .text-neutral-100,
+    .text-neutral-200
+  ):not(:where(.rbc-event, .rbc-event *)) {
+    color: #123B56;
+  }
+
+  html.light :where(
+    .text-zinc-300,
+    .text-slate-300,
+    .text-gray-300,
+    .text-neutral-300
+  ):not(:where(.rbc-event, .rbc-event *)) {
+    color: #264B66;
+  }
+
+  html.light :where(
+    .text-zinc-400,
+    .text-zinc-500,
+    .text-slate-400,
+    .text-slate-500,
+    .text-gray-400,
+    .text-gray-500
+  ):not(:where(.rbc-event, .rbc-event *)) {
+    color: #526A7E;
+  }
+
+  html.light :where(
+    .hover\:text-zinc-100,
+    .hover\:text-zinc-200,
+    .hover\:text-slate-100,
+    .hover\:text-slate-200
+  ):not(:where(.rbc-event, .rbc-event *)):hover {
+    color: #123B56;
+  }
+
+  html.light :where(
+    .placeholder\:text-zinc-500,
+    .placeholder\:text-zinc-600,
+    .placeholder-zinc-500,
+    .placeholder-zinc-600
+  )::placeholder {
+    color: #7B91A4;
+  }
+
+  /* Semantic Status Text on Light Surfaces (turns dark-mode pastel -200/-300 texts into crisp WCAG AA+ jewel tones) */
+  html.light :where(.text-emerald-200, .text-emerald-300, .text-emerald-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #047857;
+  }
+  html.light :where(.text-green-200, .text-green-300, .text-green-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #15803D;
+  }
+  html.light :where(.text-lime-200, .text-lime-300, .text-lime-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #4D7C0F;
+  }
+  html.light :where(.text-teal-200, .text-teal-300, .text-teal-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #0F766E;
+  }
+  html.light :where(.text-cyan-200, .text-cyan-300, .text-cyan-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #0E7490;
+  }
+  html.light :where(.text-sky-200, .text-sky-300, .text-sky-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #0369A1;
+  }
+  html.light :where(.text-blue-200, .text-blue-300, .text-blue-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #1D4ED8;
+  }
+  html.light :where(.text-indigo-200, .text-indigo-300, .text-indigo-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #4338CA;
+  }
+  html.light :where(.text-violet-200, .text-violet-300, .text-violet-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #6D28D9;
+  }
+  html.light :where(.text-purple-200, .text-purple-300, .text-purple-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #7E22CE;
+  }
+  html.light :where(.text-amber-100, .text-amber-200, .text-amber-300, .text-amber-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #B45309;
+  }
+  html.light :where(.text-yellow-200, .text-yellow-300, .text-yellow-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #A16207;
+  }
+  html.light :where(.text-orange-200, .text-orange-300, .text-orange-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #C2410C;
+  }
+  html.light :where(.text-red-200, .text-red-300, .text-red-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #B91C1C;
+  }
+  html.light :where(.text-rose-200, .text-rose-300, .text-rose-400):not(:where(.rbc-event, .rbc-event *)) {
+    color: #BE123C;
+  }
+
+  /* Guarded .text-white pairing:
+     1) Neutral surfaces, inputs, tables, headings & low-opacity 5-30% tints render in Deep Logo Navy (#123B56)
+     2) Solid filled brand/accent CTA buttons, badges, gradients & .rbc-event calendar shift cards preserve #FFFFFF white text */
+  html.light :where(.text-white) {
+    color: #123B56;
+  }
+  html.light :where(.hover\:text-white):hover {
+    color: #123B56;
+  }
+
+  html.light :is(
+    .bg-brand-teal, .bg-brand-teal\/90, .bg-brand-teal\/80,
+    .bg-brand-blue, .bg-brand-blue\/90, .bg-brand-blue\/80,
+    .bg-brand-green, .bg-brand-green\/90, .bg-brand-green\/80,
+    .bg-\[\#0052FF\], .bg-\[\#119e8e\], .bg-\[\#218b9f\],
+    .from-brand-teal, .from-brand-blue, .from-brand-green,
+    .bg-teal-500, .bg-teal-600, .bg-teal-700,
+    .bg-emerald-500, .bg-emerald-600, .bg-emerald-700,
+    .bg-green-500, .bg-green-600, .bg-green-700,
+    .bg-blue-500, .bg-blue-600, .bg-blue-700,
+    .bg-sky-500, .bg-sky-600, .bg-sky-700,
+    .bg-cyan-500, .bg-cyan-600, .bg-cyan-700,
+    .bg-indigo-500, .bg-indigo-600, .bg-indigo-700,
+    .bg-violet-500, .bg-violet-600, .bg-violet-700,
+    .bg-purple-500, .bg-purple-600, .bg-purple-700,
+    .bg-amber-500, .bg-amber-600, .bg-amber-700,
+    .bg-orange-500, .bg-orange-600, .bg-orange-700,
+    .bg-red-400, .bg-red-500, .bg-red-600, .bg-red-700,
+    .bg-rose-500, .bg-rose-600, .bg-rose-700,
+    .bg-pink-500, .bg-pink-600, .bg-pink-700,
+    .from-teal-500, .from-teal-600, .from-emerald-500, .from-emerald-600,
+    .from-green-500, .from-green-600, .from-blue-500, .from-blue-600,
+    .from-sky-500, .from-sky-600, .from-cyan-500, .from-cyan-600,
+    .from-indigo-500, .from-indigo-600, .from-violet-500, .from-violet-600,
+    .from-purple-500, .from-purple-600, .from-amber-500, .from-amber-600,
+    .from-orange-500, .from-orange-600, .from-red-500, .from-red-600,
+    .from-rose-500, .from-rose-600, .from-pink-500, .from-pink-600,
+    .rbc-event, .keep-white-text
+  ):is(.text-white, .text-zinc-100, .text-slate-100),
+  html.light :is(
+    .bg-brand-teal, .bg-brand-teal\/90, .bg-brand-teal\/80,
+    .bg-brand-blue, .bg-brand-blue\/90, .bg-brand-blue\/80,
+    .bg-brand-green, .bg-brand-green\/90, .bg-brand-green\/80,
+    .bg-\[\#0052FF\], .bg-\[\#119e8e\], .bg-\[\#218b9f\],
+    .from-brand-teal, .from-brand-blue, .from-brand-green,
+    .bg-teal-500, .bg-teal-600, .bg-teal-700,
+    .bg-emerald-500, .bg-emerald-600, .bg-emerald-700,
+    .bg-green-500, .bg-green-600, .bg-green-700,
+    .bg-blue-500, .bg-blue-600, .bg-blue-700,
+    .bg-sky-500, .bg-sky-600, .bg-sky-700,
+    .bg-cyan-500, .bg-cyan-600, .bg-cyan-700,
+    .bg-indigo-500, .bg-indigo-600, .bg-indigo-700,
+    .bg-violet-500, .bg-violet-600, .bg-violet-700,
+    .bg-purple-500, .bg-purple-600, .bg-purple-700,
+    .bg-amber-500, .bg-amber-600, .bg-amber-700,
+    .bg-orange-500, .bg-orange-600, .bg-orange-700,
+    .bg-red-400, .bg-red-500, .bg-red-600, .bg-red-700,
+    .bg-rose-500, .bg-rose-600, .bg-rose-700,
+    .bg-pink-500, .bg-pink-600, .bg-pink-700,
+    .from-teal-500, .from-teal-600, .from-emerald-500, .from-emerald-600,
+    .from-green-500, .from-green-600, .from-blue-500, .from-blue-600,
+    .from-sky-500, .from-sky-600, .from-cyan-500, .from-cyan-600,
+    .from-indigo-500, .from-indigo-600, .from-violet-500, .from-violet-600,
+    .from-purple-500, .from-purple-600, .from-amber-500, .from-amber-600,
+    .from-orange-500, .from-orange-600, .from-red-500, .from-red-600,
+    .from-rose-500, .from-rose-600, .from-pink-500, .from-pink-600,
+    .rbc-event, .keep-white-text
+  ) :is(.text-white, .text-zinc-100, .text-slate-100) {
+    color: #FFFFFF;
+  }
+
+  /* Preserve white text on buttons that turn solid brand/accent on hover */
+  html.light :is(
+    .hover\:bg-brand-teal,
+    .hover\:bg-brand-blue,
+    .hover\:bg-brand-green,
+    .hover\:bg-teal-500, .hover\:bg-teal-600,
+    .hover\:bg-emerald-500, .hover\:bg-emerald-600,
+    .hover\:bg-blue-500, .hover\:bg-blue-600,
+    .hover\:bg-indigo-500, .hover\:bg-indigo-600,
+    .hover\:bg-red-500, .hover\:bg-red-600,
+    .hover\:bg-rose-500, .hover\:bg-rose-600,
+    .hover\:bg-amber-500, .hover\:bg-amber-600
+  ).hover\:text-white:hover {
+    color: #FFFFFF;
+  }
+}

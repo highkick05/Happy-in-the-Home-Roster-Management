@@ -9,6 +9,7 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation, useNavigate, Naviga
 import RosterCalendar from './components/Roster/RosterCalendar';
 import { Briefcase, MessageSquare, Map, Calendar, Users, FileText, Settings, Home, LogOut, FolderOpen, User, UserCheck, FileCheck, Bell, ChevronLeft, ChevronRight, Activity, Building, Heart, ClipboardEdit, RefreshCw, Bookmark, CheckSquare, Car, GraduationCap, Mail, Landmark, X, DollarSign } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider, useTheme, ThemeToggleButton } from './context/ThemeContext';
 import { ChatNotificationProvider } from './context/ChatNotificationContext';
 import QuickLinksDrawer from './components/QuickLinksDrawer';
 import FloatingChatIcon from './components/FloatingChatIcon';
@@ -231,6 +232,7 @@ function DateTimer() {
         <EmailFloatingWidget />
         <LiveChatIcon />
         <NotificationsDropdown />
+        <ThemeToggleButton />
       </div>
       <div className="flex flex-col text-right">
         <div className="text-xs font-semibold uppercase text-[#8B949E] tracking-wider">{dateStr}</div>
@@ -260,15 +262,24 @@ function Layout() {
     setIsDesktopSidebarCollapsed(!isDesktopSidebarCollapsed);
   };
   
+  const { isLight } = useTheme();
+
   const getNavClasses = ({ isActive }: { isActive: boolean }) => {
     return `flex items-center px-2 py-1 text-xs font-semibold tracking-normal whitespace-nowrap transition-all duration-200 rounded-lg ${
       isActive 
-        ? "bg-brand-green/10 text-white [&>svg]:text-brand-green shadow-[inset_2px_0_0_0_var(--color-brand-green)]"
-        : "text-[#8B949E] hover:text-white hover:bg-white/[0.03] [&>svg]:text-[#8B949E] hover:[&>svg]:text-brand-teal"
+        ? (isLight
+            ? "bg-gradient-to-r from-brand-teal/12 to-brand-green/12 text-[#123B56] [&>svg]:text-brand-teal shadow-[inset_2.5px_0_0_0_var(--color-brand-teal)]"
+            : "bg-brand-green/10 text-white [&>svg]:text-brand-green shadow-[inset_2px_0_0_0_var(--color-brand-green)]")
+        : (isLight
+            ? "text-[#526A7E] hover:text-[#123B56] hover:bg-[#123B56]/[0.045] [&>svg]:text-[#526A7E] hover:[&>svg]:text-brand-teal"
+            : "text-[#8B949E] hover:text-white hover:bg-white/[0.03] [&>svg]:text-[#8B949E] hover:[&>svg]:text-brand-teal")
     } ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? "justify-center !px-2" : ""}`;
   };
 
+  const sidebarSectionHeaderClass = `text-[10px] font-bold ${isLight ? 'text-[#1A75A3]/80' : 'text-zinc-500/80'} mb-0.5 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`;
+
   const { logout, user, settings, token, switchRole } = useAuth();
+  const activeLogoSrc = isLight ? '/logo-light.png' : settings?.websiteLogo;
   const location = useLocation();
   const navigate = useNavigate();
   const isAdmin = user?.role === 'ADMIN';
@@ -571,11 +582,11 @@ function Layout() {
       {/* Mobile Topbar */}
       <div className="md:hidden print:hidden flex items-center justify-between px-3 bg-brand-navy border-b border-border-subtle z-20 shrink-0 relative h-16">
         <div className="flex items-center min-w-0 h-full">
-          {settings?.websiteLogo ? (
+          {activeLogoSrc ? (
             <img 
-              src={settings.websiteLogo} 
+              src={activeLogoSrc} 
               alt={settings?.businessName || "Company Logo"} 
-              className="h-full w-auto max-w-[200px] object-contain drop-shadow-lg scale-[1.4] origin-left py-1" 
+              className={`h-full w-auto max-w-[200px] object-contain ${isLight ? 'mix-blend-multiply py-1.5 scale-[1.08]' : 'drop-shadow-lg scale-[1.4] py-1'} origin-left`} 
             />
           ) : (
             <h1 className="text-lg font-sans uppercase text-[#E6EDF3] truncate tracking-widest mt-1">
@@ -587,6 +598,7 @@ function Layout() {
           <EmailFloatingWidget />
           <LiveChatIcon />
           <NotificationsDropdown />
+          <ThemeToggleButton />
           <button 
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
             className="p-2 text-[#8B949E] hover:text-white transition-colors rounded-md hover:bg-white/[0.04]"
@@ -610,17 +622,17 @@ function Layout() {
         {/* Collapse Toggle */}
         <button 
           onClick={toggleDesktopSidebar}
-          className="hidden md:flex absolute -right-3.5 top-14 bg-brand-navy border border-border-subtle w-7 h-7 rounded-full items-center justify-center text-[#8B949E] hover:text-white hover:border-brand-teal transition-all z-50 hover:bg-brand-teal/10"
+          className="hidden md:flex absolute -right-3.5 top-14 bg-brand-navy border border-border-subtle w-7 h-7 rounded-full items-center justify-center text-[#8B949E] hover:text-white hover:border-brand-teal transition-all z-50 hover:bg-brand-teal/10 shadow-xs"
         >
           {isDesktopSidebarCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
         </button>
 
         <div className={`pt-1 pb-0 px-1 flex flex-col items-center justify-center text-center ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'px-1' : ''}`}>
-          {settings?.websiteLogo ? (
+          {activeLogoSrc ? (
             <img 
-              src={settings.websiteLogo} 
+              src={activeLogoSrc} 
               alt={settings?.businessName || "Company Logo"} 
-              className={`max-h-24 w-full object-contain object-center drop-shadow-lg transition-all ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'max-h-12 opacity-80' : ''}`} 
+              className={`max-h-24 w-full object-contain object-center ${isLight ? 'mix-blend-multiply py-1' : 'drop-shadow-lg'} transition-all ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'max-h-12 opacity-90' : ''}`} 
             />
           ) : (
             <h1 className={`font-sans uppercase text-[#E6EDF3] tracking-widest leading-tight transition-all ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'text-xs break-words' : 'text-lg'}`}>
@@ -631,7 +643,7 @@ function Layout() {
         
         <nav className="flex-1 px-1.5 mt-0 overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] z-10 relative flex flex-col">
           
-          <div className={`text-[10px] font-bold text-zinc-500/80 mb-0.5 mt-0 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`}>Communication</div>
+          <div className={`${sidebarSectionHeaderClass} mt-0`}>Communication</div>
           <div className="space-y-0.5 mb-2">
             {user?.role === 'ADMIN' && (
               <NavLink replace={true} to="/email" className={getNavClasses} title="Email">
@@ -643,7 +655,7 @@ function Layout() {
             </NavLink>
           </div>
           
-          <div className={`text-[10px] font-bold text-zinc-500/80 mb-0.5 mt-0 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`}>Operations</div>
+          <div className={`${sidebarSectionHeaderClass} mt-0`}>Operations</div>
           <div className="space-y-0.5">
             <NavLink replace={true} to="/roster" className={getNavClasses} title="Roster">
               <Calendar className={`w-4 h-4 shrink-0 ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '' : 'mr-2'}`} /> {!isDesktopSidebarCollapsed || isMobileMenuOpen ? 'Roster' : ''}
@@ -653,7 +665,7 @@ function Layout() {
             </NavLink>
           </div>
 
-          <div className={`text-[10px] font-bold text-zinc-500/80 mb-0.5 mt-2 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`}>Logistics</div>
+          <div className={`${sidebarSectionHeaderClass} mt-2`}>Logistics</div>
           <div className="space-y-0.5">
             <NavLink replace={true} to="/travel-logs" className={getNavClasses} title="Travel Logs">
               <Map className={`w-4 h-4 shrink-0 ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '' : 'mr-2'}`} /> {!isDesktopSidebarCollapsed || isMobileMenuOpen ? 'Travel Logs' : ''}
@@ -665,7 +677,7 @@ function Layout() {
 
           {user?.role === 'ADMIN' && (
             <>
-              <div className={`text-[10px] font-bold text-zinc-500/80 mb-0.5 mt-2 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`}>Directory</div>
+              <div className={`${sidebarSectionHeaderClass} mt-2`}>Directory</div>
               <div className="space-y-0.5">
                 <NavLink replace={true} to="/clients" className={getNavClasses} title="Clients">
                   <Heart className={`w-4 h-4 shrink-0 ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '' : 'mr-2'}`} /> {!isDesktopSidebarCollapsed || isMobileMenuOpen ? 'Clients' : ''}
@@ -681,7 +693,7 @@ function Layout() {
                 </NavLink>
               </div>
 
-              <div className={`text-[10px] font-bold text-zinc-500/80 mb-0.5 mt-2 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`}>Admin & Finance</div>
+              <div className={`${sidebarSectionHeaderClass} mt-2`}>Admin & Finance</div>
               <div className="space-y-0.5">
             {user?.role === 'ADMIN' && (
               <NavLink replace={true} to="/activity" className={getNavClasses} title="Staff Activity">
@@ -708,7 +720,7 @@ function Layout() {
             </>
           )}
 
-          <div className={`text-[10px] font-bold text-zinc-500/80 mb-0.5 mt-2 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`}>Resources</div>
+          <div className={`${sidebarSectionHeaderClass} mt-2`}>Resources</div>
           <div className="space-y-0.5">
             {user?.role === 'STAFF' && (
               <NavLink replace={true} to="/onboarding" className={getNavClasses} title="Onboarding Hub">
@@ -725,7 +737,7 @@ function Layout() {
 
           {user?.role === 'ADMIN' && (
             <>
-              <div className={`text-[10px] font-bold text-zinc-500/80 mb-0.5 mt-2 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`}>System</div>
+              <div className={`${sidebarSectionHeaderClass} mt-2`}>System</div>
               <div className="space-y-0.5">
                 <NavLink replace={true} to="/settings" className={getNavClasses} title="Settings">
                   <Settings className={`w-4 h-4 shrink-0 ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '' : 'mr-2'}`} /> {!isDesktopSidebarCollapsed || isMobileMenuOpen ? 'Settings' : ''}
@@ -829,18 +841,22 @@ function Layout() {
                       title={meta.label}
                       className={`group inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium border transition-all shrink-0 max-w-[210px] cursor-pointer select-none ${
                         isActiveTab
-                          ? 'bg-brand-teal/15 border-brand-teal/45 text-white shadow-xs'
-                          : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] hover:border-white/[0.14]'
+                          ? (isLight
+                              ? 'bg-white border-brand-teal/55 text-[#123B56] shadow-xs'
+                              : 'bg-brand-teal/15 border-brand-teal/45 text-white shadow-xs')
+                          : (isLight
+                              ? 'bg-[#EAF0F6]/70 border-[#D5E1EC] text-[#526A7E] hover:text-[#123B56] hover:bg-white hover:border-brand-teal/35'
+                              : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] hover:border-white/[0.14]')
                       }`}
                     >
                       {meta.kind === 'roster' ? (
                         <Calendar className={`w-3.5 h-3.5 shrink-0 ${isActiveTab ? 'text-brand-teal' : 'text-zinc-400'}`} />
                       ) : meta.kind === 'client' ? (
-                        <Heart className={`w-3.5 h-3.5 shrink-0 ${isActiveTab ? 'text-rose-400' : 'text-rose-400/70'}`} />
+                        <Heart className={`w-3.5 h-3.5 shrink-0 ${isActiveTab ? (isLight ? 'text-rose-600' : 'text-rose-400') : (isLight ? 'text-rose-500/80' : 'text-rose-400/70')}`} />
                       ) : meta.kind === 'staff' ? (
-                        <User className={`w-3.5 h-3.5 shrink-0 ${isActiveTab ? 'text-sky-400' : 'text-sky-400/70'}`} />
+                        <User className={`w-3.5 h-3.5 shrink-0 ${isActiveTab ? (isLight ? 'text-sky-600' : 'text-sky-400') : (isLight ? 'text-sky-600/80' : 'text-sky-400/70')}`} />
                       ) : meta.kind === 'budget' ? (
-                        <DollarSign className={`w-3.5 h-3.5 shrink-0 ${isActiveTab ? 'text-emerald-400' : 'text-emerald-400/70'}`} />
+                        <DollarSign className={`w-3.5 h-3.5 shrink-0 ${isActiveTab ? (isLight ? 'text-emerald-600' : 'text-emerald-400') : (isLight ? 'text-emerald-600/80' : 'text-emerald-400/70')}`} />
                       ) : (
                         <Bookmark className={`w-3 h-3 shrink-0 ${isActiveTab ? 'text-brand-teal' : 'text-zinc-500'}`} />
                       )}
@@ -922,7 +938,7 @@ function ProtectedRoute({ children, adminOnly = false, staffOnly = false }: { ch
   const { user, isLoading } = useAuth();
   
   if (isLoading) {
-    return <div className="flex h-screen w-full items-center justify-center bg-black text-zinc-500">Loading...</div>;
+    return <div className="flex h-screen w-full items-center justify-center bg-brand-bg text-[#8B949E]">Loading...</div>;
   }
   
   if (!user) {
@@ -980,17 +996,18 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <AuthProvider>
-        <BrowserRouter>
-          <ChatNotificationProvider>
-            <UniversalPWAInstall />
-            <React.Suspense
-              fallback={
-                <div className="flex h-screen w-full items-center justify-center bg-black text-zinc-500">
-                  Loading...
-                </div>
-              }
-            >
+      <ThemeProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <ChatNotificationProvider>
+              <UniversalPWAInstall />
+              <React.Suspense
+                fallback={
+                  <div className="flex h-screen w-full items-center justify-center bg-brand-bg text-[#8B949E]">
+                    Loading...
+                  </div>
+                }
+              >
               <Routes>
                 <Route path="/login" element={<Login />} />
                 <Route path="/forgot-password" element={<ForgotPasswordView />} />
@@ -1032,9 +1049,10 @@ export default function App() {
                 </Route>
               </Routes>
             </React.Suspense>
-          </ChatNotificationProvider>
-        </BrowserRouter>
-      </AuthProvider>
+            </ChatNotificationProvider>
+          </BrowserRouter>
+        </AuthProvider>
+      </ThemeProvider>
     </ErrorBoundary>
   );
 }
