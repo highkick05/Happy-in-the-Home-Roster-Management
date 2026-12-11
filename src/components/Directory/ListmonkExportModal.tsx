@@ -100,6 +100,7 @@ export default function ListmonkExportModal({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [coordinatorFilter, setCoordinatorFilter] = useState<string>('');
   const [hideMissingEmails, setHideMissingEmails] = useState<boolean>(false);
+  const [allowMissingEmails, setAllowMissingEmails] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
@@ -125,6 +126,19 @@ export default function ListmonkExportModal({
     setClientStreamFilter('ALL');
     setStatusFilter('ALL');
     setCoordinatorFilter('');
+    setHideMissingEmails(false);
+    setAllowMissingEmails(false);
+    setSelectedKeys(prev => {
+      if (prev.size === 0) return prev;
+      const validWithEmail = new Set(
+        candidates.filter(c => Boolean(c.email)).map(c => c.key)
+      );
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (validWithEmail.has(k)) next.add(k);
+      }
+      return next;
+    });
     setSearchQuery('');
     const todayIso = new Date().toISOString().slice(0, 10);
     setCustomFilename(
@@ -408,8 +422,8 @@ export default function ListmonkExportModal({
   ]);
 
   const selectableVisible = useMemo(
-    () => filteredCandidates.filter(item => Boolean(item.email)),
-    [filteredCandidates]
+    () => filteredCandidates.filter(item => allowMissingEmails || Boolean(item.email)),
+    [filteredCandidates, allowMissingEmails]
   );
 
   const allVisibleSelected =
@@ -417,16 +431,36 @@ export default function ListmonkExportModal({
     selectableVisible.every(item => selectedKeys.has(item.key));
 
   const selectedCandidates = useMemo(
-    () => candidates.filter(item => Boolean(item.email) && selectedKeys.has(item.key)),
-    [candidates, selectedKeys]
+    () =>
+      candidates.filter(
+        item => (allowMissingEmails || Boolean(item.email)) && selectedKeys.has(item.key)
+      ),
+    [candidates, selectedKeys, allowMissingEmails]
   );
 
-  const uniqueSelectedEmailCount = useMemo(() => {
+  const {
+    uniqueSelectedEmailCount,
+    selectedWithoutEmailCount,
+    sharedDuplicateEmailCount,
+    exportableRowCount,
+  } = useMemo(() => {
     const seen = new Set<string>();
+    let withEmail = 0;
+    let withoutEmail = 0;
     for (const item of selectedCandidates) {
-      if (item.email) seen.add(item.email);
+      if (item.email) {
+        withEmail++;
+        seen.add(item.email);
+      } else {
+        withoutEmail++;
+      }
     }
-    return seen.size;
+    return {
+      uniqueSelectedEmailCount: seen.size,
+      selectedWithoutEmailCount: withoutEmail,
+      sharedDuplicateEmailCount: withEmail - seen.size,
+      exportableRowCount: seen.size + withoutEmail,
+    };
   }, [selectedCandidates]);
 
   const sectionCounts = useMemo(() => {
@@ -454,7 +488,7 @@ export default function ListmonkExportModal({
   }, [candidates]);
 
   const toggleCandidate = (item: ExportCandidate) => {
-    if (!item.email) return;
+    if (!item.email && !allowMissingEmails) return;
     setSelectedKeys(prev => {
       const next = new Set(prev);
       if (next.has(item.key)) {
@@ -484,7 +518,9 @@ export default function ListmonkExportModal({
   };
 
   const handleQuickAddPredicate = (predicate: (item: ExportCandidate) => boolean) => {
-    const matching = candidates.filter(item => Boolean(item.email) && predicate(item));
+    const matching = candidates.filter(
+      item => (allowMissingEmails || Boolean(item.email)) && predicate(item)
+    );
     if (matching.length === 0) return;
     const everyAlreadySelected = matching.every(item => selectedKeys.has(item.key));
     setSelectedKeys(prev => {
@@ -501,12 +537,14 @@ export default function ListmonkExportModal({
   };
 
   const isGroupFullySelected = (predicate: (item: ExportCandidate) => boolean): boolean => {
-    const matching = candidates.filter(item => Boolean(item.email) && predicate(item));
+    const matching = candidates.filter(
+      item => (allowMissingEmails || Boolean(item.email)) && predicate(item)
+    );
     return matching.length > 0 && matching.every(item => selectedKeys.has(item.key));
   };
 
   const countGroupWithEmail = (predicate: (item: ExportCandidate) => boolean): number =>
-    candidates.filter(item => Boolean(item.email) && predicate(item)).length;
+    candidates.filter(item => (allowMissingEmails || Boolean(item.email)) && predicate(item)).length;
 
   const handleDownloadCsv = () => {
     if (selectedCandidates.length === 0) return;
@@ -516,16 +554,20 @@ export default function ListmonkExportModal({
     let duplicateSkipped = 0;
 
     for (const item of selectedCandidates) {
-      if (!item.email) continue;
-      if (seenEmails.has(item.email)) {
-        duplicateSkipped++;
-        continue;
+      if (!item.email && !allowMissingEmails) continue;
+      if (item.email) {
+        if (seenEmails.has(item.email)) {
+          duplicateSkipped++;
+          continue;
+        }
+        seenEmails.add(item.email);
       }
-      seenEmails.add(item.email);
 
       const firstName = sanitizeCsvText(item.firstName);
       const lastName = sanitizeCsvText(item.lastName);
-      const fullName = sanitizeCsvText(item.fullName) || item.email.split('@')[0];
+      const fullName =
+        sanitizeCsvText(item.fullName) ||
+        (item.email ? item.email.split('@')[0] : 'Unnamed Record');
 
       const attributes: Record<string, string> =
         item.entityType === 'STAFF'
@@ -571,7 +613,8 @@ export default function ListmonkExportModal({
 
       const escapedName = `"${fullName.replace(/"/g, '""')}"`;
       const escapedAttrs = `"${JSON.stringify(attributes).replace(/"/g, '""')}"`;
-      rows.push(`${item.email},${escapedName},${escapedAttrs}`);
+      const emailCell = item.email || '';
+      rows.push(`${emailCell},${escapedName},${escapedAttrs}`);
     }
 
     const exportedCount = rows.length - 1;
@@ -887,12 +930,41 @@ export default function ListmonkExportModal({
                 />
                 Hide profiles without email
               </label>
+
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#8B949E] hover:text-[#E6EDF3] cursor-pointer select-none ml-2">
+                <input
+                  type="checkbox"
+                  checked={allowMissingEmails}
+                  onChange={e => {
+                    const checked = e.target.checked;
+                    setAllowMissingEmails(checked);
+                    if (checked && hideMissingEmails) {
+                      setHideMissingEmails(false);
+                    }
+                    if (!checked) {
+                      setSelectedKeys(prev => {
+                        const next = new Set(prev);
+                        for (const c of candidates) {
+                          if (!c.email) next.delete(c.key);
+                        }
+                        return next;
+                      });
+                    }
+                  }}
+                  className="rounded border-white/20 bg-black/40 accent-brand-teal cursor-pointer"
+                />
+                <span className={allowMissingEmails ? 'text-brand-teal font-medium' : ''}>
+                  Allow selecting profiles without email
+                </span>
+              </label>
             </div>
 
             {/* Select / Deselect All Visible */}
             <div className="flex items-center gap-2">
               <span className="text-[11px] text-[#8B949E] font-mono tabular-nums">
-                Showing {filteredCandidates.length} ({selectableVisible.length} with email)
+                {allowMissingEmails
+                  ? `Showing ${filteredCandidates.length} (all selectable)`
+                  : `Showing ${filteredCandidates.length} (${selectableVisible.length} with email)`}
               </span>
               <button
                 type="button"
@@ -933,7 +1005,11 @@ export default function ListmonkExportModal({
                       disabled={selectableVisible.length === 0}
                       onChange={handleToggleSelectAllVisible}
                       className="rounded border-white/20 bg-black/40 accent-brand-teal cursor-pointer disabled:opacity-40"
-                      title="Select or deselect all visible records with an email"
+                      title={
+                        allowMissingEmails
+                          ? 'Select or deselect all visible records (including profiles without email)'
+                          : 'Select or deselect all visible records with an email'
+                      }
                     />
                   </th>
                   <th className="px-3 py-2.5 font-medium">Name</th>
@@ -945,7 +1021,8 @@ export default function ListmonkExportModal({
               <tbody className="divide-y divide-white/[0.05] text-xs">
                 {filteredCandidates.map(item => {
                   const hasEmail = Boolean(item.email);
-                  const isChecked = hasEmail && selectedKeys.has(item.key);
+                  const canSelect = hasEmail || allowMissingEmails;
+                  const isChecked = canSelect && selectedKeys.has(item.key);
                   const initials = `${(item.firstName || '').charAt(0)}${(item.lastName || '').charAt(0)}`.toUpperCase() || '?';
 
                   return (
@@ -953,7 +1030,7 @@ export default function ListmonkExportModal({
                       key={item.key}
                       onClick={() => toggleCandidate(item)}
                       className={`transition-colors ${
-                        !hasEmail
+                        !canSelect
                           ? 'opacity-50 cursor-not-allowed bg-black/10'
                           : isChecked
                             ? 'bg-brand-teal/[0.08] hover:bg-brand-teal/[0.12] cursor-pointer'
@@ -963,10 +1040,10 @@ export default function ListmonkExportModal({
                       <td className="px-4 py-2.5" onClick={e => e.stopPropagation()}>
                         <button
                           type="button"
-                          disabled={!hasEmail}
+                          disabled={!canSelect}
                           onClick={() => toggleCandidate(item)}
                           className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${
-                            !hasEmail
+                            !canSelect
                               ? 'border-white/[0.08] bg-black/20 cursor-not-allowed'
                               : isChecked
                                 ? 'bg-brand-teal border-brand-teal text-black cursor-pointer'
@@ -1063,7 +1140,7 @@ export default function ListmonkExportModal({
 
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#16181D] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
             <span className="text-[#E6EDF3] font-medium font-mono tabular-nums">
               {selectedCandidates.length} selected
             </span>
@@ -1071,9 +1148,17 @@ export default function ListmonkExportModal({
             <span className="text-[#8B949E] font-mono tabular-nums">
               {uniqueSelectedEmailCount} unique email{uniqueSelectedEmailCount === 1 ? '' : 's'}
             </span>
-            {selectedCandidates.length > uniqueSelectedEmailCount && (
+            {selectedWithoutEmailCount > 0 && (
+              <>
+                <span aria-hidden="true" className="text-[#8B949E]">·</span>
+                <span className="text-brand-teal font-mono tabular-nums">
+                  {selectedWithoutEmailCount} without email
+                </span>
+              </>
+            )}
+            {sharedDuplicateEmailCount > 0 && (
               <span className="text-[11px] text-amber-300">
-                ({selectedCandidates.length - uniqueSelectedEmailCount} shared email auto-deduped)
+                ({sharedDuplicateEmailCount} shared email auto-deduped)
               </span>
             )}
           </div>
@@ -1096,12 +1181,12 @@ export default function ListmonkExportModal({
             </button>
             <button
               type="button"
-              disabled={uniqueSelectedEmailCount === 0}
+              disabled={exportableRowCount === 0}
               onClick={handleDownloadCsv}
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-medium bg-gradient-to-r from-brand-teal to-brand-green hover:opacity-90 text-white shadow-sm transition-opacity whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Download className="w-3.5 h-3.5" />
-              Download CSV ({uniqueSelectedEmailCount})
+              Download CSV ({exportableRowCount})
             </button>
           </div>
         </div>
