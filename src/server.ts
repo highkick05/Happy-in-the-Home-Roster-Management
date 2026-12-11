@@ -35567,13 +35567,18 @@ function resolveFilePath(systemName) {
 
     app.use(express.static(distPath, {
       setHeaders: (res, filePath) => {
-        if (filePath.endsWith('sw.js') || filePath.includes('workbox-') || filePath.endsWith('custom-sw.js') || filePath.endsWith('manifest.webmanifest')) {
+        if (filePath.endsWith('sw.js') || filePath.includes('workbox-') || filePath.endsWith('custom-sw.js') || filePath.endsWith('manifest.webmanifest') || filePath.endsWith('index.html')) {
           res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
           res.setHeader('Pragma', 'no-cache');
           res.setHeader('Expires', '0');
         }
       }
     }));
+    // Never return index.html (200 text/html) for missing JS/CSS/media files under /assets/
+    app.use("/assets", (_req: any, res: any) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.status(404).type('text/plain').send('Asset not found');
+    });
     app.get("*", (req: any, res: any) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distPath, "index.html"));

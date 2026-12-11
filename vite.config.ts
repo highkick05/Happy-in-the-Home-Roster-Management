@@ -11,6 +11,9 @@ try {
 } catch (e) {
   console.warn('Could not retrieve git commit hash, defaulting to "unknown"');
 }
+const buildAssetTag = (commitHash && commitHash !== 'unknown')
+  ? commitHash.replace(/[^a-zA-Z0-9]/g, '')
+  : Date.now().toString(36);
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, '.', '');
@@ -67,7 +70,7 @@ export default defineConfig(({mode}) => {
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2,ttf,eot,pdf,doc,docx}'],
           maximumFileSizeToCacheInBytes: 52428800,
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api/],
+          navigateFallbackDenylist: [/^\/api/, /^\/assets\//],
           runtimeCaching: [
             {
               // Critical: dynamic and real-time APIs must never be cached or timed out by the service worker
@@ -109,6 +112,9 @@ export default defineConfig(({mode}) => {
       ssrManifest: false,
       rollupOptions: {
         output: {
+          entryFileNames: `assets/[name]-[hash]-${buildAssetTag}.js`,
+          chunkFileNames: `assets/[name]-[hash]-${buildAssetTag}.js`,
+          assetFileNames: `assets/[name]-[hash]-${buildAssetTag}[extname]`,
           manualChunks(id) {
             if (!id.includes('node_modules')) return;
             if (id.includes('react-dom') || id.includes('react-router') || id.includes('/react/')) {
