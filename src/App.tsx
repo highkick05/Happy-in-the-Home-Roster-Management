@@ -235,8 +235,8 @@ function DateTimer() {
         <ThemeToggleButton />
       </div>
       <div className="flex flex-col text-right">
-        <div className="text-xs font-semibold uppercase text-[#8B949E] tracking-wider">{dateStr}</div>
-        <div className="text-xs font-sans text-brand-teal uppercase mt-0.5 tracking-wider">{timeStr}</div>
+        <div className="text-xs font-semibold uppercase text-[#8B949E] tracking-wider hith-header-date">{dateStr}</div>
+        <div className="text-xs font-sans font-semibold text-brand-teal uppercase mt-0.5 tracking-wider">{timeStr}</div>
       </div>
     </div>
   );
@@ -265,18 +265,18 @@ function Layout() {
   const { isLight } = useTheme();
 
   const getNavClasses = ({ isActive }: { isActive: boolean }) => {
-    return `flex items-center px-2 py-1 text-xs font-semibold tracking-normal whitespace-nowrap transition-all duration-200 rounded-lg ${
+    return `flex items-center px-2 py-1.5 text-xs font-semibold tracking-normal whitespace-nowrap transition-all duration-200 rounded-lg ${
       isActive 
         ? (isLight
-            ? "bg-gradient-to-r from-brand-teal/12 to-brand-green/12 text-[#123B56] [&>svg]:text-brand-teal shadow-[inset_2.5px_0_0_0_var(--color-brand-teal)]"
+            ? "bg-gradient-to-r from-[#134E73] via-[#1A75A3] to-[#218b9f] text-white [&>svg]:text-[#C8F47C] shadow-xs shadow-[#123B56]/20 keep-white-text"
             : "bg-brand-green/10 text-white [&>svg]:text-brand-green shadow-[inset_2px_0_0_0_var(--color-brand-green)]")
         : (isLight
-            ? "text-[#526A7E] hover:text-[#123B56] hover:bg-[#123B56]/[0.045] [&>svg]:text-[#526A7E] hover:[&>svg]:text-brand-teal"
+            ? "text-[#154260] hover:text-[#0E2F46] hover:bg-white/80 [&>svg]:text-[#1D7E93] hover:[&>svg]:text-[#5EA125]"
             : "text-[#8B949E] hover:text-white hover:bg-white/[0.03] [&>svg]:text-[#8B949E] hover:[&>svg]:text-brand-teal")
     } ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? "justify-center !px-2" : ""}`;
   };
 
-  const sidebarSectionHeaderClass = `text-[10px] font-bold ${isLight ? 'text-[#1A75A3]/80' : 'text-zinc-500/80'} mb-0.5 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`;
+  const sidebarSectionHeaderClass = `text-[10px] font-bold ${isLight ? 'text-[#156087]' : 'text-zinc-500/80'} mb-0.5 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`;
 
   const { logout, user, settings, token, switchRole } = useAuth();
   const activeLogoSrc = isLight ? '/logo-light.png' : settings?.websiteLogo;
@@ -580,7 +580,7 @@ function Layout() {
   return (
     <div className="flex flex-col md:flex-row print:block h-[100dvh] print:h-auto bg-brand-bg text-[#E6EDF3] font-sans overflow-hidden print:overflow-visible print:bg-white text-black">
       {/* Mobile Topbar */}
-      <div className="md:hidden print:hidden flex items-center justify-between px-3 bg-brand-navy border-b border-border-subtle z-20 shrink-0 relative h-16">
+      <div className="md:hidden print:hidden flex items-center justify-between px-3 bg-brand-navy hith-light-header border-b border-border-subtle z-20 shrink-0 relative h-16">
         <div className="flex items-center min-w-0 h-full">
           {activeLogoSrc ? (
             <img 
@@ -617,17 +617,21 @@ function Layout() {
       )}
 
       {/* Sidebar */}
-      <div className={`fixed inset-y-0 left-0 transform ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} md:relative md:translate-x-0 z-40 ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'w-14' : 'w-[148px] md:w-[148px]'} bg-brand-navy border-r border-border-subtle flex flex-col transition-all duration-300 ease-in-out shrink-0 group print:hidden`}>
+      <div className={`fixed inset-y-0 left-0 transform ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} md:relative md:translate-x-0 z-40 ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'w-14' : 'w-[148px] md:w-[148px]'} bg-brand-navy hith-light-sidebar border-r border-border-subtle flex flex-col transition-all duration-300 ease-in-out shrink-0 group print:hidden`}>
         
         {/* Collapse Toggle */}
         <button 
           onClick={toggleDesktopSidebar}
-          className="hidden md:flex absolute -right-3.5 top-14 bg-brand-navy border border-border-subtle w-7 h-7 rounded-full items-center justify-center text-[#8B949E] hover:text-white hover:border-brand-teal transition-all z-50 hover:bg-brand-teal/10 shadow-xs"
+          className={`hidden md:flex absolute -right-3.5 top-14 border w-7 h-7 rounded-full items-center justify-center transition-all z-50 shadow-xs ${
+            isLight
+              ? 'bg-white border-[#9EC3D8] text-[#1A75A3] hover:bg-[#1A75A3] hover:text-white hover:border-[#1A75A3] keep-white-text-hover'
+              : 'bg-brand-navy border-border-subtle text-[#8B949E] hover:text-white hover:border-brand-teal hover:bg-brand-teal/10'
+          }`}
         >
           {isDesktopSidebarCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
         </button>
 
-        <div className={`pt-1 pb-0 px-1 flex flex-col items-center justify-center text-center ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'px-1' : ''}`}>
+        <div className={`pt-1.5 pb-0 px-1 flex flex-col items-center justify-center text-center ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'px-1' : ''}`}>
           {activeLogoSrc ? (
             <img 
               src={activeLogoSrc} 
@@ -638,6 +642,9 @@ function Layout() {
             <h1 className={`font-sans uppercase text-[#E6EDF3] tracking-widest leading-tight transition-all ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'text-xs break-words' : 'text-lg'}`}>
               {isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'HJ' : (settings?.businessName || "Happy in the Home")}
             </h1>
+          )}
+          {isLight && (
+            <div className="w-[84%] h-[2px] rounded-full bg-gradient-to-r from-[#1A75A3]/45 via-[#218b9f]/65 to-[#89c540]/75 mt-0.5 mb-1.5 shrink-0" />
           )}
         </div>
         
@@ -774,13 +781,13 @@ function Layout() {
           </div>
         )}
 
-        <div className={`p-1.5 border-t border-border-subtle space-y-1 shrink-0 z-10 relative bg-brand-navy ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '!px-2' : ''}`}>
+        <div className={`p-1.5 border-t space-y-1 shrink-0 z-10 relative ${isLight ? 'bg-white/60 backdrop-blur-xs border-[#BDD4E4]' : 'bg-brand-navy border-border-subtle'} ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '!px-2' : ''}`}>
           {!isDesktopSidebarCollapsed || isMobileMenuOpen ? (
-            <div className="mb-1.5 px-1.5 flex items-center gap-1.5 text-[11px] text-brand-teal font-medium tracking-normal truncate">
+            <div className={`mb-1.5 px-1.5 flex items-center gap-1.5 text-[11px] font-semibold tracking-normal truncate ${isLight ? 'text-[#123B56]' : 'text-brand-teal font-medium'}`}>
               {user?.avatarUrl ? (
-                <img src={getAvatarUrl(user.avatarUrl)} alt={user.firstName} className="w-5 h-5 rounded-full object-cover shrink-0 bg-[#151515] border border-brand-teal/20" />
+                <img src={getAvatarUrl(user.avatarUrl)} alt={user.firstName} className="w-5 h-5 rounded-full object-cover shrink-0 bg-[#151515] border border-brand-teal/30" />
               ) : (
-                <div className="w-5 h-5 rounded-full bg-brand-teal/10 border border-brand-teal/20 text-brand-teal flex items-center justify-center shrink-0 text-[9px] font-bold">
+                <div className="w-5 h-5 rounded-full bg-brand-teal/15 border border-brand-teal/30 text-brand-teal flex items-center justify-center shrink-0 text-[9px] font-bold">
                   {user?.firstName?.charAt(0) || '?'}
                 </div>
               )}
@@ -791,7 +798,11 @@ function Layout() {
             <div className="flex px-0.5 pb-1">
               <button 
                 onClick={() => switchRole(user.role === 'ADMIN' ? 'STAFF' : 'ADMIN')}
-                className="w-full flex items-center justify-center px-1.5 py-1 text-[10.5px] font-semibold tracking-normal whitespace-nowrap bg-brand-teal/10 text-brand-teal hover:bg-brand-teal/20 border border-brand-teal/30 rounded-md transition-colors"
+                className={`w-full flex items-center justify-center px-1.5 py-1 text-[10.5px] font-semibold tracking-normal whitespace-nowrap rounded-md transition-colors ${
+                  isLight
+                    ? 'bg-white/85 text-[#145A82] hover:bg-[#1E8498]/15 border border-[#1E8498]/40 shadow-2xs'
+                    : 'bg-brand-teal/10 text-brand-teal hover:bg-brand-teal/20 border border-brand-teal/30'
+                }`}
               >
                 <RefreshCw className="w-3 h-3 mr-1.5 shrink-0" /> 
                 {!isDesktopSidebarCollapsed || isMobileMenuOpen ? (user.role === 'ADMIN' ? 'Switch to Staff' : 'Switch to Admin') : ''}
@@ -803,7 +814,15 @@ function Layout() {
               <User className={`w-4 h-4 shrink-0 ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '' : 'mr-2'}`} /> {!isDesktopSidebarCollapsed || isMobileMenuOpen ? 'Profile' : ''}
             </NavLink>
           </div>
-          <button onClick={logout} className={`flex items-center px-2 py-1 text-xs font-semibold tracking-normal whitespace-nowrap transition-all duration-200 rounded-lg text-[#8B949E] hover:text-[#E6EDF3] hover:bg-white/[0.03] [&>svg]:text-[#8B949E] hover:[&>svg]:text-white w-full ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? "justify-center !px-2" : ""}`} title="Sign Out">
+          <button
+            onClick={logout}
+            className={`flex items-center px-2 py-1.5 text-xs font-semibold tracking-normal whitespace-nowrap transition-all duration-200 rounded-lg w-full ${
+              isLight
+                ? 'text-[#154260] hover:text-[#B91C1C] hover:bg-white/80 [&>svg]:text-[#1D7E93] hover:[&>svg]:text-[#B91C1C]'
+                : 'text-[#8B949E] hover:text-[#E6EDF3] hover:bg-white/[0.03] [&>svg]:text-[#8B949E] hover:[&>svg]:text-white'
+            } ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? "justify-center !px-2" : ""}`}
+            title="Sign Out"
+          >
             <LogOut className={`w-4 h-4 shrink-0 ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '' : 'mr-2'}`} /> {!isDesktopSidebarCollapsed || isMobileMenuOpen ? 'Sign Out' : ''}
           </button>
         </div>
@@ -812,7 +831,7 @@ function Layout() {
       {/* Main Content */}
       <div className="flex-1 flex flex-col overflow-hidden print:overflow-visible bg-brand-bg print:bg-white relative">
         {!location.pathname.includes('/email') && (
-          <header className="h-12 shrink-0 border-b border-border-subtle bg-brand-bg/80 text-[#E6EDF3] backdrop-blur-md items-center justify-between gap-3 px-4 md:px-6 hidden md:flex sticky top-0 z-[100] print:hidden">
+          <header className="h-12 shrink-0 border-b border-border-subtle bg-brand-bg/80 hith-light-header text-[#E6EDF3] backdrop-blur-md items-center justify-between gap-3 px-4 md:px-6 hidden md:flex sticky top-0 z-[100] print:hidden relative">
             {/* Admin Multitasking Workspace Tabs Strip */}
             {isAdmin ? (
               <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto no-scrollbar py-1">
@@ -842,10 +861,10 @@ function Layout() {
                       className={`group inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium border transition-all shrink-0 max-w-[210px] cursor-pointer select-none ${
                         isActiveTab
                           ? (isLight
-                              ? 'bg-white border-brand-teal/55 text-[#123B56] shadow-xs'
+                              ? 'bg-white border-[#1E8498]/65 text-[#123B56] font-semibold shadow-[0_1px_3px_rgba(18,59,86,0.08),inset_0_-2px_0_0_#218b9f]'
                               : 'bg-brand-teal/15 border-brand-teal/45 text-white shadow-xs')
                           : (isLight
-                              ? 'bg-[#EAF0F6]/70 border-[#D5E1EC] text-[#526A7E] hover:text-[#123B56] hover:bg-white hover:border-brand-teal/35'
+                              ? 'bg-white/65 border-[#BDD4E4] text-[#355973] hover:text-[#123B56] hover:bg-white hover:border-[#218b9f]/55'
                               : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] hover:border-white/[0.14]')
                       }`}
                     >
