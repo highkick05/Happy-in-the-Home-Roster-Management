@@ -12,7 +12,7 @@ interface ListmonkExportModalProps {
   onExportSuccess?: (message: string) => void;
 }
 
-type ViewSection = 'STAFF' | 'CLIENTS' | 'ALL' | 'SELECTED';
+type ViewMode = 'DIRECTORY' | 'SELECTED';
 type StaffCategoryFilter = 'ALL' | 'INTERNAL_STAFF' | 'ADMIN' | 'EXTERNAL';
 type ClientStreamFilter = 'ALL' | 'NDIS' | 'HCP' | 'SAH';
 type StatusFilter = 'ALL' | 'ACTIVE' | 'SUSPENDED';
@@ -119,11 +119,12 @@ export default function ListmonkExportModal({
   token,
   onExportSuccess,
 }: ListmonkExportModalProps) {
+  const isStaffMode = initialSection === 'STAFF';
   const [allStaff, setAllStaff] = useState<any[]>(staffList || []);
   const [allClients, setAllClients] = useState<any[]>(clientsList || []);
   const [loadingDirectory, setLoadingDirectory] = useState(false);
 
-  const [viewSection, setViewSection] = useState<ViewSection>(initialSection);
+  const [viewMode, setViewMode] = useState<ViewMode>('DIRECTORY');
   const [staffCategoryFilter, setStaffCategoryFilter] = useState<StaffCategoryFilter>('ALL');
   const [clientStreamFilter, setClientStreamFilter] = useState<ClientStreamFilter>('ALL');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
@@ -150,62 +151,65 @@ export default function ListmonkExportModal({
   useEffect(() => {
     if (!isOpen) return;
 
-    setViewSection(initialSection);
+    setViewMode('DIRECTORY');
     setStaffCategoryFilter('ALL');
     setClientStreamFilter('ALL');
     setStatusFilter('ALL');
     setCoordinatorFilter('');
     setHideMissingEmails(false);
     setAllowMissingEmails(false);
-    setSelectedKeys(prev => {
-      if (prev.size === 0) return prev;
-      const validWithEmail = new Set(
-        candidates.filter(c => Boolean(c.email)).map(c => c.key)
-      );
-      const next = new Set<string>();
-      for (const k of prev) {
-        if (validWithEmail.has(k)) next.add(k);
-      }
-      return next;
-    });
+    setSelectedKeys(new Set());
     setSearchQuery('');
     const todayIso = new Date().toISOString().slice(0, 10);
-    setCustomFilename(
-      `listmonk-${initialSection === 'STAFF' ? 'staff' : 'clients'}-${todayIso}.csv`
-    );
+    setCustomFilename(`listmonk-${isStaffMode ? 'staff' : 'clients'}-${todayIso}.csv`);
 
     const authToken = token || localStorage.getItem('token') || '';
     const headers: Record<string, string> = authToken
       ? { Authorization: `Bearer ${authToken}` }
       : {};
 
-    const needStaff = !Array.isArray(staffList) || staffList.length === 0;
-    const needClients = !Array.isArray(clientsList) || clientsList.length === 0;
+    if (isStaffMode) {
+      const needStaff = !Array.isArray(staffList) || staffList.length === 0;
+      if (!needStaff) {
+        setAllStaff(staffList);
+        return;
+      }
+      let cancelled = false;
+      setLoadingDirectory(true);
+      fetch(`/api/staff?t=${Date.now()}`, { headers })
+        .then(r => (r.ok ? r.json() : []))
+        .then(fetchedStaff => {
+          if (!cancelled && Array.isArray(fetchedStaff)) {
+            setAllStaff(fetchedStaff);
+          }
+        })
+        .catch(err => {
+          console.error('Failed loading staff directory for Listmonk CSV export:', err);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingDirectory(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
 
-    if (!needStaff && !needClients) {
-      setAllStaff(staffList);
+    const needClients = !Array.isArray(clientsList) || clientsList.length === 0;
+    if (!needClients) {
       setAllClients(clientsList);
       return;
     }
-
     let cancelled = false;
     setLoadingDirectory(true);
-
-    Promise.all([
-      needStaff
-        ? fetch(`/api/staff?t=${Date.now()}`, { headers }).then(r => (r.ok ? r.json() : []))
-        : Promise.resolve(staffList),
-      needClients
-        ? fetch(`/api/clients?t=${Date.now()}`, { headers }).then(r => (r.ok ? r.json() : []))
-        : Promise.resolve(clientsList),
-    ])
-      .then(([fetchedStaff, fetchedClients]) => {
-        if (cancelled) return;
-        if (Array.isArray(fetchedStaff)) setAllStaff(fetchedStaff);
-        if (Array.isArray(fetchedClients)) setAllClients(fetchedClients);
+    fetch(`/api/clients?t=${Date.now()}`, { headers })
+      .then(r => (r.ok ? r.json() : []))
+      .then(fetchedClients => {
+        if (!cancelled && Array.isArray(fetchedClients)) {
+          setAllClients(fetchedClients);
+        }
       })
       .catch(err => {
-        console.error('Failed loading directory for Listmonk CSV export:', err);
+        console.error('Failed loading clients directory for Listmonk CSV export:', err);
       })
       .finally(() => {
         if (!cancelled) setLoadingDirectory(false);
@@ -214,7 +218,7 @@ export default function ListmonkExportModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, initialSection]);
+  }, [isOpen, isStaffMode]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -231,6 +235,8 @@ export default function ListmonkExportModal({
       const nameB = `${b.lastName} ${b.firstName}`.trim().toLowerCase();
       return nameA.localeCompare(nameB);
     };
+
+    if (isStaffMode) {
 
     const staffItems: ExportCandidate[] = (allStaff || []).map((s: any) => {
       const firstName = String(s.first_name || '').trim();
@@ -278,7 +284,9 @@ export default function ListmonkExportModal({
         position: String(s.primary_position || '').trim(),
       };
     });
-    staffItems.sort(sortByName);
+      staffItems.sort(sortByName);
+      return staffItems;
+    }
 
     const clientItems: ExportCandidate[] = [];
     for (const c of allClients || []) {
@@ -377,8 +385,8 @@ export default function ListmonkExportModal({
     }
     clientItems.sort(sortByName);
 
-    return [...staffItems, ...clientItems];
-  }, [allStaff, allClients]);
+    return clientItems;
+  }, [isStaffMode, allStaff, allClients]);
 
   const coordinators = useMemo(() => {
     const map = new Map<number, string>();
@@ -396,20 +404,18 @@ export default function ListmonkExportModal({
     const q = searchQuery.trim().toLowerCase();
 
     return candidates.filter(item => {
-      if (viewSection === 'STAFF' && item.entityType !== 'STAFF') return false;
-      if (viewSection === 'CLIENTS' && item.entityType !== 'CLIENT') return false;
-      if (viewSection === 'SELECTED' && !selectedKeys.has(item.key)) return false;
+      if (viewMode === 'SELECTED' && !selectedKeys.has(item.key)) return false;
 
       if (statusFilter === 'ACTIVE' && item.status !== 'ACTIVE') return false;
       if (statusFilter === 'SUSPENDED' && item.status !== 'SUSPENDED') return false;
 
       if (hideMissingEmails && !item.email) return false;
 
-      if (viewSection === 'STAFF' && staffCategoryFilter !== 'ALL') {
+      if (isStaffMode && staffCategoryFilter !== 'ALL') {
         if (item.staffCategory !== staffCategoryFilter) return false;
       }
 
-      if (viewSection === 'CLIENTS') {
+      if (!isStaffMode) {
         if (clientStreamFilter !== 'ALL' && item.clientStream !== clientStreamFilter) {
           return false;
         }
@@ -451,7 +457,8 @@ export default function ListmonkExportModal({
     });
   }, [
     candidates,
-    viewSection,
+    viewMode,
+    isStaffMode,
     selectedKeys,
     statusFilter,
     hideMissingEmails,
@@ -506,27 +513,13 @@ export default function ListmonkExportModal({
   }, [selectedCandidates]);
 
   const sectionCounts = useMemo(() => {
-    let staffTotal = 0;
-    let staffWithEmail = 0;
-    let clientTotal = 0;
-    let clientWithEmail = 0;
+    let total = 0;
+    let withEmail = 0;
     for (const c of candidates) {
-      if (c.entityType === 'STAFF') {
-        staffTotal++;
-        if (c.email) staffWithEmail++;
-      } else {
-        clientTotal++;
-        if (c.email) clientWithEmail++;
-      }
+      total++;
+      if (c.email) withEmail++;
     }
-    return {
-      staffTotal,
-      staffWithEmail,
-      clientTotal,
-      clientWithEmail,
-      allTotal: staffTotal + clientTotal,
-      allWithEmail: staffWithEmail + clientWithEmail,
-    };
+    return { total, withEmail };
   }, [candidates]);
 
   const toggleCandidate = (item: ExportCandidate) => {
@@ -697,10 +690,12 @@ export default function ListmonkExportModal({
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4 bg-brand-navy/60">
           <div>
             <h2 className="text-base font-semibold text-[#E6EDF3]">
-              Listmonk Newsletter CSV Builder
+              {isStaffMode ? 'Listmonk Staff CSV Builder' : 'Listmonk Clients CSV Builder'}
             </h2>
             <p className="text-xs text-[#8B949E] mt-0.5">
-              Hand-pick staff and clients across all funding streams, external agencies, and suspended profiles before exporting{' '}
+              {isStaffMode
+                ? 'Hand-pick internal staff, admins, external agency workers, and suspended staff profiles before exporting '
+                : 'Hand-pick clients across NDIS, Home Care (HCP), Support at Home, and suspended client profiles before exporting '}
               <span className="font-mono text-[#E6EDF3]">email,name,attributes</span>.
             </p>
           </div>
@@ -717,55 +712,27 @@ export default function ListmonkExportModal({
         {/* Section Tabs + Quick Group Toggles */}
         <div className="px-5 pt-3 pb-3 border-b border-white/[0.08] bg-[#16181D] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            {/* Primary Directory Scope Tabs */}
+            {/* Single-Group Scope Tabs (Strict Staff-Only or Clients-Only) */}
             <div className="flex items-center gap-1 p-1 bg-black/40 border border-white/[0.08] rounded-lg">
               <button
                 type="button"
-                onClick={() => setViewSection('STAFF')}
+                onClick={() => setViewMode('DIRECTORY')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  viewSection === 'STAFF'
+                  viewMode === 'DIRECTORY'
                     ? 'bg-brand-navy text-[#E6EDF3] border border-brand-teal/40'
                     : 'text-[#8B949E] hover:text-[#E6EDF3]'
                 }`}
               >
-                Staff{' '}
+                {isStaffMode ? 'All Staff' : 'All Clients'}{' '}
                 <span className="ml-1 font-mono tabular-nums text-[11px] opacity-80">
-                  ({sectionCounts.staffWithEmail}/{sectionCounts.staffTotal})
+                  ({sectionCounts.withEmail}/{sectionCounts.total})
                 </span>
               </button>
               <button
                 type="button"
-                onClick={() => setViewSection('CLIENTS')}
+                onClick={() => setViewMode('SELECTED')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  viewSection === 'CLIENTS'
-                    ? 'bg-brand-navy text-[#E6EDF3] border border-brand-teal/40'
-                    : 'text-[#8B949E] hover:text-[#E6EDF3]'
-                }`}
-              >
-                Clients{' '}
-                <span className="ml-1 font-mono tabular-nums text-[11px] opacity-80">
-                  ({sectionCounts.clientWithEmail}/{sectionCounts.clientTotal})
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewSection('ALL')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  viewSection === 'ALL'
-                    ? 'bg-brand-navy text-[#E6EDF3] border border-brand-teal/40'
-                    : 'text-[#8B949E] hover:text-[#E6EDF3]'
-                }`}
-              >
-                All Portal{' '}
-                <span className="ml-1 font-mono tabular-nums text-[11px] opacity-80">
-                  ({sectionCounts.allWithEmail}/{sectionCounts.allTotal})
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewSection('SELECTED')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  viewSection === 'SELECTED'
+                  viewMode === 'SELECTED'
                     ? 'bg-brand-teal/20 text-brand-teal border border-brand-teal/40'
                     : 'text-[#8B949E] hover:text-[#E6EDF3]'
                 }`}
@@ -784,7 +751,11 @@ export default function ListmonkExportModal({
                 type="text"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Search name, email, Mable, NDIS, SaH, coordinator..."
+                placeholder={
+                  isStaffMode
+                    ? 'Search staff name, email, Mable, role, DOB...'
+                    : 'Search client name, email, NDIS, HCP, SaH, coordinator...'
+                }
                 className="w-full bg-black/40 border border-white/[0.1] focus:border-brand-teal rounded-md pl-8 pr-7 py-1.5 text-xs text-[#E6EDF3] placeholder-[#8B949E] outline-none transition-colors"
               />
               {searchQuery && (
@@ -800,45 +771,70 @@ export default function ListmonkExportModal({
             </div>
           </div>
 
-          {/* Quick Multi-Group Toggle Bar (works across the entire portal) */}
+          {/* Quick Toggle Groups (Strictly Scoped to Staff OR Clients) */}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] text-[#8B949E] mr-1">Quick toggle groups:</span>
-            {[
-              {
-                label: 'Active Staff',
-                pred: (i: ExportCandidate) =>
-                  i.entityType === 'STAFF' && i.staffCategory === 'INTERNAL_STAFF' && i.status === 'ACTIVE',
-              },
-              {
-                label: 'Admins',
-                pred: (i: ExportCandidate) =>
-                  i.entityType === 'STAFF' && i.staffCategory === 'ADMIN' && i.status === 'ACTIVE',
-              },
-              {
-                label: 'Agency / External',
-                pred: (i: ExportCandidate) =>
-                  i.entityType === 'STAFF' && i.staffCategory === 'EXTERNAL',
-              },
-              {
-                label: 'NDIS Clients',
-                pred: (i: ExportCandidate) =>
-                  i.entityType === 'CLIENT' && i.clientStream === 'NDIS' && i.status === 'ACTIVE' && !i.isRepresentativeEntry,
-              },
-              {
-                label: 'HCP Clients',
-                pred: (i: ExportCandidate) =>
-                  i.entityType === 'CLIENT' && i.clientStream === 'HCP' && i.status === 'ACTIVE' && !i.isRepresentativeEntry,
-              },
-              {
-                label: 'Support at Home',
-                pred: (i: ExportCandidate) =>
-                  i.entityType === 'CLIENT' && i.clientStream === 'SAH' && i.status === 'ACTIVE' && !i.isRepresentativeEntry,
-              },
-              {
-                label: 'Suspended (Staff & Clients)',
-                pred: (i: ExportCandidate) => i.status === 'SUSPENDED' && !i.isRepresentativeEntry,
-              },
-            ].map(group => {
+            {(isStaffMode
+              ? [
+                  {
+                    label: 'Active Staff',
+                    pred: (i: ExportCandidate) =>
+                      i.entityType === 'STAFF' &&
+                      i.staffCategory === 'INTERNAL_STAFF' &&
+                      i.status === 'ACTIVE',
+                  },
+                  {
+                    label: 'Admins',
+                    pred: (i: ExportCandidate) =>
+                      i.entityType === 'STAFF' &&
+                      i.staffCategory === 'ADMIN' &&
+                      i.status === 'ACTIVE',
+                  },
+                  {
+                    label: 'Agency / External',
+                    pred: (i: ExportCandidate) =>
+                      i.entityType === 'STAFF' && i.staffCategory === 'EXTERNAL',
+                  },
+                  {
+                    label: 'Suspended Staff',
+                    pred: (i: ExportCandidate) =>
+                      i.entityType === 'STAFF' && i.status === 'SUSPENDED',
+                  },
+                ]
+              : [
+                  {
+                    label: 'NDIS Clients',
+                    pred: (i: ExportCandidate) =>
+                      i.entityType === 'CLIENT' &&
+                      i.clientStream === 'NDIS' &&
+                      i.status === 'ACTIVE' &&
+                      !i.isRepresentativeEntry,
+                  },
+                  {
+                    label: 'HCP Clients',
+                    pred: (i: ExportCandidate) =>
+                      i.entityType === 'CLIENT' &&
+                      i.clientStream === 'HCP' &&
+                      i.status === 'ACTIVE' &&
+                      !i.isRepresentativeEntry,
+                  },
+                  {
+                    label: 'Support at Home',
+                    pred: (i: ExportCandidate) =>
+                      i.entityType === 'CLIENT' &&
+                      i.clientStream === 'SAH' &&
+                      i.status === 'ACTIVE' &&
+                      !i.isRepresentativeEntry,
+                  },
+                  {
+                    label: 'Suspended Clients',
+                    pred: (i: ExportCandidate) =>
+                      i.entityType === 'CLIENT' &&
+                      i.status === 'SUSPENDED' &&
+                      !i.isRepresentativeEntry,
+                  },
+                ]
+            ).map(group => {
               const count = countGroupWithEmail(group.pred);
               const active = isGroupFullySelected(group.pred);
               return (
@@ -877,7 +873,7 @@ export default function ListmonkExportModal({
             <div className="flex flex-wrap items-center gap-2">
               <Filter className="w-3.5 h-3.5 text-[#8B949E]" />
 
-              {viewSection === 'STAFF' && (
+              {isStaffMode && (
                 <div className="flex items-center gap-1">
                   {(
                     [
@@ -903,7 +899,7 @@ export default function ListmonkExportModal({
                 </div>
               )}
 
-              {viewSection === 'CLIENTS' && (
+              {!isStaffMode && (
                 <>
                   <div className="flex items-center gap-1">
                     {(
@@ -1018,14 +1014,14 @@ export default function ListmonkExportModal({
         <div className="flex-1 overflow-y-auto min-h-[280px]">
           {loadingDirectory ? (
             <div className="p-10 text-center text-xs text-[#8B949E]">
-              Loading complete Staff &amp; Clients directory...
+              Loading {isStaffMode ? 'Staff' : 'Clients'} directory...
             </div>
           ) : filteredCandidates.length === 0 ? (
             <div className="p-10 text-center space-y-2">
               <Users className="w-6 h-6 text-[#8B949E] mx-auto opacity-60" />
               <div className="text-xs text-[#8B949E]">
-                {viewSection === 'SELECTED'
-                  ? 'No subscribers selected yet. Switch to Staff, Clients, or All Portal to pick subscribers.'
+                {viewMode === 'SELECTED'
+                  ? `No ${isStaffMode ? 'staff' : 'clients'} selected yet. Switch to All ${isStaffMode ? 'Staff' : 'Clients'} to pick records.`
                   : 'No records match your current filters.'}
               </div>
             </div>
@@ -1177,7 +1173,13 @@ export default function ListmonkExportModal({
         <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#16181D] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <span className="text-[#E6EDF3] font-medium font-mono tabular-nums">
-              {selectedCandidates.length} selected
+              {selectedCandidates.length}{' '}
+              {isStaffMode
+                ? 'staff'
+                : selectedCandidates.length === 1
+                  ? 'client'
+                  : 'clients'}{' '}
+              selected
             </span>
             <span aria-hidden="true" className="text-[#8B949E]">·</span>
             <span className="text-[#8B949E] font-mono tabular-nums">

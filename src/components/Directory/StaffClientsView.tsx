@@ -659,7 +659,11 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                 onClick={() => setIsListmonkModalOpen(true)}
                 disabled={loading}
                 className="flex items-center px-3 py-1.5 bg-[#121214] hover:bg-white/[0.06] text-[#E6EDF3] border border-white/[0.12] hover:border-brand-teal/50 text-xs font-medium rounded-md transition-colors shadow-sm whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                title="Choose staff and clients to export as a Listmonk subscriber CSV"
+                title={
+                  activeTab === 'CLIENTS'
+                    ? 'Choose clients to export as a CSV'
+                    : 'Choose staff to export as a CSV'
+                }
               >
                 <Download className="w-3.5 h-3.5 mr-1.5 text-brand-teal" />
                 Export CSV
