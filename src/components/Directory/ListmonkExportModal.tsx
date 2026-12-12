@@ -29,6 +29,8 @@ interface ExportCandidate {
   email: string | null;
   missingEmailLabel: string;
   phone: string;
+  dob: string;
+  joinedDate: string;
   avatarUrl?: string;
   status: 'ACTIVE' | 'SUSPENDED';
   // Staff specific
@@ -74,6 +76,33 @@ const sanitizeCsvText = (raw?: any): string => {
     .replace(/[\r\n\t]+/g, ' ')
     .trim()
     .replace(/^[=+\-@]+/, '');
+};
+
+const formatAustralianDate = (dateVal?: any): string => {
+  if (!dateVal) return '';
+  const str = String(dateVal).trim();
+  if (!str || str === 'null' || str === 'undefined' || str.toLowerCase() === 'n/a') {
+    return '';
+  }
+  const isoMatch = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    return `${isoMatch[3].padStart(2, '0')}/${isoMatch[2].padStart(2, '0')}/${isoMatch[1]}`;
+  }
+  const slashMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (slashMatch) {
+    const p1 = Number(slashMatch[1]);
+    const p2 = Number(slashMatch[2]);
+    if (p2 > 12 && p1 <= 12) {
+      return `${String(p2).padStart(2, '0')}/${String(p1).padStart(2, '0')}/${slashMatch[3]}`;
+    }
+    return `${String(p1).padStart(2, '0')}/${String(p2).padStart(2, '0')}/${slashMatch[3]}`;
+  }
+  const d = new Date(str);
+  if (isNaN(d.getTime())) return '';
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const year = d.getFullYear();
+  return `${day}/${month}/${year}`;
 };
 
 const isHomeCareClient = (c: any): boolean =>
@@ -239,6 +268,8 @@ export default function ListmonkExportModal({
         email,
         missingEmailLabel,
         phone: String(s.phone || '').trim(),
+        dob: formatAustralianDate(s.dob),
+        joinedDate: formatAustralianDate(s.joined_date || s.created_at),
         avatarUrl: s.avatar_url,
         status: isSuspended ? 'SUSPENDED' : 'ACTIVE',
         staffCategory,
@@ -279,6 +310,9 @@ export default function ListmonkExportModal({
           ? `Rep Email${repName ? ` (${repName})` : ''}`
           : undefined;
 
+      const clientDob = formatAustralianDate(c.dob);
+      const clientJoinedDate = formatAustralianDate(c.joined_date || c.created_at);
+
       clientItems.push({
         key: `client:${c.id}:primary`,
         entityType: 'CLIENT',
@@ -296,6 +330,8 @@ export default function ListmonkExportModal({
         email: primaryEmail,
         missingEmailLabel: 'No email on profile',
         phone: String(c.contact_phone || c.representative_phone || '').trim(),
+        dob: clientDob,
+        joinedDate: clientJoinedDate,
         avatarUrl: c.avatar_url,
         status: isSuspended ? 'SUSPENDED' : 'ACTIVE',
         clientStream,
@@ -324,6 +360,8 @@ export default function ListmonkExportModal({
           email: repEmail,
           missingEmailLabel: 'No email on profile',
           phone: String(c.representative_phone || c.contact_phone || '').trim(),
+          dob: '',
+          joinedDate: clientJoinedDate,
           avatarUrl: c.avatar_url,
           status: isSuspended ? 'SUSPENDED' : 'ACTIVE',
           clientStream,
@@ -392,6 +430,8 @@ export default function ListmonkExportModal({
           item.fullName,
           item.email || '',
           item.phone,
+          item.dob,
+          item.joinedDate,
           item.subtitle,
           item.roleLabel || '',
           item.externalProvider || '',
@@ -576,6 +616,8 @@ export default function ListmonkExportModal({
               first_name: firstName,
               last_name: lastName,
               phone: sanitizeCsvText(item.phone),
+              dob: sanitizeCsvText(item.dob),
+              joined_date: sanitizeCsvText(item.joinedDate),
               category:
                 item.staffCategory === 'EXTERNAL'
                   ? 'External / Agency'
@@ -597,6 +639,8 @@ export default function ListmonkExportModal({
               first_name: firstName,
               last_name: lastName,
               phone: sanitizeCsvText(item.phone),
+              dob: sanitizeCsvText(item.dob),
+              joined_date: sanitizeCsvText(item.joinedDate),
               category: sanitizeCsvText(item.fundingLabel),
               funding_type:
                 item.clientStream === 'SAH'
