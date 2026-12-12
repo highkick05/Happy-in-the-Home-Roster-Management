@@ -316,7 +316,7 @@ export default function ListmonkExportModal({
       clientItems.push({
         key: `client:${c.id}:primary`,
         entityType: 'CLIENT',
-        isRepresentativeEntry: !contactEmail && Boolean(repEmail),
+        isRepresentativeEntry: false,
         entityId: Number(c.id),
         firstName,
         lastName,
@@ -479,9 +479,10 @@ export default function ListmonkExportModal({
   );
 
   const {
+    selectedWithEmailCount,
     uniqueSelectedEmailCount,
     selectedWithoutEmailCount,
-    sharedDuplicateEmailCount,
+    sharedEmailRowCount,
     exportableRowCount,
   } = useMemo(() => {
     const seen = new Set<string>();
@@ -496,10 +497,11 @@ export default function ListmonkExportModal({
       }
     }
     return {
+      selectedWithEmailCount: withEmail,
       uniqueSelectedEmailCount: seen.size,
       selectedWithoutEmailCount: withoutEmail,
-      sharedDuplicateEmailCount: withEmail - seen.size,
-      exportableRowCount: seen.size + withoutEmail,
+      sharedEmailRowCount: withEmail - seen.size,
+      exportableRowCount: withEmail + withoutEmail,
     };
   }, [selectedCandidates]);
 
@@ -590,18 +592,9 @@ export default function ListmonkExportModal({
     if (selectedCandidates.length === 0) return;
 
     const rows: string[] = ['email,name,attributes'];
-    const seenEmails = new Set<string>();
-    let duplicateSkipped = 0;
 
     for (const item of selectedCandidates) {
       if (!item.email && !allowMissingEmails) continue;
-      if (item.email) {
-        if (seenEmails.has(item.email)) {
-          duplicateSkipped++;
-          continue;
-        }
-        seenEmails.add(item.email);
-      }
 
       const firstName = sanitizeCsvText(item.firstName);
       const lastName = sanitizeCsvText(item.lastName);
@@ -683,9 +676,7 @@ export default function ListmonkExportModal({
 
     if (onExportSuccess) {
       onExportSuccess(
-        `Exported ${exportedCount} subscriber${exportedCount === 1 ? '' : 's'} to ${finalFilename}${
-          duplicateSkipped > 0 ? ` (${duplicateSkipped} shared duplicate email merged)` : ''
-        }.`
+        `Exported ${exportedCount} record${exportedCount === 1 ? '' : 's'} to ${finalFilename}.`
       );
     }
     onClose();
@@ -845,7 +836,7 @@ export default function ListmonkExportModal({
               },
               {
                 label: 'Suspended (Staff & Clients)',
-                pred: (i: ExportCandidate) => i.status === 'SUSPENDED',
+                pred: (i: ExportCandidate) => i.status === 'SUSPENDED' && !i.isRepresentativeEntry,
               },
             ].map(group => {
               const count = countGroupWithEmail(group.pred);
@@ -1190,7 +1181,8 @@ export default function ListmonkExportModal({
             </span>
             <span aria-hidden="true" className="text-[#8B949E]">·</span>
             <span className="text-[#8B949E] font-mono tabular-nums">
-              {uniqueSelectedEmailCount} unique email{uniqueSelectedEmailCount === 1 ? '' : 's'}
+              {selectedWithEmailCount} with email
+              {sharedEmailRowCount > 0 ? ` (${uniqueSelectedEmailCount} unique)` : ''}
             </span>
             {selectedWithoutEmailCount > 0 && (
               <>
@@ -1200,9 +1192,9 @@ export default function ListmonkExportModal({
                 </span>
               </>
             )}
-            {sharedDuplicateEmailCount > 0 && (
-              <span className="text-[11px] text-amber-300">
-                ({sharedDuplicateEmailCount} shared email auto-deduped)
+            {sharedEmailRowCount > 0 && (
+              <span className="text-[11px] text-emerald-300">
+                (all {selectedCandidates.length} records included)
               </span>
             )}
           </div>
