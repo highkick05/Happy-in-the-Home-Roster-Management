@@ -2185,7 +2185,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
       if (!event) return null;
 
       let containerClass = isLight
-        ? 'agenda-card-virtual transition-transform duration-150 rounded-xl border border-[#D5E1EC] p-2.5 sm:p-3 lg:p-3.5 relative overflow-hidden shadow-md shadow-slate-900/5 hover:shadow-lg hover:border-brand-teal/55 hover:-translate-y-px '
+        ? 'agenda-card-virtual transition-transform duration-150 rounded-xl border border-[#DFECF5] p-2.5 sm:p-3 lg:p-3.5 relative overflow-hidden shadow-sm shadow-sky-950/5 hover:shadow-md hover:border-brand-teal/55 hover:-translate-y-px '
         : 'agenda-card-virtual transition-transform duration-150 rounded-xl border border-zinc-700/80 p-2.5 sm:p-3 lg:p-3.5 relative overflow-hidden shadow-lg shadow-black/40 hover:shadow-xl hover:border-zinc-500 hover:-translate-y-px ';
       let badgeLabel = event.status;
       let badgeClass = 'text-zinc-400 bg-zinc-800/80';
@@ -2599,7 +2599,7 @@ export default function RosterCalendar({ isKeepAliveVisible = true }: { isKeepAl
             <div 
               className={`self-stretch -my-2.5 -mr-2.5 sm:-my-3 sm:-mr-3 lg:-my-3.5 lg:-mr-3.5 flex flex-col items-center justify-center shrink-0 px-1.5 sm:px-2 min-w-[30px] sm:min-w-[34px] lg:min-w-[38px] transition-colors select-none shadow-xs ${
                 isLight
-                  ? 'bg-[#EDF4F8]/95 group-hover:bg-[#E1EEF5] border-l border-[#D5E1EC] text-[#123B56]'
+                  ? 'bg-[#F4FAFD] group-hover:bg-[#E8F5FA] border-l border-[#DFECF5] text-[#123B56]'
                   : 'bg-white/88 group-hover:bg-white/95 border-l border-white/70 text-black'
               }`}
             >

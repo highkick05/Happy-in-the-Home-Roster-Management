@@ -268,15 +268,15 @@ function Layout() {
     return `flex items-center px-2 py-1.5 text-xs font-semibold tracking-normal whitespace-nowrap transition-all duration-200 rounded-lg ${
       isActive 
         ? (isLight
-            ? "bg-gradient-to-r from-[#0E3B59] via-[#14618A] to-[#187386] text-white [&>svg]:text-[#B9EE66] shadow-xs shadow-[#0E3148]/25 keep-white-text"
+            ? "bg-gradient-to-r from-[#1B7EC3] via-[#1F97A5] to-[#74BC37] text-white [&>svg]:text-white shadow-[0_3px_10px_-1px_rgba(31,151,165,0.32)] keep-white-text"
             : "bg-brand-green/10 text-white [&>svg]:text-brand-green shadow-[inset_2px_0_0_0_var(--color-brand-green)]")
         : (isLight
-            ? "text-[#0E334C] hover:text-[#092235] hover:bg-white/75 [&>svg]:text-[#14687B] hover:[&>svg]:text-[#4E891D]"
+            ? "text-[#1D4663] hover:text-[#123B56] hover:bg-[#EFF8FC] [&>svg]:text-[#1E91A3] hover:[&>svg]:text-[#68B22E]"
             : "text-[#8B949E] hover:text-white hover:bg-white/[0.03] [&>svg]:text-[#8B949E] hover:[&>svg]:text-brand-teal")
     } ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? "justify-center !px-2" : ""}`;
   };
 
-  const sidebarSectionHeaderClass = `text-[10px] font-bold ${isLight ? 'text-[#0F4C6E]' : 'text-zinc-500/80'} mb-0.5 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`;
+  const sidebarSectionHeaderClass = `text-[10px] font-bold ${isLight ? 'text-[#648299]' : 'text-zinc-500/80'} mb-0.5 px-2 uppercase tracking-wider ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? 'hidden' : 'block'}`;
 
   const { logout, user, settings, token, switchRole } = useAuth();
   const activeLogoSrc = isLight ? '/logo-light.png' : settings?.websiteLogo;
@@ -624,7 +624,7 @@ function Layout() {
           onClick={toggleDesktopSidebar}
           className={`hidden md:flex absolute -right-3.5 top-14 border w-7 h-7 rounded-full items-center justify-center transition-all z-50 shadow-xs ${
             isLight
-              ? 'bg-white border-[#82B0CA] text-[#14618A] hover:bg-[#14618A] hover:text-white hover:border-[#14618A] keep-white-text-hover'
+              ? 'bg-white border-[#CBE0EF] text-[#1B7EC3] hover:bg-[#1E91A3] hover:text-white hover:border-[#1E91A3] keep-white-text-hover'
               : 'bg-brand-navy border-border-subtle text-[#8B949E] hover:text-white hover:border-brand-teal hover:bg-brand-teal/10'
           }`}
         >
@@ -644,7 +644,7 @@ function Layout() {
             </h1>
           )}
           {isLight && (
-            <div className="w-[84%] h-[2px] rounded-full bg-gradient-to-r from-[#14618A]/70 via-[#187386]/85 to-[#639F28]/90 mt-0.5 mb-1.5 shrink-0" />
+            <div className="w-[84%] h-[2px] rounded-full bg-gradient-to-r from-[#1B7EC3]/35 via-[#2196A6]/50 to-[#89C540]/65 mt-0.5 mb-1.5 shrink-0" />
           )}
         </div>
         
@@ -781,9 +781,9 @@ function Layout() {
           </div>
         )}
 
-        <div className={`p-1.5 border-t space-y-1 shrink-0 z-10 relative ${isLight ? 'bg-white/55 backdrop-blur-xs border-[#9EC0D7]' : 'bg-brand-navy border-border-subtle'} ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '!px-2' : ''}`}>
+        <div className={`p-1.5 border-t space-y-1 shrink-0 z-10 relative ${isLight ? 'bg-white/85 backdrop-blur-xs border-[#DFECF5]' : 'bg-brand-navy border-border-subtle'} ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '!px-2' : ''}`}>
           {!isDesktopSidebarCollapsed || isMobileMenuOpen ? (
-            <div className={`mb-1.5 px-1.5 flex items-center gap-1.5 text-[11px] font-semibold tracking-normal truncate ${isLight ? 'text-[#0E3148]' : 'text-brand-teal font-medium'}`}>
+            <div className={`mb-1.5 px-1.5 flex items-center gap-1.5 text-[11px] font-semibold tracking-normal truncate ${isLight ? 'text-[#123B56]' : 'text-brand-teal font-medium'}`}>
               {user?.avatarUrl ? (
                 <img src={getAvatarUrl(user.avatarUrl)} alt={user.firstName} className="w-5 h-5 rounded-full object-cover shrink-0 bg-[#151515] border border-brand-teal/30" />
               ) : (
@@ -800,7 +800,7 @@ function Layout() {
                 onClick={() => switchRole(user.role === 'ADMIN' ? 'STAFF' : 'ADMIN')}
                 className={`w-full flex items-center justify-center px-1.5 py-1 text-[10.5px] font-semibold tracking-normal whitespace-nowrap rounded-md transition-colors ${
                   isLight
-                    ? 'bg-white/85 text-[#0F4B6E] hover:bg-[#177183]/20 border border-[#177183]/50 shadow-2xs'
+                    ? 'bg-[#F0F9FC] text-[#15698F] hover:bg-[#E1F3F9] border border-[#2196A6]/35 shadow-2xs'
                     : 'bg-brand-teal/10 text-brand-teal hover:bg-brand-teal/20 border border-brand-teal/30'
                 }`}
               >
@@ -818,7 +818,7 @@ function Layout() {
             onClick={logout}
             className={`flex items-center px-2 py-1.5 text-xs font-semibold tracking-normal whitespace-nowrap transition-all duration-200 rounded-lg w-full ${
               isLight
-                ? 'text-[#0E334C] hover:text-[#B91C1C] hover:bg-white/75 [&>svg]:text-[#14687B] hover:[&>svg]:text-[#B91C1C]'
+                ? 'text-[#1D4663] hover:text-[#DC2626] hover:bg-red-50/90 [&>svg]:text-[#1E91A3] hover:[&>svg]:text-[#DC2626]'
                 : 'text-[#8B949E] hover:text-[#E6EDF3] hover:bg-white/[0.03] [&>svg]:text-[#8B949E] hover:[&>svg]:text-white'
             } ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? "justify-center !px-2" : ""}`}
             title="Sign Out"
@@ -861,10 +861,10 @@ function Layout() {
                       className={`group inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium border transition-all shrink-0 max-w-[210px] cursor-pointer select-none ${
                         isActiveTab
                           ? (isLight
-                              ? 'bg-white border-[#177183]/80 text-[#0E3148] font-semibold shadow-[0_1px_4px_rgba(14,49,72,0.12),inset_0_-2px_0_0_#177183]'
+                              ? 'bg-white border-[#2196A6]/55 text-[#123B56] font-semibold shadow-[0_1px_4px_rgba(27,126,195,0.10),inset_0_-2px_0_0_#2196A6]'
                               : 'bg-brand-teal/15 border-brand-teal/45 text-white shadow-xs')
                           : (isLight
-                              ? 'bg-white/70 border-[#9CC0D7] text-[#1F4A66] hover:text-[#0E3148] hover:bg-white hover:border-[#177183]/70'
+                              ? 'bg-[#F4F9FC] border-[#DCEAF4] text-[#45667E] hover:text-[#123B56] hover:bg-white hover:border-[#2196A6]/45'
                               : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] hover:border-white/[0.14]')
                       }`}
                     >
