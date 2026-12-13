@@ -443,7 +443,7 @@ export default function ListmonkExportModal({
           item.externalProvider || '',
           item.fundingLabel || '',
           item.packageLevel || '',
-          item.careCoordinatorName || '',
+          item.careCoordinatorName || (item.entityType === 'CLIENT' ? 'Unassigned' : ''),
           item.providerName || '',
           item.representativeName || '',
           item.status,
@@ -584,7 +584,9 @@ export default function ListmonkExportModal({
   const handleDownloadCsv = () => {
     if (selectedCandidates.length === 0) return;
 
-    const rows: string[] = ['email,name,attributes'];
+    const rows: string[] = [
+      isStaffMode ? 'email,name,attributes' : 'email,name,care_coordinator,attributes',
+    ];
 
     for (const item of selectedCandidates) {
       if (!item.email && !allowMissingEmails) continue;
@@ -594,6 +596,10 @@ export default function ListmonkExportModal({
       const fullName =
         sanitizeCsvText(item.fullName) ||
         (item.email ? item.email.split('@')[0] : 'Unnamed Record');
+      const careCoordinatorLabel =
+        item.entityType === 'CLIENT'
+          ? sanitizeCsvText(item.careCoordinatorName) || 'Unassigned'
+          : '';
 
       const attributes: Record<string, string> =
         item.entityType === 'STAFF'
@@ -635,7 +641,7 @@ export default function ListmonkExportModal({
                     ? 'Home Care'
                     : 'NDIS',
               package_level: sanitizeCsvText(item.packageLevel),
-              care_coordinator: sanitizeCsvText(item.careCoordinatorName),
+              care_coordinator: careCoordinatorLabel,
               provider: sanitizeCsvText(item.providerName),
               representative_name: sanitizeCsvText(item.representativeName),
               status: item.status,
@@ -644,7 +650,13 @@ export default function ListmonkExportModal({
       const escapedName = `"${fullName.replace(/"/g, '""')}"`;
       const escapedAttrs = `"${JSON.stringify(attributes).replace(/"/g, '""')}"`;
       const emailCell = item.email || '';
-      rows.push(`${emailCell},${escapedName},${escapedAttrs}`);
+
+      if (isStaffMode) {
+        rows.push(`${emailCell},${escapedName},${escapedAttrs}`);
+      } else {
+        const escapedCoordinator = `"${careCoordinatorLabel.replace(/"/g, '""')}"`;
+        rows.push(`${emailCell},${escapedName},${escapedCoordinator},${escapedAttrs}`);
+      }
     }
 
     const exportedCount = rows.length - 1;
@@ -696,7 +708,9 @@ export default function ListmonkExportModal({
               {isStaffMode
                 ? 'Hand-pick internal staff, admins, external agency workers, and suspended staff profiles before exporting '
                 : 'Hand-pick clients across NDIS, Home Care (HCP), Support at Home, and suspended client profiles before exporting '}
-              <span className="font-mono text-[#E6EDF3]">email,name,attributes</span>.
+              <span className="font-mono text-[#E6EDF3]">
+                {isStaffMode ? 'email,name,attributes' : 'email,name,care_coordinator,attributes'}
+              </span>.
             </p>
           </div>
           <button
@@ -1045,7 +1059,10 @@ export default function ListmonkExportModal({
                   </th>
                   <th className="px-3 py-2.5 font-medium">Name</th>
                   <th className="px-3 py-2.5 font-medium">Email</th>
-                  <th className="px-3 py-2.5 font-medium">Stream / Role</th>
+                  <th className="px-3 py-2.5 font-medium">{isStaffMode ? 'Role' : 'Stream'}</th>
+                  {!isStaffMode && (
+                    <th className="px-3 py-2.5 font-medium">Care Coordinator</th>
+                  )}
                   <th className="px-4 py-2.5 font-medium text-right">Status</th>
                 </tr>
               </thead>
@@ -1151,6 +1168,20 @@ export default function ListmonkExportModal({
                           )}
                         </div>
                       </td>
+
+                      {!isStaffMode && (
+                        <td className="px-3 py-2.5">
+                          {item.careCoordinatorName ? (
+                            <span className="text-[#E6EDF3] font-medium whitespace-nowrap">
+                              {item.careCoordinatorName}
+                            </span>
+                          ) : (
+                            <span className="text-[#8B949E] italic whitespace-nowrap">
+                              Unassigned
+                            </span>
+                          )}
+                        </td>
+                      )}
 
                       <td className="px-4 py-2.5 text-right">
                         <span
