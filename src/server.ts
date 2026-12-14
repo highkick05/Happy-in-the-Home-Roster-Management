@@ -125,6 +125,7 @@ import { calculateHomeCareTravel } from "./utils/homeCareCalculator.js";
 import { calculateAbtTravel } from "./utils/abtCalculator.js";
 import { recalculateDayTravelForStaff } from "./services/travelEngine.js";
 import { setupMcpServer, setBudgetLedgerProvider } from "./services/mcpServer.js";
+import { registerExternalApiRoutes } from "./services/externalApiRoutes.js";
 
 const logger = winston.createLogger({
   level: "info",
@@ -7415,6 +7416,9 @@ function getUnreadChatCount(db: any, userId: number): number {
 
   app.put("/api/settings", authenticateToken, requireAdmin, handleSaveSettingsRequest);
   app.post("/api/settings", authenticateToken, requireAdmin, handleSaveSettingsRequest);
+
+  // --- External Directory REST API (/api/v1/*) & API Key Management ---
+  registerExternalApiRoutes(app, db, { authenticateToken, requireAdmin, logger });
 
   // --- Xero Accounting Integration APIs ---
   app.get("/api/xero/status", authenticateToken, requireAdmin, async (req, res) => {
@@ -19758,6 +19762,104 @@ app.get("/api/health", (req, res) => {
     return [];
   };
 
+  const pruneUncompletedExcludedDatesForClient = (
+    clientId: number | string,
+    timezone?: string,
+    options?: { rangeStartDate?: string; rangeEndDate?: string; templateName?: string },
+  ) => {
+    const tz = timezone || resolveServerTimezoneForTemplates();
+
+    const lockedShifts = db
+      .prepare(
+        `SELECT start_time, end_time, status FROM shifts
+         WHERE client_id = ?
+           AND UPPER(COALESCE(status, '')) IN ('COMPLETED', 'IN_PROGRESS', 'CANCELLED')`,
+      )
+      .all(clientId) as any[];
+
+    let maxWorkedDateStr = "";
+    const lockedSlotExactKeys = new Set<string>();
+
+    for (const s of lockedShifts) {
+      if (!s.start_time) continue;
+      try {
+        const startDt = new Date(s.start_time);
+        const shiftDateStr = formatInTimeZone(startDt, tz, "yyyy-MM-dd");
+        const stUpper = String(s.status || "").toUpperCase();
+        if (stUpper === "COMPLETED" || stUpper === "IN_PROGRESS") {
+          if (shiftDateStr > maxWorkedDateStr) {
+            maxWorkedDateStr = shiftDateStr;
+          }
+        }
+        if (s.end_time) {
+          const endDt = new Date(s.end_time);
+          const localStartTime = formatInTimeZone(startDt, tz, "HH:mm");
+          const localEndTime = formatInTimeZone(endDt, tz, "HH:mm");
+          lockedSlotExactKeys.add(`${shiftDateStr}|${localStartTime}|${localEndTime}`);
+        }
+      } catch {}
+    }
+
+    const rStart =
+      options?.rangeStartDate && /^\d{4}-\d{2}-\d{2}$/.test(options.rangeStartDate)
+        ? options.rangeStartDate
+        : "";
+    const rEnd =
+      options?.rangeEndDate && /^\d{4}-\d{2}-\d{2}$/.test(options.rangeEndDate)
+        ? options.rangeEndDate
+        : "";
+
+    const rows = options?.templateName
+      ? (db
+          .prepare(
+            `SELECT id, start_time, end_time, excluded_dates_json
+             FROM client_roster_templates
+             WHERE client_id = ?
+               AND COALESCE(NULLIF(template_name, ''), 'Default Template') = ?
+               AND excluded_dates_json IS NOT NULL
+               AND TRIM(excluded_dates_json) != ''`,
+          )
+          .all(clientId, options.templateName) as any[])
+      : (db
+          .prepare(
+            `SELECT id, start_time, end_time, excluded_dates_json
+             FROM client_roster_templates
+             WHERE client_id = ?
+               AND excluded_dates_json IS NOT NULL
+               AND TRIM(excluded_dates_json) != ''`,
+          )
+          .all(clientId) as any[]);
+
+    const updateStmt = db.prepare(
+      "UPDATE client_roster_templates SET excluded_dates_json = ? WHERE id = ?",
+    );
+
+    for (const row of rows) {
+      const existingDates = parseExcludedDatesJson(row.excluded_dates_json);
+      if (existingDates.length === 0) continue;
+
+      const keptDates = existingDates.filter((d) => {
+        if (lockedSlotExactKeys.has(`${d}|${row.start_time}|${row.end_time}`)) {
+          return true;
+        }
+        if (rStart && rEnd) {
+          if (d >= rStart && d <= rEnd) {
+            return false;
+          }
+          return true;
+        }
+        if (!maxWorkedDateStr || d > maxWorkedDateStr) {
+          return false;
+        }
+        return true;
+      });
+
+      if (keptDates.length !== existingDates.length) {
+        updateStmt.run(keptDates.length > 0 ? JSON.stringify(keptDates) : null, row.id);
+      }
+    }
+  };
+
   const syncExistingCalendarOneOffShiftsForClient = (
     clientId: number | string,
     timezone?: string,
@@ -21243,6 +21345,7 @@ app.get("/api/health", (req, res) => {
                AND source_shift_id IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM shifts s WHERE s.id = client_roster_templates.source_shift_id)`,
           ).run(clientId);
+          pruneUncompletedExcludedDatesForClient(clientId, timezone);
         })();
 
         if (uniqueStaffDates.size > 0) {
@@ -21399,6 +21502,7 @@ app.get("/api/health", (req, res) => {
               .run(clientId);
             revertedShiftsCount = delResult.changes;
             db.prepare("DELETE FROM roster_builds WHERE client_id = ?").run(clientId);
+            pruneUncompletedExcludedDatesForClient(clientId, timezone);
           })();
 
           if (uniqueStaffDates.size > 0) {
@@ -21896,6 +22000,11 @@ app.get("/api/health", (req, res) => {
               deleteEndIso,
             );
             clearedCount = delResult.changes;
+            pruneUncompletedExcludedDatesForClient(clientId, timezone, {
+              rangeStartDate: String(startDate).split("T")[0],
+              rangeEndDate: String(endDate).split("T")[0],
+              templateName: targetTemplateName || templateName || "Default Template",
+            });
           }
 
           let currentDt = new Date(`${startDate}T12:00:00Z`);
