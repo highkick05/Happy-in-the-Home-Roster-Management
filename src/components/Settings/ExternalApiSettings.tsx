@@ -15,6 +15,7 @@ import {
   Users,
   UserCheck,
   Eye,
+  EyeOff,
   Power,
   Terminal,
   AlertCircle,
@@ -31,6 +32,7 @@ interface ApiKeyItem {
   name: string;
   description: string;
   keyPrefix: string;
+  canCopy?: boolean;
   scopes: string[];
   allowedOrigins: string[];
   isActive: boolean;
@@ -121,11 +123,17 @@ export default function ExternalApiSettings() {
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Newly created raw key (shown once)
+  // Newly created raw key banner
   const [newlyCreatedKey, setNewlyCreatedKey] = useState<{ apiKey: string; name: string } | null>(null);
 
-  // Delete confirmation state (no window.confirm)
+  // Per-row in-memory revealed secrets & visibility state for instant 1-click Copy & Show/Hide
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<number, string>>({});
+  const [visibleKeyIds, setVisibleKeyIds] = useState<Set<number>>(new Set());
+  const [loadingSecretId, setLoadingSecretId] = useState<number | null>(null);
+
+  // Delete / Regenerate confirmation state (no window.confirm)
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [confirmRegenId, setConfirmRegenId] = useState<number | null>(null);
   const [busyKeyId, setBusyKeyId] = useState<number | null>(null);
 
   // Edit origins modal/inline state
@@ -242,6 +250,9 @@ export default function ExternalApiSettings() {
         setFormError(data.error || 'Failed to create API key');
         return;
       }
+      if (data.key?.id && data.apiKey) {
+        setRevealedSecrets((prev) => ({ ...prev, [data.key.id]: data.apiKey }));
+      }
       setNewlyCreatedKey({ apiKey: data.apiKey, name: data.key?.name || newKeyName.trim() });
       setNewKeyName('');
       setNewKeyDesc('');
@@ -255,6 +266,83 @@ export default function ExternalApiSettings() {
       setFormError(err?.message || 'Network error creating API key');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const fetchKeySecret = async (keyId: number): Promise<string | null> => {
+    if (revealedSecrets[keyId]) return revealedSecrets[keyId];
+    setLoadingSecretId(keyId);
+    try {
+      const res = await fetch(`/api/settings/api-keys/${keyId}/secret`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.apiKey) {
+        setError(data.error || 'Could not retrieve API key');
+        return null;
+      }
+      setRevealedSecrets((prev) => ({ ...prev, [keyId]: data.apiKey }));
+      return data.apiKey;
+    } catch (err: any) {
+      setError(err?.message || 'Network error retrieving API key');
+      return null;
+    } finally {
+      setLoadingSecretId(null);
+    }
+  };
+
+  const handleCopyExistingKey = async (keyId: number) => {
+    setError(null);
+    const raw = await fetchKeySecret(keyId);
+    if (raw) {
+      await copyText(raw, `row-copy-${keyId}`);
+    }
+  };
+
+  const handleToggleRevealKey = async (keyId: number) => {
+    setError(null);
+    if (visibleKeyIds.has(keyId)) {
+      setVisibleKeyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(keyId);
+        return next;
+      });
+      return;
+    }
+    const raw = await fetchKeySecret(keyId);
+    if (raw) {
+      setVisibleKeyIds((prev) => new Set(prev).add(keyId));
+    }
+  };
+
+  const handleRegenerateAndCopyKey = async (keyId: number) => {
+    setError(null);
+    setBusyKeyId(keyId);
+    try {
+      const res = await fetch(`/api/settings/api-keys/${keyId}/regenerate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.apiKey) {
+        setError(data.error || 'Failed to regenerate API key');
+        return;
+      }
+      setRevealedSecrets((prev) => ({ ...prev, [keyId]: data.apiKey }));
+      setVisibleKeyIds((prev) => new Set(prev).add(keyId));
+      setConfirmRegenId(null);
+      setKeys((prev) =>
+        prev.map((k) =>
+          k.id === keyId
+            ? { ...k, keyPrefix: data.key?.keyPrefix || k.keyPrefix, canCopy: true }
+            : k,
+        ),
+      );
+      await copyText(data.apiKey, `row-copy-${keyId}`);
+    } catch (err: any) {
+      setError(err?.message || 'Network error regenerating API key');
+    } finally {
+      setBusyKeyId(null);
     }
   };
 
@@ -640,7 +728,7 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
             <span className="text-lg font-semibold text-[#E6EDF3]">{activeKeysCount}</span>
             <span className="text-[11px] text-[#8B949E]">active / {keys.length} total</span>
           </div>
-          <p className="text-[11px] text-[#8B949E] mt-0.5">SHA-256 hashed, revocable</p>
+          <p className="text-[11px] text-[#8B949E] mt-0.5">Encrypted • 1-click copyable</p>
         </div>
 
         <div className="bg-brand-bg border border-border-subtle rounded-lg p-3">
@@ -682,7 +770,7 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
             </button>
           </div>
           <p className="text-xs text-[#E6EDF3]/90">
-            For your security, this raw key is stored only as a one-way cryptographic hash and <strong>cannot be shown again</strong> after you close this message.
+            Your new key is ready. You can also copy or reveal it anytime later using the <strong>copy</strong> and <strong>eye</strong> icons on its row below.
           </p>
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <code className="flex-1 text-xs font-mono bg-brand-bg border border-emerald-500/30 rounded-lg px-3 py-2 text-emerald-300 break-all select-all">
@@ -908,6 +996,10 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
               {keys.map((k) => {
                 const isExpired = k.expiresAt ? Date.parse(k.expiresAt) < Date.now() : false;
                 const isEditing = editingKeyId === k.id;
+                const isVisible = visibleKeyIds.has(k.id);
+                const fullSecret = revealedSecrets[k.id];
+                const isRowCopied = copiedId === `row-copy-${k.id}`;
+                const canCopyKey = k.canCopy !== false;
                 return (
                   <div
                     key={k.id}
@@ -917,9 +1009,55 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold text-[#E6EDF3]">{k.name}</span>
-                          <code className="text-[11px] font-mono px-2 py-0.5 rounded bg-brand-navy border border-border-subtle text-[#8B949E]">
-                            {k.keyPrefix}••••••••
-                          </code>
+                          <div className="inline-flex items-center rounded-md bg-brand-navy border border-border-subtle overflow-hidden">
+                            <code className="text-[11px] font-mono px-2.5 py-1 text-[#E6EDF3] break-all select-all">
+                              {isVisible && fullSecret ? fullSecret : `${k.keyPrefix}••••••••`}
+                            </code>
+                            {canCopyKey ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={loadingSecretId === k.id}
+                                  onClick={() => handleCopyExistingKey(k.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border-l border-border-subtle text-[#8B949E] hover:text-brand-teal hover:bg-brand-teal/10 transition-colors"
+                                  title="Copy API Key"
+                                >
+                                  {isRowCopied ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                      <span className="text-emerald-400 font-medium">Copied</span>
+                                    </>
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={loadingSecretId === k.id}
+                                  onClick={() => handleToggleRevealKey(k.id)}
+                                  className="inline-flex items-center px-2 py-1 text-[11px] border-l border-border-subtle text-[#8B949E] hover:text-[#E6EDF3] hover:bg-white/5 transition-colors"
+                                  title={isVisible ? 'Hide API Key' : 'Show Full API Key'}
+                                >
+                                  {isVisible ? (
+                                    <EyeOff className="w-3.5 h-3.5 text-brand-teal" />
+                                  ) : (
+                                    <Eye className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busyKeyId === k.id}
+                                onClick={() => handleRegenerateAndCopyKey(k.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium border-l border-border-subtle bg-brand-teal/15 text-brand-teal hover:bg-brand-teal/25 transition-colors"
+                                title="This key was created before 1-click copy was added. Click once to refresh and enable permanent copying."
+                              >
+                                <RefreshCw className={`w-3 h-3 ${busyKeyId === k.id ? 'animate-spin' : ''}`} />
+                                <span>Refresh &amp; Copy Key</span>
+                              </button>
+                            )}
+                          </div>
                           {isExpired ? (
                             <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30">
                               Expired
@@ -1072,22 +1210,55 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
                           </div>
                         </div>
                         {editError && <p className="text-xs text-red-400">{editError}</p>}
-                        <div className="flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setEditingKeyId(null)}
-                            className="px-3 py-1 text-xs rounded-lg bg-brand-navy border border-border-subtle text-[#8B949E]"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyKeyId === k.id}
-                            onClick={() => handleSaveEditKey(k.id)}
-                            className="px-3 py-1 text-xs font-medium rounded-lg bg-brand-teal text-slate-950"
-                          >
-                            Save Changes
-                          </button>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            {confirmRegenId === k.id ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <span className="text-[11px] text-amber-400">Replace current key value?</span>
+                                <button
+                                  type="button"
+                                  disabled={busyKeyId === k.id}
+                                  onClick={() => handleRegenerateAndCopyKey(k.id)}
+                                  className="px-2.5 py-1 text-xs font-medium rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400"
+                                >
+                                  Confirm &amp; Copy New Key
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRegenId(null)}
+                                  className="px-2 py-1 text-xs rounded-lg bg-brand-navy border border-border-subtle text-[#8B949E]"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRegenId(k.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg bg-brand-navy border border-border-subtle text-[#8B949E] hover:text-[#E6EDF3]"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                Rotate Key Value
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingKeyId(null)}
+                              className="px-3 py-1 text-xs rounded-lg bg-brand-navy border border-border-subtle text-[#8B949E]"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyKeyId === k.id}
+                              onClick={() => handleSaveEditKey(k.id)}
+                              className="px-3 py-1 text-xs font-medium rounded-lg bg-brand-teal text-slate-950"
+                            >
+                              Save Changes
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )}

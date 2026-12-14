@@ -85,6 +85,32 @@ function hashApiKey(rawKey: string): string {
   return crypto.createHash("sha256").update(rawKey, "utf8").digest("hex");
 }
 
+function encryptApiKey(rawKey: string, secretKey32: Buffer): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", secretKey32, iv);
+  const encrypted = Buffer.concat([cipher.update(rawKey, "utf8"), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`;
+}
+
+function decryptApiKey(payload: string, secretKey32: Buffer): string | null {
+  try {
+    const parts = String(payload || "").split(":");
+    if (parts.length !== 3) return null;
+    const [ivHex, tagHex, dataHex] = parts;
+    const iv = Buffer.from(ivHex, "hex");
+    const authTag = Buffer.from(tagHex, "hex");
+    const encrypted = Buffer.from(dataHex, "hex");
+    if (iv.length !== 12 || authTag.length !== 16 || encrypted.length === 0) return null;
+    const decipher = crypto.createDecipheriv("aes-256-gcm", secretKey32, iv);
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+    return decrypted.toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
 function safeCompareHexHash(aHex: string, bHex: string): boolean {
   try {
     const aBuf = Buffer.from(aHex, "hex");
@@ -321,7 +347,7 @@ export function registerExternalApiRoutes(
 ) {
   const { authenticateToken, requireAdmin, logger } = deps;
 
-  // Ensure api_keys table exists
+  // Ensure api_keys table exists (with encrypted_key for admin 1-click copy/reveal)
   db.exec(`
     CREATE TABLE IF NOT EXISTS api_keys (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -329,6 +355,7 @@ export function registerExternalApiRoutes(
       description TEXT DEFAULT '',
       key_prefix TEXT NOT NULL,
       key_hash TEXT UNIQUE NOT NULL,
+      encrypted_key TEXT,
       scopes_json TEXT NOT NULL DEFAULT '["clients:read","staff:read"]',
       allowed_origins_json TEXT NOT NULL DEFAULT '[]',
       is_active INTEGER NOT NULL DEFAULT 1,
@@ -338,7 +365,46 @@ export function registerExternalApiRoutes(
       created_by INTEGER,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS api_key_vault_meta (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      cipher_secret TEXT NOT NULL
+    );
   `);
+
+  const existingApiKeyCols = (
+    db.prepare("PRAGMA table_info(api_keys)").all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!existingApiKeyCols.includes("encrypted_key")) {
+    db.exec("ALTER TABLE api_keys ADD COLUMN encrypted_key TEXT");
+  }
+
+  // Resolve deterministic 32-byte AES-256-GCM key from server env or generated server-side vault row
+  const resolveVaultKey32 = (): Buffer => {
+    const envSecret = (
+      process.env.API_KEY_ENCRYPTION_SECRET ||
+      process.env.JWT_SECRET ||
+      ""
+    ).trim();
+    if (envSecret) {
+      return crypto.createHash("sha256").update(envSecret, "utf8").digest();
+    }
+    const row = db
+      .prepare("SELECT cipher_secret FROM api_key_vault_meta WHERE id = 1")
+      .get() as { cipher_secret?: string } | undefined;
+    if (row?.cipher_secret) {
+      return crypto.createHash("sha256").update(row.cipher_secret, "utf8").digest();
+    }
+    const generated = crypto.randomBytes(32).toString("hex");
+    db.prepare(
+      "INSERT OR IGNORE INTO api_key_vault_meta (id, cipher_secret) VALUES (1, ?)",
+    ).run(generated);
+    const saved = db
+      .prepare("SELECT cipher_secret FROM api_key_vault_meta WHERE id = 1")
+      .get() as { cipher_secret: string };
+    return crypto.createHash("sha256").update(saved.cipher_secret, "utf8").digest();
+  };
+
+  const vaultKey32 = resolveVaultKey32();
 
   // Safe query helpers that respect existing DB columns and return only allowlisted fields
   const getTableCols = (table: "clients" | "users"): Set<string> => {
@@ -924,6 +990,7 @@ export function registerExternalApiRoutes(
                k.name,
                k.description,
                k.key_prefix,
+               k.encrypted_key,
                k.scopes_json,
                k.allowed_origins_json,
                k.is_active,
@@ -944,6 +1011,7 @@ export function registerExternalApiRoutes(
           name: r.name,
           description: r.description || "",
           keyPrefix: r.key_prefix,
+          canCopy: Boolean(r.encrypted_key && decryptApiKey(r.encrypted_key, vaultKey32)),
           scopes: sanitizeScopes(r.scopes_json),
           allowedOrigins: parseJsonStringArray(r.allowed_origins_json),
           isActive: Number(r.is_active) === 1,
@@ -959,6 +1027,105 @@ export function registerExternalApiRoutes(
       } catch (err: any) {
         logger.error("Failed to list API keys", { error: err?.message || String(err) });
         res.status(500).json({ error: "Failed to list API keys" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/settings/api-keys/:id/secret",
+    authenticateToken,
+    requireAdmin,
+    (req: any, res: Response) => {
+      try {
+        const id = Number.parseInt(req.params.id, 10);
+        if (!Number.isFinite(id) || id <= 0) {
+          return res.status(400).json({ error: "Invalid key ID" });
+        }
+        const row = db
+          .prepare("SELECT id, name, encrypted_key FROM api_keys WHERE id = ?")
+          .get(id) as { id: number; name: string; encrypted_key?: string | null } | undefined;
+        if (!row) {
+          return res.status(404).json({ error: "API key not found" });
+        }
+        if (!row.encrypted_key) {
+          return res.status(404).json({
+            error:
+              "This key was created before recoverable key storage was enabled. Click Regenerate once to enable 1-click copying.",
+            legacyHashOnly: true,
+          });
+        }
+        const rawKey = decryptApiKey(row.encrypted_key, vaultKey32);
+        if (!rawKey) {
+          return res.status(404).json({
+            error: "Unable to decrypt key secret. Click Regenerate to issue a new copyable key.",
+            legacyHashOnly: true,
+          });
+        }
+        res.setHeader("Cache-Control", "no-store");
+        res.json({ id: row.id, apiKey: rawKey });
+      } catch (err: any) {
+        logger.error("Failed to reveal API key secret", { error: err?.message || String(err) });
+        res.status(500).json({ error: "Failed to retrieve API key" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/settings/api-keys/:id/regenerate",
+    authenticateToken,
+    requireAdmin,
+    (req: any, res: Response) => {
+      try {
+        const id = Number.parseInt(req.params.id, 10);
+        if (!Number.isFinite(id) || id <= 0) {
+          return res.status(400).json({ error: "Invalid key ID" });
+        }
+        const existing = db
+          .prepare("SELECT * FROM api_keys WHERE id = ?")
+          .get(id) as any;
+        if (!existing) {
+          return res.status(404).json({ error: "API key not found" });
+        }
+
+        const rawKey = `hith_live_${crypto.randomBytes(24).toString("hex")}`;
+        const keyPrefix = rawKey.slice(0, 18);
+        const keyHash = hashApiKey(rawKey);
+        const encryptedKey = encryptApiKey(rawKey, vaultKey32);
+
+        db.prepare(
+          `UPDATE api_keys
+           SET key_prefix = ?, key_hash = ?, encrypted_key = ?
+           WHERE id = ?`,
+        ).run(keyPrefix, keyHash, encryptedKey, id);
+
+        logger.info("External API key regenerated", {
+          keyId: id,
+          name: existing.name,
+          regeneratedBy: req.user?.id,
+        });
+
+        res.setHeader("Cache-Control", "no-store");
+        res.json({
+          apiKey: rawKey,
+          key: {
+            id,
+            name: existing.name,
+            description: existing.description || "",
+            keyPrefix,
+            canCopy: true,
+            scopes: sanitizeScopes(existing.scopes_json),
+            allowedOrigins: parseJsonStringArray(existing.allowed_origins_json),
+            isActive: Number(existing.is_active) === 1,
+            expiresAt: existing.expires_at || null,
+            lastUsedAt: existing.last_used_at || null,
+            requestCount: Number(existing.request_count || 0),
+            createdBy: existing.created_by || null,
+            createdAt: existing.created_at,
+          },
+        });
+      } catch (err: any) {
+        logger.error("Failed to regenerate API key", { error: err?.message || String(err) });
+        res.status(500).json({ error: "Failed to regenerate API key" });
       }
     },
   );
@@ -1005,20 +1172,22 @@ export function registerExternalApiRoutes(
         const rawKey = `hith_live_${crypto.randomBytes(24).toString("hex")}`;
         const keyPrefix = rawKey.slice(0, 18);
         const keyHash = hashApiKey(rawKey);
+        const encryptedKey = encryptApiKey(rawKey, vaultKey32);
         const nowIso = new Date().toISOString();
 
         const info = db
           .prepare(
             `INSERT INTO api_keys (
-               name, description, key_prefix, key_hash, scopes_json, allowed_origins_json,
+               name, description, key_prefix, key_hash, encrypted_key, scopes_json, allowed_origins_json,
                is_active, expires_at, created_by, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
           )
           .run(
             name,
             description,
             keyPrefix,
             keyHash,
+            encryptedKey,
             JSON.stringify(scopes),
             JSON.stringify(origins),
             expiresAt,
@@ -1033,13 +1202,15 @@ export function registerExternalApiRoutes(
           createdBy: req.user?.id,
         });
 
+        res.setHeader("Cache-Control", "no-store");
         res.status(201).json({
-          apiKey: rawKey, // Shown once only
+          apiKey: rawKey,
           key: {
             id: Number(info.lastInsertRowid),
             name,
             description,
             keyPrefix,
+            canCopy: true,
             scopes,
             allowedOrigins: origins,
             isActive: true,
