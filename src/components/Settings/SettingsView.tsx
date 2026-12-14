@@ -1,11 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import {  Upload, FileDown, Plus, Save, X, Database, CheckSquare, ExternalLink, Download , RefreshCw, MessageSquare, Send, Smartphone, AlertCircle, CheckCircle2, Info, Bot, Building2, Award, Cloud, Pencil, Trash2, FolderPlus, ChevronUp, ChevronDown, Check, KeyRound } from 'lucide-react';
+import {  Upload, FileDown, Plus, Save, X, Database, CheckSquare, ExternalLink, Download , RefreshCw, MessageSquare, Send, Smartphone, AlertCircle, CheckCircle2, Info, Building2, Award, Cloud, Pencil, Trash2, FolderPlus, ChevronUp, ChevronDown, Check, KeyRound } from 'lucide-react';
 import DatabaseSettings from './DatabaseSettings';
 import PayItemsSettings from './PayItemsSettings';
 import FundingTypesSettings from './FundingTypesSettings';
 import EmailWidgetSettings from './EmailWidgetSettings';
-import AiSettings from './AiSettings';
 import XeroSettings from './XeroSettings';
 import SharePointSettings from './SharePointSettings';
 import ExternalApiSettings from './ExternalApiSettings';
@@ -13,7 +12,13 @@ import { useLocalStorage } from '../../hooks/useLocalStorage';
 
 export default function SettingsView() {
   const { token, user, updateSettings } = useAuth();
-  const [activeTab, setActiveTab] = useLocalStorage<'GENERAL' | 'BILLING' | 'NDIS' | 'HOME_CARE' | 'BRANDING' | 'CHAT' | 'EMAIL' | 'EMAIL_WIDGET' | 'FUNDING_TYPES' | 'DATABASE' | 'AWARD_RATES' | 'SMS' | 'AI' | 'XERO' | 'SHAREPOINT' | 'EXTERNAL_API'>('settings_active_tab', 'GENERAL');
+  const [activeTab, setActiveTab] = useLocalStorage<'GENERAL' | 'BILLING' | 'NDIS' | 'HOME_CARE' | 'BRANDING' | 'CHAT' | 'EMAIL' | 'EMAIL_WIDGET' | 'FUNDING_TYPES' | 'DATABASE' | 'AWARD_RATES' | 'SMS' | 'XERO' | 'SHAREPOINT' | 'EXTERNAL_API'>('settings_active_tab', 'GENERAL');
+
+  useEffect(() => {
+    if ((activeTab as string) === 'AI') {
+      setActiveTab('GENERAL');
+    }
+  }, [activeTab, setActiveTab]);
   const [ndisServices, setNdisServices] = useState<any[]>([]);
   const [homeCareServices, setHomeCareServices] = useState<any[]>([]);
   const [services, setServices] = useState<any[]>([]);
@@ -1335,13 +1340,6 @@ export default function SettingsView() {
               SMS Settings (ClickSend)
             </button>
             <button
-              onClick={() => setActiveTab('AI')}
-              className={`px-3 py-1 text-[11px] rounded-md transition-colors uppercase tracking-wider flex items-center gap-1.5 ${activeTab === 'AI' ? 'bg-brand-bg text-brand-teal shadow-sm' : 'text-[#8B949E] hover:text-brand-teal'}`}
-            >
-              <Bot className="w-3.5 h-3.5" />
-              AI Settings
-            </button>
-            <button
               onClick={() => setActiveTab('XERO')}
               className={`px-3 py-1 text-[11px] rounded-md transition-colors uppercase tracking-wider flex items-center gap-1.5 ${activeTab === 'XERO' ? 'bg-brand-bg text-sky-400 shadow-sm' : 'text-[#8B949E] hover:text-sky-400'}`}
             >
@@ -1369,7 +1367,6 @@ export default function SettingsView() {
       <div className="flex-1 bg-brand-navy border border-border-subtle rounded-xl overflow-x-auto flex flex-col shadow-sm">
         {activeTab === 'DATABASE' && <DatabaseSettings />}
         {activeTab === 'AWARD_RATES' && <PayItemsSettings />}
-        {activeTab === 'AI' && <AiSettings />}
         {activeTab === 'XERO' && <XeroSettings />}
         {activeTab === 'SHAREPOINT' && <SharePointSettings />}
         {activeTab === 'EXTERNAL_API' && <ExternalApiSettings />}

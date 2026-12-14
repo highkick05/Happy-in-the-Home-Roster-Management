@@ -124,7 +124,6 @@ import { calculateProviderTravel } from "./utils/travelCalculator.js";
 import { calculateHomeCareTravel } from "./utils/homeCareCalculator.js";
 import { calculateAbtTravel } from "./utils/abtCalculator.js";
 import { recalculateDayTravelForStaff } from "./services/travelEngine.js";
-import { setupMcpServer, setBudgetLedgerProvider } from "./services/mcpServer.js";
 import { registerExternalApiRoutes } from "./services/externalApiRoutes.js";
 
 const logger = winston.createLogger({
@@ -3213,8 +3212,12 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
 
   const JWT_SECRET = process.env.JWT_SECRET || "happyinthehome-secret-key-123";
 
-  // Mount Model Context Protocol (MCP) Server for intelligent care & budget optimization
-  setupMcpServer(app, db);
+  // Purge any legacy AI / Gemini settings keys from database
+  try {
+    db.prepare(
+      "DELETE FROM settings WHERE key IN ('gemini_api_key', 'ai_gemini_api_key', 'GEMINI_API_KEY', 'ai_model', 'ai_access_mode', 'ai_allowed_user_ids')"
+    ).run();
+  } catch (e) {}
 
   // --- Google Routes & Travel Logic ---
 
@@ -6626,6 +6629,9 @@ function getUnreadChatCount(db: any, userId: number): number {
       "xero_token_set",
       "pwaIcon512",
       "letterheadLogo",
+      "gemini_api_key",
+      "ai_gemini_api_key",
+      "GEMINI_API_KEY",
     ]);
     const PRESERVED_UI_MEDIA_KEYS = new Set([
       "websiteLogo",
@@ -16455,8 +16461,6 @@ app.get("/api/health", (req, res) => {
       managementFeePercent
     };
   };
-
-  setBudgetLedgerProvider((clientId, startDate, endDate) => getClientBudgetLedgerData(clientId, startDate, endDate));
 
   app.get("/api/clients/:id/budget-ledger", authenticateToken, (req, res) => {
     const { id } = req.params;

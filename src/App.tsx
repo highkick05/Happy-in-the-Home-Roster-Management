@@ -32,7 +32,6 @@ import TravelLogsView from './components/TravelLogsView';
 import ChatView from './components/Chat/ChatView';
 import VehiclesView from './components/VehiclesView';
 import EmailFloatingWidget from './components/Email/EmailFloatingWidget';
-import AiChatWidget from './components/AiChat/AiChatWidget';
 import ClaimShiftView from './components/Roster/ClaimShiftView';
 import { getAvatarUrl } from './utils/avatar';
 import { generateCycles } from './utils/cycles';
@@ -939,7 +938,6 @@ function Layout() {
       {/* Quick Links Floating Hover Tab */}
       {user?.role === 'ADMIN' && <QuickLinksDrawer />}
       <FloatingChatIcon />
-      {(user?.role === 'ADMIN' || user?.canSwitchAdmin) && <AiChatWidget />}
     </div>
   );
 }
