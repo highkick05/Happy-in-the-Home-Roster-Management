@@ -33,8 +33,8 @@ const CLIENT_FIELD_SPECS: FieldSpec[] = [
   { field: "contact_phone", type: "string", nullable: true, description: "Primary contact phone number." },
   { field: "address", type: "string", nullable: true, description: "Residential street address." },
   { field: "dob", type: "string", nullable: true, description: "Date of birth (YYYY-MM-DD when recorded)." },
-  { field: "funding_type", type: "string", nullable: true, description: "Primary funding program (e.g. NDIS, Home Care, Support at Home, Private)." },
-  { field: "home_care_sub_type", type: "string", nullable: true, description: "Home Care / Support at Home funding sub-type." },
+  { field: "funding_type", type: "string", nullable: true, description: "Primary funding program code (e.g. NDIS, HOME_CARE, PRIVATE)." },
+  { field: "home_care_sub_type", type: "string", nullable: true, description: "Home Care / Support at Home sub-type (e.g. HCP, SAH, CHSP)." },
   { field: "home_care_level_or_class", type: "string", nullable: true, description: "Home Care package level or classification." },
   { field: "ndis_number", type: "string", nullable: true, description: "NDIS participant number (if applicable)." },
   { field: "my_aged_care_id", type: "string", nullable: true, description: "My Aged Care ID (if applicable)." },
@@ -244,7 +244,7 @@ function buildApiSpec(baseUrl: string) {
         summary: "List clients with optional filtering and pagination.",
         query_params: [
           { name: "status", type: "string", description: "Filter by status: ACTIVE, INACTIVE, or ALL (default: ALL)." },
-          { name: "funding_type", type: "string", description: "Filter by funding type (e.g. NDIS, Home Care, Private)." },
+          { name: "funding_type", type: "string", description: "Filter by funding type (e.g. NDIS, HOME_CARE, or 'Home Care')." },
           { name: "care_coordinator_id", type: "integer", description: "Filter by assigned care coordinator staff ID (or 'unassigned')." },
           { name: "search", type: "string", description: "Case-insensitive search across name, email, phone, NDIS number, or MAC ID." },
           { name: "limit", type: "integer", description: "Max records per page (1-500, default: 100)." },
@@ -375,7 +375,9 @@ export function registerExternalApiRoutes(
     }
 
     if (opts.fundingType && cols.has("funding_type")) {
-      whereClauses.push("LOWER(COALESCE(c.funding_type, '')) = LOWER(?)");
+      whereClauses.push(
+        "REPLACE(REPLACE(LOWER(COALESCE(c.funding_type, '')), '_', ' '), '-', ' ') = REPLACE(REPLACE(LOWER(?), '_', ' '), '-', ' ')",
+      );
       params.push(opts.fundingType.trim());
     }
 
@@ -566,6 +568,14 @@ export function registerExternalApiRoutes(
       .prepare(`SELECT COUNT(*) AS total FROM users u ${whereSql}`)
       .get(...params) as { total: number };
 
+    const joinedDateExpr = cols.has("joined_date")
+      ? `COALESCE(
+          NULLIF(u.joined_date, ''),
+          (SELECT date(MIN(s.start_time)) FROM shifts s WHERE s.staff_id = u.id),
+          ${cols.has("created_at") ? "date(u.created_at)" : "NULL"}
+        ) AS joined_date`
+      : `${cols.has("created_at") ? "date(u.created_at)" : "NULL"} AS joined_date`;
+
     const selectSql = `
       SELECT
         u.id,
@@ -577,7 +587,7 @@ export function registerExternalApiRoutes(
         ${col("status", "'ACTIVE'")},
         ${col("primary_position")},
         ${col("additional_positions", "'[]'")},
-        ${col("joined_date")},
+        ${joinedDateExpr},
         ${col("is_external", "0")},
         ${col("external_provider")}
       FROM users u
@@ -981,7 +991,11 @@ export function registerExternalApiRoutes(
 
         let expiresAt: string | null = null;
         if (req.body?.expiresAt) {
-          const parsedDate = new Date(String(req.body.expiresAt));
+          const rawExp = String(req.body.expiresAt).trim();
+          const normalizedExp = /^\d{4}-\d{2}-\d{2}$/.test(rawExp)
+            ? `${rawExp}T23:59:59.999Z`
+            : rawExp;
+          const parsedDate = new Date(normalizedExp);
           if (Number.isNaN(parsedDate.getTime())) {
             return res.status(400).json({ error: "Invalid expiration date." });
           }
@@ -1102,9 +1116,26 @@ export function registerExternalApiRoutes(
           nextOrigins = origins;
         }
 
+        let nextExpiresAt: string | null = existing.expires_at || null;
+        if (req.body?.expiresAt !== undefined) {
+          if (!req.body.expiresAt) {
+            nextExpiresAt = null;
+          } else {
+            const rawExp = String(req.body.expiresAt).trim();
+            const normalizedExp = /^\d{4}-\d{2}-\d{2}$/.test(rawExp)
+              ? `${rawExp}T23:59:59.999Z`
+              : rawExp;
+            const parsedDate = new Date(normalizedExp);
+            if (Number.isNaN(parsedDate.getTime())) {
+              return res.status(400).json({ error: "Invalid expiration date." });
+            }
+            nextExpiresAt = parsedDate.toISOString();
+          }
+        }
+
         db.prepare(
           `UPDATE api_keys
-           SET name = ?, description = ?, scopes_json = ?, allowed_origins_json = ?, is_active = ?
+           SET name = ?, description = ?, scopes_json = ?, allowed_origins_json = ?, is_active = ?, expires_at = ?
            WHERE id = ?`,
         ).run(
           nextName,
@@ -1112,6 +1143,7 @@ export function registerExternalApiRoutes(
           JSON.stringify(nextScopes),
           JSON.stringify(nextOrigins),
           nextIsActive,
+          nextExpiresAt,
           id,
         );
 
@@ -1131,7 +1163,7 @@ export function registerExternalApiRoutes(
             scopes: nextScopes,
             allowedOrigins: nextOrigins,
             isActive: nextIsActive === 1,
-            expiresAt: existing.expires_at || null,
+            expiresAt: nextExpiresAt,
             lastUsedAt: existing.last_used_at || null,
             requestCount: Number(existing.request_count || 0),
             createdAt: existing.created_at,
