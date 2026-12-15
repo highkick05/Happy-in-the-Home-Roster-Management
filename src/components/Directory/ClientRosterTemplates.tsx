@@ -2911,7 +2911,7 @@ export default function ClientRosterTemplates({
     setDaysOfWeek([t.day_of_week]);
     setStartTime(t.start_time);
     setEndTime(t.end_time);
-    setStaffId(String(t.staff_id));
+    setStaffId(t.staff_id != null ? String(t.staff_id) : '');
     const sType: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
     setScheduleType(sType);
     const resolvedFreq = getShiftFrequency(t);
@@ -2949,7 +2949,7 @@ export default function ClientRosterTemplates({
     setDaysOfWeek([t.day_of_week]);
     setStartTime(t.start_time);
     setEndTime(t.end_time);
-    setStaffId(String(t.staff_id));
+    setStaffId(t.staff_id != null ? String(t.staff_id) : '');
     const sType: ScheduleType = (t.schedule_type as ScheduleType) || 'ONGOING';
     setScheduleType(sType);
     const resolvedFreq = getShiftFrequency(t);

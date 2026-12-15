@@ -1325,6 +1325,97 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
   }
 
   try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS client_roster_templates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_id INTEGER NOT NULL,
+        day_of_week INTEGER NOT NULL,
+        start_time TEXT NOT NULL,
+        end_time TEXT NOT NULL,
+        staff_id INTEGER,
+        service_id INTEGER,
+        services_json TEXT,
+        template_name TEXT DEFAULT 'Default Template',
+        schedule_type TEXT DEFAULT 'ONGOING',
+        start_date TEXT,
+        end_date TEXT,
+        one_off_date TEXT,
+        frequency TEXT DEFAULT 'Weekly',
+        source_shift_id INTEGER,
+        excluded_dates_json TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE,
+        FOREIGN KEY (staff_id) REFERENCES users(id) ON DELETE SET NULL,
+        FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE SET NULL
+      );
+    `);
+
+    const crtTableInfo = db.prepare("PRAGMA table_info(client_roster_templates)").all() as any[];
+    const crtStaffCol = crtTableInfo.find((c: any) => c.name === "staff_id");
+    const crtServiceCol = crtTableInfo.find((c: any) => c.name === "service_id");
+    if ((crtStaffCol && crtStaffCol.notnull === 1) || (crtServiceCol && crtServiceCol.notnull === 1)) {
+      console.log("[DEBUG] Migrating client_roster_templates to allow NULL staff_id / service_id...");
+      const existingIndexes = db
+        .prepare(
+          "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'client_roster_templates' AND sql IS NOT NULL"
+        )
+        .all() as Array<{ sql: string }>;
+
+      const colDefs = crtTableInfo.map((col: any) => {
+        if (col.pk === 1) {
+          return `"${col.name}" ${col.type || "INTEGER"} PRIMARY KEY AUTOINCREMENT`;
+        }
+        const allowNull = col.name === "staff_id" || col.name === "service_id";
+        const notNullClause = !allowNull && col.notnull === 1 ? " NOT NULL" : "";
+        const defaultClause =
+          col.dflt_value !== null && col.dflt_value !== undefined
+            ? ` DEFAULT ${col.dflt_value}`
+            : "";
+        return `"${col.name}" ${col.type || "TEXT"}${notNullClause}${defaultClause}`;
+      });
+
+      const fkClauses: string[] = [];
+      const colNamesSet = new Set(crtTableInfo.map((c: any) => c.name));
+      if (colNamesSet.has("client_id")) {
+        fkClauses.push("FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE");
+      }
+      if (colNamesSet.has("staff_id")) {
+        fkClauses.push("FOREIGN KEY (staff_id) REFERENCES users(id) ON DELETE SET NULL");
+      }
+      if (colNamesSet.has("service_id")) {
+        fkClauses.push("FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE SET NULL");
+      }
+
+      const colListStr = crtTableInfo.map((c: any) => `"${c.name}"`).join(", ");
+
+      db.pragma("foreign_keys = OFF");
+      try {
+        db.transaction(() => {
+          db.exec("DROP TABLE IF EXISTS client_roster_templates_migration;");
+          db.exec(`
+            CREATE TABLE client_roster_templates_migration (
+              ${[...colDefs, ...fkClauses].join(",\n              ")}
+            );
+          `);
+          db.exec(
+            `INSERT INTO client_roster_templates_migration (${colListStr}) SELECT ${colListStr} FROM client_roster_templates;`
+          );
+          db.exec("DROP TABLE client_roster_templates;");
+          db.exec("ALTER TABLE client_roster_templates_migration RENAME TO client_roster_templates;");
+          for (const idx of existingIndexes) {
+            if (idx.sql) db.exec(idx.sql);
+          }
+        })();
+        console.log("[DEBUG] Completed client_roster_templates migration: staff_id and service_id are now nullable.");
+      } finally {
+        db.pragma("foreign_keys = ON");
+      }
+    }
+  } catch (err: any) {
+    console.warn("Migration warning on client_roster_templates:", err.message);
+  }
+
+  try {
     db.exec(
       "ALTER TABLE client_roster_templates ADD COLUMN template_name TEXT DEFAULT 'Default Template'",
     );
@@ -3074,6 +3165,7 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
       SELECT DISTINCT staff_id, DATE(start_time) as shift_date 
       FROM shifts 
       WHERE transport_route_log IS NULL 
+      AND staff_id IS NOT NULL
       AND status NOT IN ('CANCELLED', 'DELETED', 'deleted')
     `,
       )
