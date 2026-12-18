@@ -4288,4 +4288,632 @@ export async function getProfitAndLossReport(
   }
 }
 
+// ============================================================================
+// XERO ACCOUNTS PAYABLE: SUPPLIERS, BILLS (ACCPAY), PAID SYNC & BATCH PAYMENTS
+// ============================================================================
+
+export interface XeroAccountOption {
+  accountId: string;
+  code: string;
+  name: string;
+  type: string;
+  classType: string;
+  status: string;
+  taxType?: string;
+  bankAccountNumber?: string;
+}
+
+function buildXeroHeaders(accessToken: string, tenantId?: string, includeJson = false): Record<string, string> {
+  const h: Record<string, string> = {
+    'Authorization': `Bearer ${accessToken}`,
+    'Accept': 'application/json',
+  };
+  if (tenantId) {
+    h['Xero-Tenant-Id'] = tenantId;
+  }
+  if (includeJson) {
+    h['Content-Type'] = 'application/json';
+  }
+  return h;
+}
+
+/**
+ * Fetches active Expense, Direct Cost, Asset, and Bank accounts from Xero Chart of Accounts.
+ */
+export async function getXeroChartOfAccounts(db: any): Promise<{
+  success: boolean;
+  expenseAccounts: XeroAccountOption[];
+  bankAccounts: XeroAccountOption[];
+  allAccounts: XeroAccountOption[];
+  error?: string;
+}> {
+  try {
+    const { accessToken, tenantId } = await getValidAccessToken(db);
+    const res = await fetch('https://api.xero.com/api.xro/2.0/Accounts?where=Status%3D%3D%22ACTIVE%22', {
+      headers: buildXeroHeaders(accessToken, tenantId),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.Message || data?.Detail || `Xero Accounts API returned HTTP ${res.status}`);
+    }
+
+    const rawAccounts: any[] = Array.isArray(data?.Accounts) ? data.Accounts : [];
+    const allAccounts: XeroAccountOption[] = rawAccounts
+      .filter((a: any) => a && String(a.Status || '').toUpperCase() === 'ACTIVE')
+      .map((a: any) => ({
+        accountId: String(a.AccountID || ''),
+        code: String(a.Code || '').trim(),
+        name: String(a.Name || '').trim(),
+        type: String(a.Type || '').toUpperCase(),
+        classType: String(a.Class || '').toUpperCase(),
+        status: String(a.Status || '').toUpperCase(),
+        taxType: a.TaxType ? String(a.TaxType) : undefined,
+        bankAccountNumber: a.BankAccountNumber ? String(a.BankAccountNumber) : undefined,
+      }));
+
+    const expenseTypes = new Set(['EXPENSE', 'OVERHEADS', 'DIRECTCOSTS', 'FIXED', 'CURRLIAB', 'CURRENT', 'PREPAYMENT']);
+    const expenseAccounts = allAccounts
+      .filter(a => a.code && (expenseTypes.has(a.type) || a.classType === 'EXPENSE'))
+      .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+
+    const bankAccounts = allAccounts
+      .filter(a => a.type === 'BANK')
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    return {
+      success: true,
+      expenseAccounts,
+      bankAccounts,
+      allAccounts,
+    };
+  } catch (e: any) {
+    return {
+      success: false,
+      expenseAccounts: [],
+      bankAccounts: [],
+      allAccounts: [],
+      error: e.message || 'Failed to fetch accounts from Xero.',
+    };
+  }
+}
+
+/**
+ * Splits a Xero BankAccountDetails string (e.g. "086-554123456789" or "086554 12345678") into AU BSB and Account Number.
+ */
+function parseXeroBankDetails(raw?: string): { bsb: string; accountNumber: string } {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length >= 10) {
+    return {
+      bsb: `${digits.slice(0, 3)}-${digits.slice(3, 6)}`,
+      accountNumber: digits.slice(6, 15),
+    };
+  }
+  return { bsb: '', accountNumber: '' };
+}
+
+/**
+ * Formats AU BSB + Account Number into Xero's BankAccountDetails format (e.g. "086-554506627847").
+ */
+function formatXeroBankDetails(bsb?: string, acc?: string): string | undefined {
+  const bsbDigits = String(bsb || '').replace(/\D/g, '');
+  const accClean = String(acc || '').replace(/[\s-]/g, '');
+  if (bsbDigits.length === 6 && accClean.length >= 4) {
+    return `${bsbDigits.slice(0, 3)}-${bsbDigits.slice(3, 6)}${accClean}`;
+  }
+  return undefined;
+}
+
+/**
+ * Creates or updates a Supplier Contact in Xero (including ABN, email, phone, and AU bank details).
+ */
+export async function syncSupplierToXeroContact(
+  db: any,
+  supplier: {
+    id?: number;
+    company_name: string;
+    contact_name?: string;
+    email?: string;
+    phone?: string;
+    abn?: string;
+    bank_account_name?: string;
+    bank_bsb?: string;
+    bank_acc?: string;
+    xero_contact_id?: string;
+  },
+  existingAuth?: { accessToken: string; tenantId: string }
+): Promise<{ success: boolean; xeroContactId?: string; error?: string }> {
+  try {
+    const auth = existingAuth || (await getValidAccessToken(db));
+    const contactPayload: any = {
+      Name: supplier.company_name.trim(),
+      IsSupplier: true,
+    };
+
+    if (supplier.xero_contact_id) {
+      contactPayload.ContactID = supplier.xero_contact_id;
+    }
+    if (supplier.email?.trim()) {
+      contactPayload.EmailAddress = supplier.email.trim();
+    }
+    if (supplier.contact_name?.trim()) {
+      const parts = supplier.contact_name.trim().split(/\s+/);
+      contactPayload.FirstName = parts[0];
+      if (parts.length > 1) {
+        contactPayload.LastName = parts.slice(1).join(' ');
+      }
+    }
+    if (supplier.abn?.trim()) {
+      contactPayload.TaxNumber = supplier.abn.replace(/\s+/g, '');
+    }
+    if (supplier.phone?.trim()) {
+      contactPayload.Phones = [
+        {
+          PhoneType: 'DEFAULT',
+          PhoneNumber: supplier.phone.trim(),
+        },
+      ];
+    }
+
+    const xeroBank = formatXeroBankDetails(supplier.bank_bsb, supplier.bank_acc);
+    if (xeroBank) {
+      contactPayload.BankAccountDetails = xeroBank;
+      contactPayload.BatchPayments = {
+        BankAccountNumber: xeroBank,
+        BankAccountName: (supplier.bank_account_name || supplier.company_name).trim().slice(0, 32),
+      };
+    }
+
+    const res = await fetch('https://api.xero.com/api.xro/2.0/Contacts', {
+      method: 'POST',
+      headers: buildXeroHeaders(auth.accessToken, auth.tenantId, true),
+      body: JSON.stringify({ Contacts: [contactPayload] }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg =
+        data?.Elements?.[0]?.ValidationErrors?.[0]?.Message ||
+        data?.Message ||
+        data?.Detail ||
+        `HTTP ${res.status}`;
+      return { success: false, error: errMsg };
+    }
+
+    const contactId = data?.Contacts?.[0]?.ContactID;
+    if (contactId && supplier.id) {
+      try {
+        db.prepare('UPDATE contractors SET xero_contact_id = ? WHERE id = ?').run(contactId, supplier.id);
+      } catch {}
+    }
+
+    return { success: true, xeroContactId: contactId };
+  } catch (e: any) {
+    return { success: false, error: e.message || 'Failed to sync supplier with Xero.' };
+  }
+}
+
+/**
+ * Imports/links active Supplier contacts from Xero into the portal's Suppliers table (contractors).
+ * Preserves existing portal suppliers and defaults auto_send_remittance to 0 (OFF) on newly imported suppliers.
+ */
+export async function syncSuppliersFromXero(db: any): Promise<{
+  success: boolean;
+  imported: number;
+  linked: number;
+  updated: number;
+  totalXeroSuppliers: number;
+  error?: string;
+}> {
+  try {
+    const { accessToken, tenantId } = await getValidAccessToken(db);
+    const res = await fetch('https://api.xero.com/api.xro/2.0/Contacts?where=IsSupplier%3D%3Dtrue%26%26ContactStatus%3D%3D%22ACTIVE%22', {
+      headers: buildXeroHeaders(accessToken, tenantId),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.Message || data?.Detail || `Xero Contacts API returned HTTP ${res.status}`);
+    }
+
+    const xeroContacts: any[] = Array.isArray(data?.Contacts) ? data.Contacts : [];
+    const existingRows = db.prepare('SELECT * FROM contractors').all() as any[];
+
+    let imported = 0;
+    let linked = 0;
+    let updated = 0;
+
+    for (const xc of xeroContacts) {
+      const xeroContactId = String(xc.ContactID || '').trim();
+      const companyName = String(xc.Name || '').trim();
+      if (!xeroContactId || !companyName) continue;
+
+      const email = String(xc.EmailAddress || '').trim() || null;
+      const contactName = `${xc.FirstName || ''} ${xc.LastName || ''}`.trim() || null;
+      const abn = String(xc.TaxNumber || '').trim() || null;
+      const defaultPhone = Array.isArray(xc.Phones)
+        ? (xc.Phones.find((p: any) => p.PhoneNumber)?.PhoneNumber || null)
+        : null;
+      const bankRaw = xc.BatchPayments?.BankAccountNumber || xc.BankAccountDetails || '';
+      const { bsb, accountNumber } = parseXeroBankDetails(bankRaw);
+      const bankAccountName = String(xc.BatchPayments?.BankAccountName || '').trim() || null;
+      const defaultExpenseCode = String(xc.PurchasesDefaultAccountCode || '').trim() || null;
+
+      const match = existingRows.find(
+        (r: any) =>
+          (r.xero_contact_id && r.xero_contact_id === xeroContactId) ||
+          String(r.company_name || '').trim().toLowerCase() === companyName.toLowerCase()
+      );
+
+      if (match) {
+        const wasLinked = Boolean(match.xero_contact_id);
+        db.prepare(`
+          UPDATE contractors SET
+            xero_contact_id = ?,
+            email = COALESCE(NULLIF(email, ''), ?),
+            contact_name = COALESCE(NULLIF(contact_name, ''), ?),
+            phone = COALESCE(NULLIF(phone, ''), ?),
+            abn = COALESCE(NULLIF(abn, ''), ?),
+            bank_account_name = COALESCE(NULLIF(bank_account_name, ''), ?),
+            bank_bsb = COALESCE(NULLIF(bank_bsb, ''), ?),
+            bank_acc = COALESCE(NULLIF(bank_acc, ''), ?),
+            default_expense_account_code = COALESCE(NULLIF(default_expense_account_code, ''), ?)
+          WHERE id = ?
+        `).run(
+          xeroContactId,
+          email,
+          contactName,
+          defaultPhone,
+          abn,
+          bankAccountName,
+          bsb || null,
+          accountNumber || null,
+          defaultExpenseCode,
+          match.id
+        );
+        if (!wasLinked) linked += 1;
+        else updated += 1;
+      } else {
+        db.prepare(`
+          INSERT INTO contractors (
+            company_name, contact_name, email, phone, contractor_type,
+            abn, bank_account_name, bank_bsb, bank_acc,
+            default_expense_account_code, xero_contact_id, auto_send_remittance, created_at
+          ) VALUES (?, ?, ?, ?, 'Supplier', ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP)
+        `).run(
+          companyName,
+          contactName,
+          email,
+          defaultPhone,
+          abn,
+          bankAccountName,
+          bsb || null,
+          accountNumber || null,
+          defaultExpenseCode,
+          xeroContactId
+        );
+        imported += 1;
+      }
+    }
+
+    return {
+      success: true,
+      imported,
+      linked,
+      updated,
+      totalXeroSuppliers: xeroContacts.length,
+    };
+  } catch (e: any) {
+    return {
+      success: false,
+      imported: 0,
+      linked: 0,
+      updated: 0,
+      totalXeroSuppliers: 0,
+      error: e.message || 'Failed to sync suppliers from Xero.',
+    };
+  }
+}
+
+/**
+ * Pushes a Supplier Bill (ACCPAY) to Xero as AUTHORISED (Awaiting Payment) with optional PDF attachment.
+ */
+export async function createBillInXero(
+  db: any,
+  bill: {
+    id: number;
+    bill_number: string;
+    reference?: string;
+    client_reference?: string;
+    issue_date: string;
+    due_date: string;
+    gst_mode: string; // '10% Incl' | '10%' | 'GST Free'
+    account_code?: string;
+    line_items: Array<{
+      description: string;
+      quantity: number;
+      unitAmount: number;
+      accountCode?: string;
+      gstType?: string;
+    }>;
+    attachmentBuffer?: Buffer | null;
+    attachmentFilename?: string;
+  },
+  supplier: {
+    id: number;
+    company_name: string;
+    contact_name?: string;
+    email?: string;
+    phone?: string;
+    abn?: string;
+    bank_account_name?: string;
+    bank_bsb?: string;
+    bank_acc?: string;
+    default_expense_account_code?: string;
+    xero_contact_id?: string;
+  }
+): Promise<{
+  success: boolean;
+  xeroBillId?: string;
+  xeroStatus?: string;
+  xeroUrl?: string;
+  attachmentUploaded?: boolean;
+  error?: string;
+}> {
+  try {
+    const auth = await getValidAccessToken(db);
+
+    // Sync/ensure supplier contact & bank details exist in Xero
+    let xeroContactId = supplier.xero_contact_id;
+    const contactSync = await syncSupplierToXeroContact(db, supplier, auth);
+    if (contactSync.success && contactSync.xeroContactId) {
+      xeroContactId = contactSync.xeroContactId;
+    }
+
+    const defaultAccountCode = bill.account_code || supplier.default_expense_account_code || '400';
+
+    // Determine LineAmountTypes from bill gst_mode
+    const isInclusive = bill.gst_mode === '10% Incl';
+    const lineAmountTypes = isInclusive ? 'Inclusive' : 'Exclusive';
+
+    const xeroLineItems = (bill.line_items || []).map((item) => {
+      const itemGst = item.gstType || bill.gst_mode || 'GST Free';
+      const taxType =
+        itemGst === '10%' || itemGst === '10% Incl' || itemGst === 'GST 10%'
+          ? 'INPUT'
+          : 'EXEMPTEXPENSES';
+
+      return {
+        Description: String(item.description || 'Supplier Bill Item').trim(),
+        Quantity: Number(item.quantity || 1),
+        UnitAmount: parseFloat(Number(item.unitAmount || 0).toFixed(2)),
+        AccountCode: String(item.accountCode || defaultAccountCode).trim(),
+        TaxType: taxType,
+      };
+    });
+
+    const refParts: string[] = [];
+    if (bill.reference?.trim()) refParts.push(bill.reference.trim());
+    if (bill.client_reference?.trim()) refParts.push(`Ref: ${bill.client_reference.trim()}`);
+
+    const payload = {
+      Invoices: [
+        {
+          Type: 'ACCPAY',
+          Contact: xeroContactId
+            ? { ContactID: xeroContactId }
+            : { Name: supplier.company_name.trim(), EmailAddress: supplier.email || undefined },
+          Date: bill.issue_date,
+          DueDate: bill.due_date || bill.issue_date,
+          InvoiceNumber: bill.bill_number.trim(),
+          Reference: refParts.join(' | ').slice(0, 255) || undefined,
+          Status: 'AUTHORISED',
+          LineAmountTypes: lineAmountTypes,
+          LineItems: xeroLineItems,
+        },
+      ],
+    };
+
+    const res = await fetch('https://api.xero.com/api.xro/2.0/Invoices', {
+      method: 'POST',
+      headers: buildXeroHeaders(auth.accessToken, auth.tenantId, true),
+      body: JSON.stringify(payload),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg =
+        data?.Elements?.[0]?.ValidationErrors?.[0]?.Message ||
+        data?.Message ||
+        data?.Detail ||
+        `Xero Bill Error (HTTP ${res.status})`;
+      return { success: false, error: errMsg };
+    }
+
+    const createdBill = data?.Invoices?.[0];
+    const xeroBillId = createdBill?.InvoiceID;
+    if (!xeroBillId) {
+      return { success: false, error: 'Xero did not return a Bill InvoiceID.' };
+    }
+
+    let attachmentUploaded = false;
+    if (bill.attachmentBuffer && bill.attachmentBuffer.length > 0 && bill.attachmentFilename) {
+      const attRes = await uploadInvoiceAttachmentToXero(
+        auth.accessToken,
+        auth.tenantId,
+        xeroBillId,
+        bill.attachmentFilename,
+        bill.attachmentBuffer
+      );
+      attachmentUploaded = attRes.success;
+    }
+
+    return {
+      success: true,
+      xeroBillId,
+      xeroStatus: createdBill?.Status || 'AUTHORISED',
+      xeroUrl: `https://go.xero.com/AccountsPayable/View.aspx?InvoiceID=${xeroBillId}`,
+      attachmentUploaded,
+    };
+  } catch (e: any) {
+    return { success: false, error: e.message || 'Failed to push bill to Xero.' };
+  }
+}
+
+/**
+ * Parses Xero Microsoft JSON date format "/Date(1700000000000+0000)/" or ISO strings to YYYY-MM-DD.
+ */
+function parseXeroDateToYmd(val: any): string {
+  if (!val) return new Date().toISOString().split('T')[0];
+  const str = String(val);
+  const msMatch = str.match(/\/Date\((\d+)/);
+  if (msMatch) {
+    const d = new Date(Number(msMatch[1]));
+    if (!isNaN(d.getTime())) return d.toISOString().split('T')[0];
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+    return str.slice(0, 10);
+  }
+  const d = new Date(str);
+  return !isNaN(d.getTime()) ? d.toISOString().split('T')[0] : new Date().toISOString().split('T')[0];
+}
+
+/**
+ * Checks a list of Xero ACCPAY Bill IDs to see which ones are now PAID (or VOIDED/DELETED) in Xero.
+ */
+export async function checkBillsStatusInXero(
+  db: any,
+  xeroBillIds: string[]
+): Promise<{
+  success: boolean;
+  statuses: Record<string, {
+    status: string;
+    amountPaid: number;
+    amountDue: number;
+    paidDate?: string;
+    paymentId?: string;
+    paymentReference?: string;
+  }>;
+  error?: string;
+}> {
+  const cleanIds = Array.from(new Set((xeroBillIds || []).map(id => String(id || '').trim()).filter(Boolean)));
+  if (cleanIds.length === 0) {
+    return { success: true, statuses: {} };
+  }
+
+  try {
+    const auth = await getValidAccessToken(db);
+    const statuses: Record<string, any> = {};
+
+    // Query in chunks of 40 IDs to stay well within URL length limits
+    for (let i = 0; i < cleanIds.length; i += 40) {
+      const chunk = cleanIds.slice(i, i + 40);
+      const url = `https://api.xero.com/api.xro/2.0/Invoices?IDs=${encodeURIComponent(chunk.join(','))}`;
+      const res = await fetch(url, {
+        headers: buildXeroHeaders(auth.accessToken, auth.tenantId),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.Message || data?.Detail || `Xero Invoices status check returned HTTP ${res.status}`);
+      }
+
+      const invoices: any[] = Array.isArray(data?.Invoices) ? data.Invoices : [];
+      for (const inv of invoices) {
+        const id = String(inv.InvoiceID || '');
+        if (!id) continue;
+
+        const payments: any[] = Array.isArray(inv.Payments) ? inv.Payments : [];
+        const latestPayment = payments.length > 0 ? payments[payments.length - 1] : null;
+        const paidDate = inv.FullyPaidOnDate
+          ? parseXeroDateToYmd(inv.FullyPaidOnDate)
+          : latestPayment?.Date
+            ? parseXeroDateToYmd(latestPayment.Date)
+            : undefined;
+
+        statuses[id] = {
+          status: String(inv.Status || '').toUpperCase(),
+          amountPaid: Number(inv.AmountPaid || 0),
+          amountDue: Number(inv.AmountDue ?? 0),
+          paidDate,
+          paymentId: latestPayment?.PaymentID ? String(latestPayment.PaymentID) : undefined,
+          paymentReference: latestPayment?.Reference ? String(latestPayment.Reference) : undefined,
+        };
+      }
+    }
+
+    return { success: true, statuses };
+  } catch (e: any) {
+    return {
+      success: false,
+      statuses: {},
+      error: e.message || 'Failed to check bill statuses in Xero.',
+    };
+  }
+}
+
+/**
+ * Records a Xero BatchPayment (single lump-sum bank transaction covering multiple ACCPAY bills)
+ * so the NAB .ABA batch debit reconciles in one click in Xero's bank feed.
+ */
+export async function createBatchPaymentInXero(
+  db: any,
+  params: {
+    bankAccountIdOrCode: string;
+    date: string; // YYYY-MM-DD
+    reference: string;
+    payments: Array<{
+      xeroBillId: string;
+      amount: number;
+      reference?: string;
+    }>;
+  }
+): Promise<{ success: boolean; batchPaymentId?: string; error?: string }> {
+  try {
+    const auth = await getValidAccessToken(db);
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      params.bankAccountIdOrCode.trim()
+    );
+
+    const payload = {
+      BatchPayments: [
+        {
+          Account: isUuid
+            ? { AccountID: params.bankAccountIdOrCode.trim() }
+            : { Code: params.bankAccountIdOrCode.trim() },
+          Date: params.date,
+          Reference: params.reference.slice(0, 255),
+          Payments: params.payments.map((p) => ({
+            Invoice: { InvoiceID: p.xeroBillId },
+            Amount: parseFloat(Number(p.amount).toFixed(2)),
+            Reference: p.reference ? p.reference.slice(0, 255) : undefined,
+          })),
+        },
+      ],
+    };
+
+    const res = await fetch('https://api.xero.com/api.xro/2.0/BatchPayments', {
+      method: 'PUT',
+      headers: buildXeroHeaders(auth.accessToken, auth.tenantId, true),
+      body: JSON.stringify(payload),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg =
+        data?.Elements?.[0]?.ValidationErrors?.[0]?.Message ||
+        data?.Message ||
+        data?.Detail ||
+        `Xero BatchPayment Error (HTTP ${res.status})`;
+      return { success: false, error: errMsg };
+    }
+
+    const batchId = data?.BatchPayments?.[0]?.BatchPaymentID;
+    return { success: true, batchPaymentId: batchId };
+  } catch (e: any) {
+    return { success: false, error: e.message || 'Failed to create BatchPayment in Xero.' };
+  }
+}
+
+
 

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { motion } from 'motion/react';
-import { Plus, Edit2, Ban, CheckCircle, UsersIcon, UserPlus, Calendar, FileText, Tractor, Sparkles, Zap, Wrench, Activity, Droplet, Apple, Footprints, Smile, Mic, Mail, Copy, Check, Download, X } from 'lucide-react';
+import { Plus, Edit2, Ban, CheckCircle, UsersIcon, UserPlus, Calendar, FileText, Tractor, Sparkles, Zap, Wrench, Activity, Droplet, Apple, Footprints, Smile, Mic, Mail, Copy, Check, Download, X, RefreshCw, Landmark } from 'lucide-react';
 import StaffModal from './StaffModal';
 import InviteStaffModal from './InviteStaffModal';
 import ClientModal from './ClientModal';
@@ -193,6 +193,8 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
   const [copiedHomeCareIdClientId, setCopiedHomeCareIdClientId] = useState<number | null>(null);
   const [isListmonkModalOpen, setIsListmonkModalOpen] = useState(false);
   const [exportNotice, setExportNotice] = useState<{ type: 'success' | 'warning'; message: string } | null>(null);
+  const [isSyncingSuppliersXero, setIsSyncingSuppliersXero] = useState(false);
+  const [togglingAutoRemittanceId, setTogglingAutoRemittanceId] = useState<number | null>(null);
   const exportNoticeTimerRef = React.useRef<number | null>(null);
   const hasInitializedCoordinatorDefaultRef = React.useRef(false);
 
@@ -392,7 +394,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
   const fetchData = async () => {
     setLoading(true);
     try {
-      const endpoint = (activeTab === "STAFF" ? "/api/staff" : activeTab === "CLIENTS" ? "/api/clients" : activeTab === "CONTRACTORS" ? "/api/contractors" : "/api/providers") + "?t=" + Date.now();
+      const endpoint = (activeTab === "STAFF" ? "/api/staff" : activeTab === "CLIENTS" ? "/api/clients" : activeTab === "CONTRACTORS" ? "/api/suppliers" : "/api/providers") + "?t=" + Date.now();
       const requests: Promise<Response>[] = [
         fetch(endpoint, { headers: { Authorization: `Bearer ${token}` } }),
       ];
@@ -447,7 +449,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
     const newStatus = currentStatus === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED';
     
     try {
-      const endpoint = activeTab === 'STAFF' ? `/api/staff/${id}/status` : activeTab === 'CLIENTS' ? `/api/clients/${id}/status` : activeTab === 'CONTRACTORS' ? `/api/contractors/${id}/status` : `/api/providers/${id}/status`;
+      const endpoint = activeTab === 'STAFF' ? `/api/staff/${id}/status` : activeTab === 'CLIENTS' ? `/api/clients/${id}/status` : activeTab === 'CONTRACTORS' ? `/api/suppliers/${id}/status` : `/api/providers/${id}/status`;
       const res = await fetch(endpoint, {
         method: 'PUT',
         headers: { 
@@ -461,6 +463,86 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
       }
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  const showTimedNotice = (type: 'success' | 'warning', message: string) => {
+    setExportNotice({ type, message });
+    if (exportNoticeTimerRef.current) {
+      window.clearTimeout(exportNoticeTimerRef.current);
+    }
+    exportNoticeTimerRef.current = window.setTimeout(() => {
+      setExportNotice(null);
+    }, 6000);
+  };
+
+  const handleSyncSuppliersFromXero = async () => {
+    setIsSyncingSuppliersXero(true);
+    try {
+      const res = await fetch('/api/xero/suppliers/sync', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showTimedNotice('warning', data.error || 'Could not sync suppliers from Xero.');
+        return;
+      }
+      showTimedNotice(
+        'success',
+        `Xero supplier sync complete: ${data.created || 0} imported, ${data.updated || 0} updated (Auto-Send Remittance defaults to OFF until email is verified).`
+      );
+      await fetchData();
+    } catch (err) {
+      console.error(err);
+      showTimedNotice('warning', 'Network error while syncing suppliers from Xero.');
+    } finally {
+      setIsSyncingSuppliersXero(false);
+    }
+  };
+
+  const handleToggleAutoRemittance = async (e: React.MouseEvent, supplier: any) => {
+    e.stopPropagation();
+    const nextValue = !Boolean(Number(supplier.auto_send_remittance));
+    if (nextValue && !String(supplier.email || '').trim()) {
+      showTimedNotice('warning', `Add a verified email address for ${supplier.company_name} before turning on Auto-Send Remittance.`);
+      return;
+    }
+    setTogglingAutoRemittanceId(supplier.id);
+    setContractors(prev =>
+      prev.map(item => (item.id === supplier.id ? { ...item, auto_send_remittance: nextValue ? 1 : 0 } : item))
+    );
+    try {
+      const res = await fetch(`/api/suppliers/${supplier.id}/auto-remittance`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ autoSendRemittance: nextValue })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setContractors(prev =>
+          prev.map(item => (item.id === supplier.id ? { ...item, auto_send_remittance: nextValue ? 0 : 1 } : item))
+        );
+        showTimedNotice('warning', data.error || 'Failed to update auto-remittance setting.');
+        return;
+      }
+      showTimedNotice(
+        'success',
+        nextValue
+          ? `Auto-Send Remittance enabled for ${supplier.company_name} (${supplier.email}).`
+          : `Auto-Send Remittance paused for ${supplier.company_name}. You can still send remittances manually.`
+      );
+    } catch (err) {
+      console.error(err);
+      setContractors(prev =>
+        prev.map(item => (item.id === supplier.id ? { ...item, auto_send_remittance: nextValue ? 0 : 1 } : item))
+      );
+      showTimedNotice('warning', 'Network error updating auto-remittance setting.');
+    } finally {
+      setTogglingAutoRemittanceId(null);
     }
   };
 
@@ -622,7 +704,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
             </div>
           ) : (
             <div className="px-4 py-2 text-xs font-medium text-[#E6EDF3] flex items-center">
-              {activeTab === 'CONTRACTORS' ? 'Contractors' : 'Providers'} <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] bg-brand-navy border border-border-subtle text-[#8B949E]">{activeTab === 'CONTRACTORS' ? contractors.length : sortedProviders.length}</span>
+              {activeTab === 'CONTRACTORS' ? 'Suppliers' : 'Providers'} <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] bg-brand-navy border border-border-subtle text-[#8B949E]">{activeTab === 'CONTRACTORS' ? contractors.length : sortedProviders.length}</span>
             </div>
           )}
           <div className="flex items-center gap-2 shrink-0">
@@ -669,12 +751,24 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                 Export CSV
               </button>
             )}
+            {activeTab === 'CONTRACTORS' && (
+              <button
+                type="button"
+                onClick={handleSyncSuppliersFromXero}
+                disabled={isSyncingSuppliersXero || loading}
+                className="flex items-center px-3 py-1.5 bg-[#121214] hover:bg-white/[0.06] text-[#E6EDF3] border border-white/[0.12] hover:border-brand-teal/50 text-xs font-medium rounded-md transition-colors shadow-sm whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                title="Import or refresh suppliers and bank details from Xero"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 mr-1.5 text-brand-teal ${isSyncingSuppliersXero ? 'animate-spin' : ''}`} />
+                {isSyncingSuppliersXero ? 'Syncing Xero...' : 'Sync from Xero'}
+              </button>
+            )}
             <button 
               onClick={handleAddNew}
               className="flex items-center px-3 py-1.5 bg-gradient-to-r from-brand-teal to-brand-green hover:opacity-90 text-white text-xs font-medium rounded-md transition-all shadow-sm shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4 mr-1.5" />
-              Add {activeTab === 'STAFF' ? 'Staff' : activeTab === 'CLIENTS' ? 'Client' : activeTab === 'CONTRACTORS' ? 'Contractor' : 'Provider'}
+              Add {activeTab === 'STAFF' ? 'Staff' : activeTab === 'CLIENTS' ? 'Client' : activeTab === 'CONTRACTORS' ? 'Supplier' : 'Provider'}
             </button>
             {activeTab === 'STAFF' && (
               <button 
@@ -746,6 +840,8 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                     )}
                     {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Care Coordinator</th>}
                     <th className="px-4 py-2 font-semibold">Contact Info</th>
+                    {activeTab === 'CONTRACTORS' && <th className="px-4 py-2 font-semibold">Bank &amp; Xero</th>}
+                    {activeTab === 'CONTRACTORS' && <th className="px-4 py-2 font-semibold">Auto-Send Remittance</th>}
                     {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Budget Health</th>}
                     <th className="px-4 py-2 font-semibold text-right">Actions</th>
                   </>
@@ -1229,6 +1325,9 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
               
               {activeTab === 'CONTRACTORS' && contractors.map(c => {
                 const initials = (c.company_name || '').slice(0, 2).toUpperCase();
+                const autoRemittanceOn = Boolean(Number(c.auto_send_remittance));
+                const hasBankDetails = Boolean(String(c.bank_bsb || '').trim() && String(c.bank_acc || '').trim());
+                const hasEmail = Boolean(String(c.email || '').trim());
                 return (
                   <tr key={c.id} onClick={() => handleEditContractor(c)} className={`hover:bg-brand-bg/50 transition-colors cursor-pointer`}>
                     <td className="px-4 py-2">
@@ -1237,18 +1336,18 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                           {initials || '?'}
                         </div>
                         <div>
-                          <div className="font-medium text-[#E6EDF3] flex items-center">
-                            {c.company_name}
+                          <div className="font-medium text-[#E6EDF3] flex items-center gap-2">
+                            <span>{c.company_name}</span>
                             {c.status === 'SUSPENDED' && (
-                              <span className="ml-2 px-1.5 py-0.2 rounded text-[9px] font-semibold tracking-wider bg-red-500/10 border border-red-500/20 text-red-400 uppercase">
+                              <span className="px-1.5 py-0.2 rounded text-[9px] font-semibold tracking-wider bg-red-500/10 border border-red-500/20 text-red-400 uppercase">
                                 SUSPENDED
                               </span>
                             )}
                           </div>
                           <div className="text-[#8B949E] text-xs mt-0.5">
-                            {(() => {
+                            {c.abn ? `ABN ${c.abn}` : (() => {
                               const joinedStr = formatJoinedDate(c.joined_date || c.created_at);
-                              return joinedStr ? `Joined ${joinedStr}` : (c.contractor_type || 'Contractor');
+                              return joinedStr ? `Joined ${joinedStr}` : (c.contractor_type || 'Supplier');
                             })()}
                           </div>
                         </div>
@@ -1264,10 +1363,64 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                     
                     <td className="px-4 py-2">
                       <div className="text-[#E6EDF3]">{c.contact_name || 'No Contact Name'}</div>
-                      <div className="text-[#8B949E] text-xs mt-0.5">{c.email} {c.phone && `• ${c.phone}`}</div>
+                      <div className="text-[#8B949E] text-xs mt-0.5">
+                        {c.email || <span className="text-amber-400/80">No email</span>}
+                        {c.phone && ` • ${c.phone}`}
+                      </div>
                     </td>
+
+                    <td className="px-4 py-2">
+                      <div className="flex flex-col gap-1">
+                        {hasBankDetails ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
+                            <Landmark className="w-3 h-3 text-emerald-400 shrink-0" />
+                            <span>BSB {c.bank_bsb} • {c.bank_acc}</span>
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-[#8B949E]">Bank details not set</span>
+                        )}
+                        <div className="flex items-center gap-1.5">
+                          {c.xero_contact_id ? (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wider bg-sky-500/10 border border-sky-500/25 text-sky-300">
+                              Xero Linked
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-[#8B949E]">Not synced to Xero</span>
+                          )}
+                          {c.default_expense_account_code && (
+                            <span className="text-[10px] text-[#8B949E]">• Acct {c.default_expense_account_code}</span>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+
+                    <td className="px-4 py-2" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        disabled={togglingAutoRemittanceId === c.id}
+                        onClick={(e) => handleToggleAutoRemittance(e, c)}
+                        className={`inline-flex items-center gap-2 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                          autoRemittanceOn
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/15'
+                            : 'bg-[#121214] border-white/[0.1] text-[#8B949E] hover:text-[#E6EDF3] hover:border-white/[0.2]'
+                        }`}
+                        title={
+                          hasEmail
+                            ? autoRemittanceOn
+                              ? `Automatically emails Remittance PDF to ${c.email} once paid in Xero`
+                              : `Paused — click to auto-email Remittance PDF to ${c.email} when paid in Xero`
+                            : 'Add a verified email address first to enable automatic remittances'
+                        }
+                      >
+                        <span className={`w-7 h-4 rounded-full relative transition-colors inline-flex items-center ${autoRemittanceOn ? 'bg-emerald-500' : 'bg-zinc-700'}`}>
+                          <span className={`w-3 h-3 rounded-full bg-white shadow transition-transform ${autoRemittanceOn ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
+                        </span>
+                        <span>{autoRemittanceOn ? 'Auto ON' : 'Manual'}</span>
+                      </button>
+                    </td>
+
                     <td className="px-4 py-2 text-right" onClick={(e) => e.stopPropagation()}>
-                      <button onClick={() => handleEditContractor(c)} className="p-1.5 text-[#8B949E] hover:text-brand-teal transition-colors rounded-md hover:bg-white/[0.04]">
+                      <button onClick={() => handleEditContractor(c)} className="p-1.5 text-[#8B949E] hover:text-brand-teal transition-colors rounded-md hover:bg-white/[0.04]" title="Edit Supplier">
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
                       <button 
@@ -1348,7 +1501,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                 <tr><td colSpan={5} className="px-4 py-6 text-center text-[#8B949E]">No {clientTab === 'SUSPENDED' ? 'suspended clients' : clientTab === 'HOME_CARE' ? 'Home Care clients' : 'NDIS clients'} found.</td></tr>
               )}
               {(activeTab === 'CONTRACTORS' && contractors.length === 0) && (
-                <tr><td colSpan={4} className="px-4 py-6 text-center text-[#8B949E]">No contractors found.</td></tr>
+                <tr><td colSpan={6} className="px-4 py-6 text-center text-[#8B949E]">No suppliers found.</td></tr>
               )}
               {(activeTab === 'PROVIDERS' && providers.length === 0) && (
                 <tr><td colSpan={4} className="px-4 py-6 text-center text-[#8B949E]">No providers found.</td></tr>

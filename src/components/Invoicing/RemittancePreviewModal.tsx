@@ -188,6 +188,8 @@ export default function RemittancePreviewModal({ remittanceId, remittanceNumber,
     contractor,
     client,
     customBusinessName,
+    clientReference,
+    isSupplierBill,
     invoiceReference,
     transactionReference
   } = data;
@@ -198,16 +200,17 @@ export default function RemittancePreviewModal({ remittanceId, remittanceNumber,
     ? `${client.first_name || ''} ${client.last_name || ''}`.trim()
     : `${shift?.c_fn || ''} ${shift?.c_ln || ''}`.trim();
   const businessNameRef = String(customBusinessName || '').trim();
+  const clientRefLabel = String(clientReference || '').trim();
   const payeeName = contractor?.first_name
     ? `${contractor.first_name} ${contractor.last_name || ''}`.trim()
-    : (contractor?.custom_payee_name || businessNameRef || 'Contractor');
+    : (contractor?.custom_payee_name || businessNameRef || 'Supplier');
   const showBusinessRegarding = Boolean(businessNameRef && businessNameRef.toLowerCase() !== payeeName.toLowerCase());
   const payeeEmail = contractor?.email || '';
   const payeePhone = contractor?.mobile || contractor?.phone || '';
 
   const ndisLabel = isHomeCare ? 'Home Care ID:' : 'NDIS No:';
   const ndisVal = client?.aged_care_id || client?.my_aged_care_id || client?.ndis_number || shift?.my_aged_care_id || shift?.ndis_number;
-  const statusLabel = remittanceStatus || 'GENERATED';
+  const statusLabel = remittanceStatus === 'EMAILED' ? 'PAID & EMAILED' : remittanceStatus === 'READY_TO_SEND' ? 'READY TO SEND' : (remittanceStatus || 'GENERATED');
 
   return (
     <div className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4 md:p-6 overflow-hidden">
@@ -407,7 +410,7 @@ export default function RemittancePreviewModal({ remittanceId, remittanceNumber,
                     {payeePhone && <p>Tel: {payeePhone}</p>}
                   </div>
 
-                  {(clientName || showBusinessRegarding || invoiceReference || transactionReference) && (
+                  {(clientName || clientRefLabel || showBusinessRegarding || invoiceReference || transactionReference) && (
                     <div className="mt-3 pt-2.5 border-t border-zinc-200/70 space-y-1">
                       {clientName ? (
                         <div>
@@ -420,6 +423,13 @@ export default function RemittancePreviewModal({ remittanceId, remittanceNumber,
                               {ndisLabel} {ndisVal}
                             </div>
                           )}
+                        </div>
+                      ) : clientRefLabel ? (
+                        <div>
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                            Reference
+                          </div>
+                          <div className="font-semibold text-zinc-800">{clientRefLabel}</div>
                         </div>
                       ) : showBusinessRegarding ? (
                         <div>
@@ -489,7 +499,7 @@ export default function RemittancePreviewModal({ remittanceId, remittanceNumber,
                                 </span>
                               )}
                               <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-semibold tracking-wide uppercase border bg-zinc-100 text-zinc-600 border-zinc-200">
-                                {isHomeCare ? 'Home Care' : 'NDIS'}
+                                {isSupplierBill ? 'Supplier Bill' : isHomeCare ? 'Home Care' : 'NDIS'}
                               </span>
                               {itemGst > 0 && (
                                 <span className="inline-flex items-center text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded font-sans">

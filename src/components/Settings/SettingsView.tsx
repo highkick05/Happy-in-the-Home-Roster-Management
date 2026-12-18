@@ -172,6 +172,7 @@ export default function SettingsView() {
     bankAccountName: 'Happy in the Home',
     bankBsb: '086-554',
     bankAcc: '506627847',
+    nabApcaUserId: '',
     invoicingFrequency: 'Weekly',
     invoicingStartDay: 'Monday',
     payrunFrequency: 'Fortnightly',
@@ -1539,6 +1540,17 @@ export default function SettingsView() {
                 <div>
                   <label className="block text-xs font-medium text-[#8B949E] mb-2">Account Number</label>
                   <input type="text" value={settings.bankAcc} onChange={e => setSettings({...settings, bankAcc: e.target.value})} className="w-full bg-brand-navy border border-border-subtle rounded-md px-3 py-1.5 text-xs text-[#E6EDF3] outline-none focus:ring-1 focus:ring-brand-teal transition-colors placeholder-[#8B949E]" />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-medium text-[#8B949E] mb-1">NAB APCA / Direct Entry User ID (Optional — for .ABA Bulk Payment Files)</label>
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={settings.nabApcaUserId || ''}
+                    onChange={e => setSettings({...settings, nabApcaUserId: e.target.value.replace(/[^0-9]/g, '').slice(0, 6)})}
+                    placeholder="000000 (leave blank for standard NAB Internet Banking)"
+                    className="w-full bg-brand-navy border border-border-subtle rounded-md px-3 py-1.5 text-xs text-[#E6EDF3] outline-none focus:ring-1 focus:ring-brand-teal transition-colors placeholder-[#8B949E]"
+                  />
                 </div>
                 
                 <div className="col-span-2 border-b border-border-subtle pb-4 mt-6 mb-2">

@@ -761,6 +761,8 @@ function ManualInvoiceForm({ token, onGenerated, onClose }: { token: string | nu
 
 import QuotesView from './QuotesView';
 import RemittancesView from './RemittancesView';
+import BillsToPayView from './BillsToPayView';
+import PayBillModal from './PayBillModal';
 import CustomDatePicker from '../ui/CustomDatePicker';
 import CycleSelector from '../ui/CycleSelector';
 import { format } from 'date-fns';
@@ -820,7 +822,9 @@ export default function InvoicingView() {
   };
 
   const { token, user, settings } = useAuth();
-  const [tab, setTab] = useLocalStorage<'invoices' | 'quotes' | 'remittances'>('invoicing_tab', 'invoices');
+  const [tab, setTab] = useLocalStorage<'invoices' | 'quotes' | 'bills' | 'remittances'>('invoicing_tab', 'invoices');
+  const [showPayBillModal, setShowPayBillModal] = useState(false);
+  const [billsRefreshTrigger, setBillsRefreshTrigger] = useState(0);
   const [subTab, setSubTab] = useLocalStorage<'active' | 'sent' | 'paid'>('invoicing_sub_tab', 'active');
   const [invoices, setInvoices] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1801,7 +1805,21 @@ const totalAmount = filteredInvoices.reduce((acc, curr) => acc + Number(curr.amo
           </div>
         )
       )}
-      <div className="flex border-b border-white/[0.08] justify-between items-center">
+      <PayBillModal
+        isOpen={showPayBillModal}
+        onClose={() => setShowPayBillModal(false)}
+        token={token}
+        onSaved={(msg) => {
+          setBillsRefreshTrigger(n => n + 1);
+          setTab('bills');
+          if (msg) {
+            setToastMessage(msg);
+            setToastSubtext(null);
+            setToastLogs([]);
+          }
+        }}
+      />
+      <div className="flex border-b border-white/[0.08] justify-between items-center flex-wrap gap-2">
         <div className="flex space-x-6">
           <button 
             onClick={() => setTab('invoices')} 
@@ -1816,6 +1834,12 @@ const totalAmount = filteredInvoices.reduce((acc, curr) => acc + Number(curr.amo
             Quotes
           </button>
           <button 
+            onClick={() => setTab('bills')} 
+            className={`pb-2 border-b-2 font-medium text-[11px] transition-colors uppercase tracking-wider ${tab === 'bills' ? 'border-brand-teal text-white' : 'border-transparent text-zinc-500 hover:text-zinc-300'}`}
+          >
+            Bills to Pay
+          </button>
+          <button 
             onClick={() => setTab('remittances')} 
             className={`pb-2 border-b-2 font-medium text-[11px] transition-colors uppercase tracking-wider ${tab === 'remittances' ? 'border-brand-teal text-white' : 'border-transparent text-zinc-500 hover:text-zinc-300'}`}
           >
@@ -1823,6 +1847,14 @@ const totalAmount = filteredInvoices.reduce((acc, curr) => acc + Number(curr.amo
           </button>
         </div>
         <div className="flex flex-wrap items-center gap-2 mb-3">
+          <button
+            type="button"
+            onClick={() => setShowPayBillModal(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-brand-teal to-brand-green hover:opacity-95 text-white text-xs font-semibold rounded-lg shadow-sm transition-opacity cursor-pointer"
+          >
+            <DollarSign className="w-3.5 h-3.5" />
+            <span>Pay Bill</span>
+          </button>
           <div className="flex text-[10px] md:text-xs font-bold border border-border-subtle bg-brand-navy text-[#8B949E] px-2.5 py-1.5 rounded-lg items-center uppercase tracking-wider select-none">
             <CheckCircle className="w-3.5 h-3.5 mr-1.5 text-brand-teal shrink-0" />
             Auto-gen Active
@@ -1842,6 +1874,12 @@ const totalAmount = filteredInvoices.reduce((acc, curr) => acc + Number(curr.amo
 
       {tab === 'remittances' ? (
         <RemittancesView />
+      ) : tab === 'bills' ? (
+        <BillsToPayView
+          onOpenPayBill={() => setShowPayBillModal(true)}
+          onGoToRemittances={() => setTab('remittances')}
+          refreshTrigger={billsRefreshTrigger}
+        />
       ) : tab === 'quotes' ? (
         <QuotesView />
       ) : (

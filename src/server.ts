@@ -94,7 +94,14 @@ import {
   runXeroTabFailsafe,
   bulkVoidAwaitingPaymentInvoicesInXero,
   getProfitAndLossReport,
+  getXeroChartOfAccounts,
+  syncSupplierToXeroContact,
+  syncSuppliersFromXero,
+  createBillInXero,
+  checkBillsStatusInXero,
+  createBatchPaymentInXero,
 } from "./services/xeroService";
+import { generateAbaFile, inferBankCode } from "./utils/abaGenerator";
 import {
   initAwardRatesTable,
   parseAwardCsv,
@@ -470,7 +477,82 @@ async function startServer() {
           if (!remCols.some(c => c.name === 'custom_business_name')) {
             db.prepare("ALTER TABLE remittances ADD COLUMN custom_business_name TEXT").run();
           }
+          if (!remCols.some(c => c.name === 'supplier_id')) {
+            db.prepare("ALTER TABLE remittances ADD COLUMN supplier_id INTEGER").run();
+          }
+          if (!remCols.some(c => c.name === 'payee_email')) {
+            db.prepare("ALTER TABLE remittances ADD COLUMN payee_email TEXT").run();
+          }
+          if (!remCols.some(c => c.name === 'xero_bill_id')) {
+            db.prepare("ALTER TABLE remittances ADD COLUMN xero_bill_id TEXT").run();
+          }
+          if (!remCols.some(c => c.name === 'xero_payment_id')) {
+            db.prepare("ALTER TABLE remittances ADD COLUMN xero_payment_id TEXT").run();
+          }
+          if (!remCols.some(c => c.name === 'bill_id')) {
+            db.prepare("ALTER TABLE remittances ADD COLUMN bill_id INTEGER").run();
+          }
+          if (!remCols.some(c => c.name === 'client_reference')) {
+            db.prepare("ALTER TABLE remittances ADD COLUMN client_reference TEXT").run();
+          }
+          if (!remCols.some(c => c.name === 'emailed_at')) {
+            db.prepare("ALTER TABLE remittances ADD COLUMN emailed_at DATETIME").run();
+          }
+          if (!remCols.some(c => c.name === 'email_error')) {
+            db.prepare("ALTER TABLE remittances ADD COLUMN email_error TEXT").run();
+          }
         }
+
+        // Non-destructively upgrade contractors (Suppliers) table with Supplier/Xero/Bank/Auto-Remittance columns
+        const supCols = db.prepare("PRAGMA table_info(contractors)").all() as any[];
+        if (supCols.length > 0) {
+          const addSupCol = (name: string, def: string) => {
+            if (!supCols.some(c => c.name === name)) {
+              db.prepare(`ALTER TABLE contractors ADD COLUMN ${name} ${def}`).run();
+            }
+          };
+          addSupCol('abn', 'TEXT');
+          addSupCol('bank_name', 'TEXT');
+          addSupCol('bank_account_name', 'TEXT');
+          addSupCol('bank_bsb', 'TEXT');
+          addSupCol('bank_acc', 'TEXT');
+          addSupCol('default_expense_account_code', 'TEXT');
+          addSupCol('xero_contact_id', 'TEXT');
+          addSupCol('auto_send_remittance', 'INTEGER DEFAULT 0');
+        }
+
+        // Create supplier_bills table (strictly isolated from Client Budgets — client_reference is display-only text)
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS supplier_bills (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            supplier_id INTEGER NOT NULL,
+            bill_number TEXT NOT NULL,
+            reference TEXT,
+            client_reference TEXT,
+            issue_date TEXT NOT NULL,
+            due_date TEXT,
+            subtotal REAL NOT NULL DEFAULT 0,
+            gst_amount REAL NOT NULL DEFAULT 0,
+            total_amount REAL NOT NULL DEFAULT 0,
+            gst_mode TEXT NOT NULL DEFAULT '10% Incl',
+            account_code TEXT,
+            line_items_json TEXT,
+            attachment_path TEXT,
+            attachment_name TEXT,
+            status TEXT NOT NULL DEFAULT 'DRAFT',
+            xero_bill_id TEXT,
+            xero_status TEXT,
+            xero_synced_at DATETIME,
+            paid_at TEXT,
+            xero_payment_id TEXT,
+            payment_reference TEXT,
+            aba_exported_at DATETIME,
+            remittance_id INTEGER,
+            notes TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+          );
+        `);
         
         const invCols = db.prepare("PRAGMA table_info(invoices)").all();
         const hasAttachments = invCols.some((c: any) => c.name === 'attachments_json');
@@ -479,7 +561,7 @@ async function startServer() {
           console.log("Migrated invoices table to include attachments_json");
         }
       } catch(e) {
-        console.error("Failed to migrate invoices table:", e);
+        console.error("Failed to migrate invoices/remittances/suppliers tables:", e);
       }
 
       try {
@@ -17619,8 +17701,8 @@ app.get("/api/health", (req, res) => {
   );
 
   
-  // --- Contractors APIs ---
-  app.get("/api/contractors", authenticateToken, requireAdmin, (req, res) => {
+  // --- Suppliers (formerly Contractors) APIs ---
+  const handleGetSuppliers = (_req: any, res: any) => {
     try {
       const rows = db.prepare("SELECT * FROM contractors ORDER BY company_name COLLATE NOCASE ASC").all();
       res.json(rows);
@@ -17628,38 +17710,59 @@ app.get("/api/health", (req, res) => {
       logger.error(`API Error: ${e}`, { error: "Internal Server Error" });
       res.status(500).json({ error: "Internal Server Error" });
     }
-  });
+  };
 
-  app.post("/api/contractors", authenticateToken, requireAdmin, (req, res) => {
+  const handleCreateSupplier = (req: any, res: any) => {
     const {
       company_name,
       contact_name,
       email,
       phone,
       address,
-      contractor_type
+      contractor_type,
+      abn,
+      bank_name,
+      bank_account_name,
+      bank_bsb,
+      bank_acc,
+      default_expense_account_code,
+      auto_send_remittance,
     } = req.body;
+    if (!company_name || !String(company_name).trim()) {
+      return res.status(400).json({ error: "Company / Supplier name is required." });
+    }
     try {
       const stmt = db.prepare(`
-        INSERT INTO contractors (company_name, contact_name, email, phone, address, contractor_type)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO contractors (
+          company_name, contact_name, email, phone, address, contractor_type,
+          abn, bank_name, bank_account_name, bank_bsb, bank_acc,
+          default_expense_account_code, auto_send_remittance, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
       `);
       const info = stmt.run(
-        company_name,
-        contact_name || null,
-        email || null,
-        phone || null,
-        address || null,
-        contractor_type || 'Other'
+        String(company_name).trim(),
+        contact_name ? String(contact_name).trim() : null,
+        email ? String(email).trim() : null,
+        phone ? String(phone).trim() : null,
+        address ? String(address).trim() : null,
+        contractor_type ? String(contractor_type).trim() : 'Other',
+        abn ? String(abn).trim() : null,
+        bank_name ? String(bank_name).trim() : null,
+        bank_account_name ? String(bank_account_name).trim() : null,
+        bank_bsb ? String(bank_bsb).trim() : null,
+        bank_acc ? String(bank_acc).trim() : null,
+        default_expense_account_code ? String(default_expense_account_code).trim() : null,
+        auto_send_remittance ? 1 : 0
       );
       res.json({ id: info.lastInsertRowid });
     } catch (e: any) {
       logger.error(`API Error: ${e}`, { error: "Internal Server Error" });
       res.status(500).json({ error: "Internal Server Error" });
     }
-  });
+  };
 
-  app.put("/api/contractors/:id", authenticateToken, requireAdmin, (req, res) => {
+  const handleUpdateSupplier = (req: any, res: any) => {
     const { id } = req.params;
     const {
       company_name,
@@ -17667,8 +17770,18 @@ app.get("/api/health", (req, res) => {
       email,
       phone,
       address,
-      contractor_type
+      contractor_type,
+      abn,
+      bank_name,
+      bank_account_name,
+      bank_bsb,
+      bank_acc,
+      default_expense_account_code,
+      auto_send_remittance,
     } = req.body;
+    if (!company_name || !String(company_name).trim()) {
+      return res.status(400).json({ error: "Company / Supplier name is required." });
+    }
     try {
       const stmt = db.prepare(`
         UPDATE contractors SET
@@ -17677,16 +17790,30 @@ app.get("/api/health", (req, res) => {
           email = ?,
           phone = ?,
           address = ?,
-          contractor_type = ?
+          contractor_type = ?,
+          abn = ?,
+          bank_name = ?,
+          bank_account_name = ?,
+          bank_bsb = ?,
+          bank_acc = ?,
+          default_expense_account_code = ?,
+          auto_send_remittance = ?
         WHERE id = ?
       `);
       stmt.run(
-        company_name,
-        contact_name || null,
-        email || null,
-        phone || null,
-        address || null,
-        contractor_type || 'Other',
+        String(company_name).trim(),
+        contact_name ? String(contact_name).trim() : null,
+        email ? String(email).trim() : null,
+        phone ? String(phone).trim() : null,
+        address ? String(address).trim() : null,
+        contractor_type ? String(contractor_type).trim() : 'Other',
+        abn ? String(abn).trim() : null,
+        bank_name ? String(bank_name).trim() : null,
+        bank_account_name ? String(bank_account_name).trim() : null,
+        bank_bsb ? String(bank_bsb).trim() : null,
+        bank_acc ? String(bank_acc).trim() : null,
+        default_expense_account_code ? String(default_expense_account_code).trim() : null,
+        auto_send_remittance ? 1 : 0,
         id
       );
       res.json({ success: true });
@@ -17694,11 +17821,9 @@ app.get("/api/health", (req, res) => {
       logger.error(`API Error: ${e}`, { error: "Internal Server Error" });
       res.status(500).json({ error: "Internal Server Error" });
     }
-  });
+  };
 
-
-  
-  app.put("/api/contractors/:id/status", authenticateToken, requireAdmin, (req, res) => {
+  const handleUpdateSupplierStatus = (req: any, res: any) => {
     const { id } = req.params;
     const { status } = req.body;
     try {
@@ -17707,6 +17832,71 @@ app.get("/api/health", (req, res) => {
     } catch (e: any) {
       logger.error(`API Error: ${e}`, { error: "Internal Server Error" });
       res.status(500).json({ error: "Internal Server Error" });
+    }
+  };
+
+  // Expose both /api/suppliers* and backward-compatible /api/contractors*
+  app.get("/api/contractors", authenticateToken, requireAdmin, handleGetSuppliers);
+  app.post("/api/contractors", authenticateToken, requireAdmin, handleCreateSupplier);
+  app.put("/api/contractors/:id", authenticateToken, requireAdmin, handleUpdateSupplier);
+  app.put("/api/contractors/:id/status", authenticateToken, requireAdmin, handleUpdateSupplierStatus);
+
+  app.get("/api/suppliers", authenticateToken, requireAdmin, handleGetSuppliers);
+  app.post("/api/suppliers", authenticateToken, requireAdmin, handleCreateSupplier);
+  app.put("/api/suppliers/:id", authenticateToken, requireAdmin, handleUpdateSupplier);
+  app.put("/api/suppliers/:id/status", authenticateToken, requireAdmin, handleUpdateSupplierStatus);
+
+  app.put("/api/suppliers/:id/auto-remittance", authenticateToken, requireAdmin, (req: any, res: any) => {
+    const { id } = req.params;
+    const enabled = req.body?.auto_send_remittance ? 1 : 0;
+    try {
+      const sup = db.prepare("SELECT id, email FROM contractors WHERE id = ?").get(id) as any;
+      if (!sup) return res.status(404).json({ error: "Supplier not found." });
+      if (enabled === 1 && (!sup.email || !String(sup.email).includes("@"))) {
+        return res.status(400).json({ error: "Please save a valid email address on this supplier before enabling Auto-Send Remittance." });
+      }
+      db.prepare("UPDATE contractors SET auto_send_remittance = ? WHERE id = ?").run(enabled, id);
+      res.json({ success: true, auto_send_remittance: enabled });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Failed to update auto-remittance toggle." });
+    }
+  });
+
+  app.post("/api/suppliers/:id/sync-xero", authenticateToken, requireAdmin, async (req: any, res: any) => {
+    try {
+      const sup = db.prepare("SELECT * FROM contractors WHERE id = ?").get(req.params.id) as any;
+      if (!sup) return res.status(404).json({ error: "Supplier not found." });
+      const result = await syncSupplierToXeroContact(db, sup);
+      if (!result.success) {
+        return res.status(400).json({ error: result.error || "Failed to sync supplier to Xero." });
+      }
+      res.json(result);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Failed to sync supplier to Xero." });
+    }
+  });
+
+  app.post("/api/xero/suppliers/sync", authenticateToken, requireAdmin, async (_req: any, res: any) => {
+    try {
+      const result = await syncSuppliersFromXero(db);
+      if (!result.success) {
+        return res.status(400).json({ error: result.error || "Failed to sync suppliers from Xero." });
+      }
+      res.json(result);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Failed to sync suppliers from Xero." });
+    }
+  });
+
+  app.get("/api/xero/accounts", authenticateToken, requireAdmin, async (_req: any, res: any) => {
+    try {
+      const result = await getXeroChartOfAccounts(db);
+      if (!result.success) {
+        return res.status(400).json({ error: result.error || "Failed to load Xero Chart of Accounts." });
+      }
+      res.json(result);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Failed to load Xero Chart of Accounts." });
     }
   });
 
@@ -29823,10 +30013,14 @@ app.get("/api/health", (req, res) => {
                c.first_name as client_first_name, 
                c.last_name as client_last_name,
                s.first_name as staff_first_name,
-               s.last_name as staff_last_name
+               s.last_name as staff_last_name,
+               sup.company_name as supplier_company_name,
+               sup.email as supplier_email,
+               sup.auto_send_remittance as supplier_auto_send_remittance
         FROM remittances r
         LEFT JOIN clients c ON r.client_id = c.id
         LEFT JOIN users s ON r.staff_id = s.id
+        LEFT JOIN contractors sup ON r.supplier_id = sup.id
         ORDER BY r.created_at DESC
       `;
       const remittances = db.prepare(query).all() as any[];
@@ -29962,13 +30156,28 @@ app.get("/api/health", (req, res) => {
       ? (db.prepare("SELECT * FROM clients WHERE id = ?").get(rem.client_id) as any)
       : null;
 
-    const fallbackPayee = rem.custom_payee_name || rem.custom_business_name || "Contractor";
+    const fallbackPayee = rem.custom_payee_name || rem.custom_business_name || "Supplier";
     let contractor: any = {
       first_name: fallbackPayee,
       last_name: "",
       custom_payee_name: fallbackPayee,
+      email: rem.payee_email || "",
     };
-    if (rem.staff_id) {
+    let isSupplierBill = false;
+    if (rem.supplier_id) {
+      const dbSup = db.prepare("SELECT * FROM contractors WHERE id = ?").get(rem.supplier_id) as any;
+      if (dbSup) {
+        isSupplierBill = true;
+        contractor = {
+          first_name: dbSup.company_name,
+          last_name: "",
+          custom_payee_name: dbSup.company_name,
+          email: rem.payee_email || dbSup.email || "",
+          phone: dbSup.phone || "",
+          abn: dbSup.abn || "",
+        };
+      }
+    } else if (rem.staff_id) {
       const dbStaff = db.prepare("SELECT * FROM users WHERE id = ?").get(rem.staff_id) as any;
       if (dbStaff) contractor = dbStaff;
     }
@@ -30129,6 +30338,10 @@ app.get("/api/health", (req, res) => {
       totalAmount,
       client,
       customBusinessName: rem.custom_business_name || "",
+      clientReference: rem.client_reference || "",
+      isSupplierBill,
+      payeeEmail: rem.payee_email || contractor?.email || "",
+      emailedAt: rem.emailed_at || null,
       contractor,
       invoiceReference: rem.invoice_reference || "",
       transactionReference: rem.transaction_reference || "",
@@ -32507,6 +32720,8 @@ app.post(
       contractor,
       client,
       customBusinessName,
+      clientReference,
+      isSupplierBill,
       invoiceReference,
       transactionReference,
     } = data;
@@ -32764,7 +32979,8 @@ app.post(
       shift?.my_aged_care_id ||
       shift?.ndis_number;
 
-    if (clientName || showBusinessRegarding || invoiceReference || transactionReference) {
+    const clientRefLabel = String(clientReference || "").trim();
+    if (clientName || clientRefLabel || showBusinessRegarding || invoiceReference || transactionReference) {
       colRightY += 3;
       doc
         .strokeColor("#E5E7EB")
@@ -32795,6 +33011,19 @@ app.post(
             .text(`${ndisLabel} ${ndisVal}`, 330, colRightY);
           colRightY += 12;
         }
+      } else if (clientRefLabel) {
+        doc
+          .fillColor("#9CA3AF")
+          .font("Helvetica-Bold")
+          .fontSize(6.5)
+          .text("REFERENCE", 330, colRightY);
+        colRightY += 9;
+        doc
+          .fillColor("#111827")
+          .font("Helvetica-Bold")
+          .fontSize(8.5)
+          .text(clientRefLabel, 330, colRightY);
+        colRightY += 11;
       } else if (showBusinessRegarding) {
         doc
           .fillColor("#9CA3AF")
@@ -32914,7 +33143,7 @@ app.post(
         badgeX += codeW + 4;
       }
 
-      const typeText = isHomeCare ? "Home Care" : "NDIS";
+      const typeText = isSupplierBill ? "Supplier Bill" : isHomeCare ? "Home Care" : "NDIS";
       doc.font("Helvetica-Bold").fontSize(7);
       const typeW = doc.widthOfString(typeText) + 8;
       doc
@@ -33177,6 +33406,904 @@ app.post(
 
     renderPageFooter();
   };
+
+  // ============================================================================
+  // SUPPLIER BILLS (PAY BILL -> XERO -> AUTO MOVE TO REMITTANCES + EMAIL + ABA)
+  // STRICTLY ISOLATED FROM CLIENT BUDGETS (client_reference is plain text only)
+  // ============================================================================
+
+  const billAttachmentUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 15 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+      const allowed = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+      if (allowed.has(file.mimetype)) cb(null, true);
+      else cb(new Error('Only PDF or image attachments are supported for supplier bills.'));
+    },
+  });
+
+  const escapeHtmlSafe = (str: string) =>
+    String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const generateRemittancePdfBuffer = async (remittanceId: number | string): Promise<{ buffer: Buffer; data: any; filename: string }> => {
+    const data = getRemittanceData(remittanceId);
+    if (!data) throw new Error(`Remittance #${remittanceId} not found.`);
+    const buffer = await new Promise<Buffer>((resolve, reject) => {
+      const doc = new PDFDocument({ margin: 50 });
+      const chunks: Buffer[] = [];
+      doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+      buildRemittancePdf(doc, data);
+      doc.end();
+    });
+    const safeFileNum = String(data.invoiceNum || `REM-${remittanceId}`).replace(/[^A-Za-z0-9._-]/g, '_');
+    return { buffer, data, filename: `${safeFileNum}.pdf` };
+  };
+
+  const emailRemittanceById = async (
+    remittanceId: number | string,
+    overrideEmail?: string
+  ): Promise<{ success: boolean; sentTo?: string; error?: string }> => {
+    const rem = db.prepare(`
+      SELECT r.*, sup.company_name as supplier_company_name, sup.email as supplier_email
+      FROM remittances r
+      LEFT JOIN contractors sup ON r.supplier_id = sup.id
+      WHERE r.id = ?
+    `).get(remittanceId) as any;
+
+    if (!rem) return { success: false, error: 'Remittance record not found.' };
+
+    const targetEmail = String(overrideEmail || rem.payee_email || rem.supplier_email || '').trim();
+    if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+      return { success: false, error: 'A valid recipient email address is required.' };
+    }
+
+    try {
+      const { buffer: pdfBuffer, data, filename } = await generateRemittancePdfBuffer(remittanceId);
+      const settingsMap = data.settingsMap || {};
+      const smtp = getSmtpSettings('invoices');
+      if (!smtp.user || !smtp.pass) {
+        throw new Error('Invoices SMTP credentials are not configured in Settings > Email.');
+      }
+
+      const businessName = settingsMap.businessName || 'Happy in the Home';
+      const payeeName = rem.supplier_company_name || rem.custom_payee_name || rem.custom_business_name || 'Supplier';
+      const totalFormatted = Number(data.totalAmount ?? rem.amount ?? 0).toFixed(2);
+      const invRef = rem.invoice_reference || '';
+      const txRef = rem.transaction_reference || '';
+      const clientRef = rem.client_reference || '';
+
+      const defaultSig = `<p style="margin-top:16px;font-size:13px;color:#555;">Kind regards,<br/><strong>${escapeHtmlSafe(businessName)}</strong></p>`;
+      const emailSignature = settingsMap.invoiceEmailSignature || defaultSig;
+
+      const subject = `Remittance Advice ${data.invoiceNum}${invRef ? ` (Invoice ${invRef})` : ''} - ${businessName}`;
+      const htmlBody = `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #1f2937; font-size: 14px; line-height: 1.6;">
+          <p>Hi ${escapeHtmlSafe(payeeName)},</p>
+          <p>Please find attached your Remittance Advice confirming payment of <strong>$${escapeHtmlSafe(totalFormatted)} AUD</strong>.</p>
+          <table style="border-collapse: collapse; margin: 14px 0; font-size: 13px;">
+            <tr><td style="padding: 4px 14px 4px 0; color: #6b7280;">Remittance No:</td><td style="padding: 4px 0; font-weight: 600;">${escapeHtmlSafe(data.invoiceNum)}</td></tr>
+            <tr><td style="padding: 4px 14px 4px 0; color: #6b7280;">Payment Date:</td><td style="padding: 4px 0; font-weight: 600;">${escapeHtmlSafe(data.invoiceDate)}</td></tr>
+            ${invRef ? `<tr><td style="padding: 4px 14px 4px 0; color: #6b7280;">Supplier Invoice:</td><td style="padding: 4px 0; font-weight: 600;">${escapeHtmlSafe(invRef)}</td></tr>` : ''}
+            ${txRef ? `<tr><td style="padding: 4px 14px 4px 0; color: #6b7280;">Payment Reference:</td><td style="padding: 4px 0; font-weight: 600;">${escapeHtmlSafe(txRef)}</td></tr>` : ''}
+            ${clientRef ? `<tr><td style="padding: 4px 14px 4px 0; color: #6b7280;">Reference:</td><td style="padding: 4px 0; font-weight: 600;">${escapeHtmlSafe(clientRef)}</td></tr>` : ''}
+            <tr><td style="padding: 4px 14px 4px 0; color: #6b7280;">Total Paid:</td><td style="padding: 4px 0; font-weight: 700; color: #0f766e;">$${escapeHtmlSafe(totalFormatted)} AUD</td></tr>
+          </table>
+          <p>Please let us know if you have any questions regarding this payment.</p>
+          <div style="margin-top: 20px;">${emailSignature}</div>
+        </div>
+      `;
+
+      const transporter = getTransporter('invoices');
+      await transporter.sendMail({
+        from: `"${businessName}" <${smtp.fromInvoices}>`,
+        to: targetEmail,
+        subject,
+        html: htmlBody,
+        attachments: [
+          {
+            filename,
+            content: pdfBuffer,
+            contentType: 'application/pdf',
+          },
+        ],
+      });
+
+      db.prepare(`
+        UPDATE remittances
+        SET status = 'EMAILED',
+            payee_email = ?,
+            emailed_at = CURRENT_TIMESTAMP,
+            email_error = NULL
+        WHERE id = ?
+      `).run(targetEmail, remittanceId);
+
+      return { success: true, sentTo: targetEmail };
+    } catch (e: any) {
+      const errMsg = e?.message || 'Failed to email remittance advice.';
+      try {
+        db.prepare(`UPDATE remittances SET email_error = ? WHERE id = ?`).run(errMsg, remittanceId);
+      } catch {}
+      return { success: false, error: errMsg };
+    }
+  };
+
+  /**
+   * Moves a paid Supplier Bill out of the active "Bills to Pay" list and into "Remittances":
+   * 1. Marks supplier_bills.status = 'PAID'
+   * 2. Creates the remittance record (with client_id = NULL — 0% client budget linkage!)
+   * 3. Saves the branded Remittance Advice PDF to /uploads/Suppliers/Remittances + files table
+   * 4. If Supplier has auto_send_remittance = 1 & valid email -> emails PDF automatically;
+   *    otherwise sets status = 'READY_TO_SEND' for manual 1-click sending in Remittances tab.
+   */
+  const finalizePaidBillToRemittance = async (
+    billId: number,
+    paymentInfo: {
+      paidDate?: string;
+      xeroPaymentId?: string;
+      paymentReference?: string;
+      uploadedByUserId?: number;
+    }
+  ): Promise<{
+    remittanceId: number;
+    remittanceNumber: string;
+    autoEmailed: boolean;
+    emailedTo?: string;
+    emailError?: string;
+  }> => {
+    const bill = db.prepare(`
+      SELECT b.*, s.company_name as supplier_name, s.email as supplier_email,
+             s.auto_send_remittance as supplier_auto_send
+      FROM supplier_bills b
+      LEFT JOIN contractors s ON b.supplier_id = s.id
+      WHERE b.id = ?
+    `).get(billId) as any;
+
+    if (!bill) throw new Error(`Supplier bill #${billId} not found.`);
+
+    // Idempotency guard: if already moved to a remittance, return existing record
+    if (bill.remittance_id) {
+      const existingRem = db.prepare('SELECT id, remittance_number, status, payee_email, email_error FROM remittances WHERE id = ?').get(bill.remittance_id) as any;
+      if (existingRem) {
+        return {
+          remittanceId: existingRem.id,
+          remittanceNumber: existingRem.remittance_number,
+          autoEmailed: existingRem.status === 'EMAILED',
+          emailedTo: existingRem.payee_email || undefined,
+          emailError: existingRem.email_error || undefined,
+        };
+      }
+    }
+
+    const paidDate = (paymentInfo.paidDate || new Date().toISOString().split('T')[0]).slice(0, 10);
+    const yyyymmdd = paidDate.replace(/-/g, '');
+    const remNumber = `REM-${yyyymmdd}-${String(bill.id).padStart(4, '0')}`;
+
+    let rawItems: any[] = [];
+    try {
+      rawItems = bill.line_items_json ? JSON.parse(bill.line_items_json) : [];
+    } catch {
+      rawItems = [];
+    }
+
+    const remServices = (Array.isArray(rawItems) && rawItems.length > 0
+      ? rawItems
+      : [{ description: bill.notes || `Supplier Bill ${bill.bill_number}`, quantity: 1, unitAmount: Number(bill.total_amount || 0), gstType: bill.gst_mode || 'GST Free' }]
+    ).map((li: any) => ({
+      isCustom: true,
+      date: bill.issue_date || paidDate,
+      name: li.description || 'Supplier Bill Item',
+      serviceName: li.description || 'Supplier Bill Item',
+      customName: li.description || 'Supplier Bill Item',
+      unit: li.unit || 'Each',
+      qty: Number(li.quantity || 1),
+      rate: Number(li.unitAmount || 0),
+      gstType: li.gstType || bill.gst_mode || 'GST Free',
+      code: li.accountCode || bill.account_code || 'N/A',
+    }));
+
+    const activitySummary = remServices.map((s: any) => s.name).filter(Boolean).join(', ').slice(0, 250) || `Bill ${bill.bill_number}`;
+    const supplierName = bill.supplier_name || 'Supplier';
+    const supplierEmail = String(bill.supplier_email || '').trim() || null;
+    const txRef = paymentInfo.paymentReference || bill.payment_reference || bill.reference || (bill.xero_bill_id ? 'Xero Payment' : 'EFT Payment');
+
+    // Insert into remittances with client_id = NULL (strictly zero linkage to Client Budgets!)
+    const insertInfo = db.prepare(`
+      INSERT INTO remittances (
+        remittance_number, client_id, provider_id, staff_id,
+        supplier_id, custom_payee_name, custom_business_name,
+        payee_email, client_reference, amount, status,
+        created_at, services_json, invoice_reference,
+        transaction_reference, activity_name,
+        xero_bill_id, xero_payment_id, bill_id
+      ) VALUES (?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, 'READY_TO_SEND', ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      remNumber,
+      bill.supplier_id,
+      supplierName,
+      supplierName,
+      supplierEmail,
+      bill.client_reference ? String(bill.client_reference).trim() : null,
+      Number(bill.total_amount || 0),
+      `${paidDate} 12:00:00`,
+      JSON.stringify(remServices),
+      bill.bill_number,
+      txRef,
+      activitySummary,
+      bill.xero_bill_id || null,
+      paymentInfo.xeroPaymentId || null,
+      bill.id
+    );
+
+    const remittanceId = Number(insertInfo.lastInsertRowid);
+
+    // Generate & save branded Remittance Advice PDF under /uploads/Suppliers/Remittances
+    try {
+      const { buffer: pdfBuffer, filename } = await generateRemittancePdfBuffer(remittanceId);
+      const remDir = path.resolve(UPLOADS_DIR, 'Suppliers', 'Remittances');
+      if (!remDir.startsWith(UPLOADS_DIR + path.sep)) {
+        throw new Error('Invalid remittance upload directory');
+      }
+      if (!fs.existsSync(remDir)) {
+        fs.mkdirSync(remDir, { recursive: true });
+      }
+      const absPdfPath = path.resolve(remDir, filename);
+      if (absPdfPath.startsWith(remDir + path.sep)) {
+        fs.writeFileSync(absPdfPath, pdfBuffer);
+        const relFilePath = path.join('Suppliers', 'Remittances', filename);
+        db.prepare('UPDATE remittances SET file_path = ? WHERE id = ?').run(relFilePath, remittanceId);
+
+        // Track in files table strictly matching protected architecture
+        const folderPath = 'Suppliers/Remittances';
+        const existingFile = db.prepare('SELECT id FROM files WHERE system_name = ? AND folder_path = ?').get(filename, folderPath) as any;
+        if (!existingFile) {
+          db.prepare('INSERT INTO files (original_name, system_name, size, folder_path, uploaded_by) VALUES (?, ?, ?, ?, ?)').run(
+            filename,
+            filename,
+            pdfBuffer.length,
+            folderPath,
+            paymentInfo.uploadedByUserId || 1
+          );
+        } else {
+          db.prepare('UPDATE files SET size = ? WHERE id = ?').run(pdfBuffer.length, existingFile.id);
+        }
+      }
+    } catch (pdfErr: any) {
+      console.error(`[BILLS] Failed saving Remittance PDF for ${remNumber}:`, pdfErr.message);
+    }
+
+    // Mark supplier bill PAID and linked to the newly created Remittance (moves it out of active Bills to Pay)
+    db.prepare(`
+      UPDATE supplier_bills
+      SET status = 'PAID',
+          xero_status = 'PAID',
+          paid_at = ?,
+          xero_payment_id = COALESCE(?, xero_payment_id),
+          payment_reference = COALESCE(?, payment_reference),
+          remittance_id = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(paidDate, paymentInfo.xeroPaymentId || null, txRef, remittanceId, bill.id);
+
+    // Check per-supplier Auto-Send Remittance toggle
+    let autoEmailed = false;
+    let emailedTo: string | undefined;
+    let emailError: string | undefined;
+
+    if (Number(bill.supplier_auto_send) === 1 && supplierEmail) {
+      const emailRes = await emailRemittanceById(remittanceId, supplierEmail);
+      if (emailRes.success) {
+        autoEmailed = true;
+        emailedTo = emailRes.sentTo;
+      } else {
+        emailError = emailRes.error;
+      }
+    }
+
+    return {
+      remittanceId,
+      remittanceNumber: remNumber,
+      autoEmailed,
+      emailedTo,
+      emailError,
+    };
+  };
+
+  let isSyncingXeroBills = false;
+  const syncOpenBillsWithXero = async (triggeredByUserId?: number): Promise<{
+    success: boolean;
+    checked: number;
+    newlyPaid: number;
+    autoEmailed: number;
+    readyToSend: number;
+    voided: number;
+    details: Array<{
+      billId: number;
+      billNumber: string;
+      supplierName: string;
+      remittanceNumber?: string;
+      autoEmailed?: boolean;
+      emailError?: string;
+    }>;
+    error?: string;
+  }> => {
+    if (isSyncingXeroBills) {
+      return { success: true, checked: 0, newlyPaid: 0, autoEmailed: 0, readyToSend: 0, voided: 0, details: [] };
+    }
+
+    const openBills = db.prepare(`
+      SELECT b.id, b.bill_number, b.xero_bill_id, s.company_name as supplier_name
+      FROM supplier_bills b
+      LEFT JOIN contractors s ON b.supplier_id = s.id
+      WHERE b.status IN ('SENT_TO_XERO', 'ABA_EXPORTED')
+        AND b.xero_bill_id IS NOT NULL
+        AND b.xero_bill_id != ''
+    `).all() as any[];
+
+    if (openBills.length === 0) {
+      return { success: true, checked: 0, newlyPaid: 0, autoEmailed: 0, readyToSend: 0, voided: 0, details: [] };
+    }
+
+    isSyncingXeroBills = true;
+    try {
+      const xeroRes = await checkBillsStatusInXero(db, openBills.map((b) => b.xero_bill_id));
+      if (!xeroRes.success) {
+        return {
+          success: false,
+          checked: openBills.length,
+          newlyPaid: 0,
+          autoEmailed: 0,
+          readyToSend: 0,
+          voided: 0,
+          details: [],
+          error: xeroRes.error,
+        };
+      }
+
+      let newlyPaid = 0;
+      let autoEmailed = 0;
+      let readyToSend = 0;
+      let voided = 0;
+      const details: any[] = [];
+
+      for (const bill of openBills) {
+        const xInfo = xeroRes.statuses[bill.xero_bill_id];
+        if (!xInfo) continue;
+
+        if (xInfo.status === 'PAID') {
+          const fin = await finalizePaidBillToRemittance(bill.id, {
+            paidDate: xInfo.paidDate,
+            xeroPaymentId: xInfo.paymentId,
+            paymentReference: xInfo.paymentReference,
+            uploadedByUserId: triggeredByUserId,
+          });
+          newlyPaid += 1;
+          if (fin.autoEmailed) autoEmailed += 1;
+          else readyToSend += 1;
+
+          details.push({
+            billId: bill.id,
+            billNumber: bill.bill_number,
+            supplierName: bill.supplier_name || 'Supplier',
+            remittanceNumber: fin.remittanceNumber,
+            autoEmailed: fin.autoEmailed,
+            emailError: fin.emailError,
+          });
+        } else if (xInfo.status === 'VOIDED' || xInfo.status === 'DELETED') {
+          db.prepare(`
+            UPDATE supplier_bills
+            SET status = 'VOIDED', xero_status = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `).run(xInfo.status, bill.id);
+          voided += 1;
+        }
+      }
+
+      return {
+        success: true,
+        checked: openBills.length,
+        newlyPaid,
+        autoEmailed,
+        readyToSend,
+        voided,
+        details,
+      };
+    } catch (e: any) {
+      return {
+        success: false,
+        checked: openBills.length,
+        newlyPaid: 0,
+        autoEmailed: 0,
+        readyToSend: 0,
+        voided: 0,
+        details: [],
+        error: e.message || 'Error syncing bills with Xero.',
+      };
+    } finally {
+      isSyncingXeroBills = false;
+    }
+  };
+
+  // Manual Send / Resend Remittance PDF email endpoint
+  app.post("/api/remittances/:id/email", authenticateToken, requireAdmin, async (req: any, res: any) => {
+    try {
+      const overrideEmail = req.body?.email ? String(req.body.email).trim() : undefined;
+      const result = await emailRemittanceById(req.params.id, overrideEmail);
+      if (!result.success) {
+        return res.status(400).json({ error: result.error || 'Failed to email remittance advice.' });
+      }
+      res.json(result);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || 'Failed to email remittance advice.' });
+    }
+  });
+
+  // List active Supplier Bills (by default excludes PAID & VOIDED because paid bills move to Remittances tab)
+  app.get("/api/bills", authenticateToken, requireAdmin, (req: any, res: any) => {
+    try {
+      const includePaid = req.query.includePaid === 'true';
+      const whereClause = includePaid ? '' : `WHERE b.status NOT IN ('PAID', 'VOIDED')`;
+      const rows = db.prepare(`
+        SELECT b.*,
+               s.company_name as supplier_name,
+               s.email as supplier_email,
+               s.phone as supplier_phone,
+               s.abn as supplier_abn,
+               s.bank_account_name as supplier_bank_account_name,
+               s.bank_bsb as supplier_bank_bsb,
+               s.bank_acc as supplier_bank_acc,
+               s.auto_send_remittance as supplier_auto_send_remittance,
+               s.xero_contact_id as supplier_xero_contact_id,
+               r.remittance_number as remittance_number,
+               r.status as remittance_status
+        FROM supplier_bills b
+        LEFT JOIN contractors s ON b.supplier_id = s.id
+        LEFT JOIN remittances r ON b.remittance_id = r.id
+        ${whereClause}
+        ORDER BY b.created_at DESC
+      `).all();
+      res.json(rows);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || 'Failed to load supplier bills.' });
+    }
+  });
+
+  // Create Supplier Bill (optionally push straight to Xero as Awaiting Payment)
+  app.post(
+    "/api/bills",
+    authenticateToken,
+    requireAdmin,
+    billAttachmentUpload.single("attachment"),
+    async (req: any, res: any) => {
+      try {
+        const supplierId = Number(req.body?.supplier_id);
+        const billNumber = String(req.body?.bill_number || '').trim();
+        const issueDate = String(req.body?.issue_date || new Date().toISOString().split('T')[0]).trim();
+        const dueDate = String(req.body?.due_date || issueDate).trim();
+        const reference = req.body?.reference ? String(req.body.reference).trim() : null;
+        // Plain-text display label ONLY — zero link to Client Budgets
+        const clientReference = req.body?.client_reference ? String(req.body.client_reference).trim() : null;
+        const gstMode = String(req.body?.gst_mode || '10% Incl').trim();
+        const accountCode = req.body?.account_code ? String(req.body.account_code).trim() : null;
+        const notes = req.body?.notes ? String(req.body.notes).trim() : null;
+        const sendToXeroNow = req.body?.send_to_xero === 'true' || req.body?.send_to_xero === true;
+
+        if (!supplierId || isNaN(supplierId)) {
+          return res.status(400).json({ error: 'Please select a Supplier.' });
+        }
+        if (!billNumber) {
+          return res.status(400).json({ error: 'Supplier Invoice / Bill Number is required.' });
+        }
+
+        const supplier = db.prepare('SELECT * FROM contractors WHERE id = ?').get(supplierId) as any;
+        if (!supplier) {
+          return res.status(404).json({ error: 'Selected supplier was not found.' });
+        }
+
+        let lineItems: any[] = [];
+        try {
+          lineItems = typeof req.body?.line_items === 'string'
+            ? JSON.parse(req.body.line_items)
+            : Array.isArray(req.body?.line_items)
+              ? req.body.line_items
+              : [];
+        } catch {
+          lineItems = [];
+        }
+
+        if (lineItems.length === 0) {
+          return res.status(400).json({ error: 'Please add at least one line item.' });
+        }
+
+        let subtotal = 0;
+        let gstAmount = 0;
+        const cleanedItems = lineItems.map((item: any) => {
+          const qty = Math.max(0.01, Number(item.quantity || 1));
+          const unitAmt = Math.max(0, Number(item.unitAmount || 0));
+          const rawLine = Math.round(qty * unitAmt * 100) / 100;
+          const itemGstType = item.gstType || gstMode;
+          let itemGst = 0;
+          let netAmt = rawLine;
+          if (itemGstType === '10% Incl') {
+            itemGst = Math.round((rawLine / 11) * 100) / 100;
+            netAmt = Math.round((rawLine - itemGst) * 100) / 100;
+          } else if (itemGstType === '10%') {
+            itemGst = Math.round(rawLine * 0.1 * 100) / 100;
+            netAmt = rawLine;
+          }
+          subtotal = Math.round((subtotal + netAmt) * 100) / 100;
+          gstAmount = Math.round((gstAmount + itemGst) * 100) / 100;
+          return {
+            description: String(item.description || 'Supplier Item').trim(),
+            quantity: qty,
+            unitAmount: unitAmt,
+            accountCode: String(item.accountCode || accountCode || supplier.default_expense_account_code || '400').trim(),
+            gstType: itemGstType,
+          };
+        });
+        const totalAmount = Math.round((subtotal + gstAmount) * 100) / 100;
+
+        // Optional safe attachment save under /uploads/Suppliers/Bills
+        let savedRelPath: string | null = null;
+        let savedFileName: string | null = null;
+        let attachmentBuffer: Buffer | null = null;
+
+        if (req.file && req.file.buffer) {
+          attachmentBuffer = req.file.buffer;
+          const ext = path.extname(req.file.originalname || '.pdf').toLowerCase() || '.pdf';
+          const safeBase = `${billNumber.replace(/[^A-Za-z0-9._-]/g, '_')}-${Date.now()}${ext}`;
+          const billsDir = path.resolve(UPLOADS_DIR, 'Suppliers', 'Bills');
+          if (!billsDir.startsWith(UPLOADS_DIR + path.sep)) {
+            return res.status(400).json({ error: 'Invalid upload directory.' });
+          }
+          if (!fs.existsSync(billsDir)) {
+            fs.mkdirSync(billsDir, { recursive: true });
+          }
+          const absPath = path.resolve(billsDir, safeBase);
+          if (!absPath.startsWith(billsDir + path.sep)) {
+            return res.status(400).json({ error: 'Invalid attachment filename.' });
+          }
+          fs.writeFileSync(absPath, req.file.buffer);
+          savedRelPath = path.join('Suppliers', 'Bills', safeBase);
+          savedFileName = req.file.originalname || safeBase;
+
+          db.prepare('INSERT INTO files (original_name, system_name, size, folder_path, uploaded_by) VALUES (?, ?, ?, ?, ?)').run(
+            savedFileName,
+            safeBase,
+            req.file.size || req.file.buffer.length,
+            'Suppliers/Bills',
+            req.user?.userId || 1
+          );
+        }
+
+        const insertRes = db.prepare(`
+          INSERT INTO supplier_bills (
+            supplier_id, bill_number, reference, client_reference,
+            issue_date, due_date, subtotal, gst_amount, total_amount,
+            gst_mode, account_code, line_items_json,
+            attachment_path, attachment_name, status, notes
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?)
+        `).run(
+          supplierId,
+          billNumber,
+          reference,
+          clientReference,
+          issueDate,
+          dueDate,
+          subtotal,
+          gstAmount,
+          totalAmount,
+          gstMode,
+          accountCode || supplier.default_expense_account_code || '400',
+          JSON.stringify(cleanedItems),
+          savedRelPath,
+          savedFileName,
+          notes
+        );
+
+        const billId = Number(insertRes.lastInsertRowid);
+        let xeroResult: any = null;
+
+        if (sendToXeroNow) {
+          xeroResult = await createBillInXero(
+            db,
+            {
+              id: billId,
+              bill_number: billNumber,
+              reference: reference || undefined,
+              client_reference: clientReference || undefined,
+              issue_date: issueDate,
+              due_date: dueDate,
+              gst_mode: gstMode,
+              account_code: accountCode || supplier.default_expense_account_code || '400',
+              line_items: cleanedItems,
+              attachmentBuffer,
+              attachmentFilename: savedFileName || undefined,
+            },
+            supplier
+          );
+
+          if (xeroResult.success && xeroResult.xeroBillId) {
+            db.prepare(`
+              UPDATE supplier_bills
+              SET status = 'SENT_TO_XERO',
+                  xero_bill_id = ?,
+                  xero_status = ?,
+                  xero_synced_at = CURRENT_TIMESTAMP,
+                  updated_at = CURRENT_TIMESTAMP
+              WHERE id = ?
+            `).run(xeroResult.xeroBillId, xeroResult.xeroStatus || 'AUTHORISED', billId);
+          }
+        }
+
+        const savedBill = db.prepare('SELECT * FROM supplier_bills WHERE id = ?').get(billId);
+        res.json({
+          success: true,
+          bill: savedBill,
+          xero: xeroResult,
+        });
+      } catch (e: any) {
+        res.status(500).json({ error: e.message || 'Failed to create supplier bill.' });
+      }
+    }
+  );
+
+  // Push a DRAFT supplier bill to Xero as AUTHORISED (Awaiting Payment)
+  app.post("/api/bills/:id/send-xero", authenticateToken, requireAdmin, async (req: any, res: any) => {
+    try {
+      const bill = db.prepare('SELECT * FROM supplier_bills WHERE id = ?').get(req.params.id) as any;
+      if (!bill) return res.status(404).json({ error: 'Supplier bill not found.' });
+      if (bill.xero_bill_id) {
+        return res.status(400).json({ error: 'This bill has already been sent to Xero.' });
+      }
+      const supplier = db.prepare('SELECT * FROM contractors WHERE id = ?').get(bill.supplier_id) as any;
+      if (!supplier) return res.status(404).json({ error: 'Supplier not found.' });
+
+      let lineItems: any[] = [];
+      try {
+        lineItems = bill.line_items_json ? JSON.parse(bill.line_items_json) : [];
+      } catch {
+        lineItems = [];
+      }
+
+      let attachmentBuffer: Buffer | null = null;
+      if (bill.attachment_path) {
+        const absPath = path.resolve(UPLOADS_DIR, bill.attachment_path);
+        if (absPath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(absPath)) {
+          attachmentBuffer = fs.readFileSync(absPath);
+        }
+      }
+
+      const xeroRes = await createBillInXero(
+        db,
+        {
+          id: bill.id,
+          bill_number: bill.bill_number,
+          reference: bill.reference || undefined,
+          client_reference: bill.client_reference || undefined,
+          issue_date: bill.issue_date,
+          due_date: bill.due_date || bill.issue_date,
+          gst_mode: bill.gst_mode || '10% Incl',
+          account_code: bill.account_code || supplier.default_expense_account_code || '400',
+          line_items: lineItems,
+          attachmentBuffer,
+          attachmentFilename: bill.attachment_name || undefined,
+        },
+        supplier
+      );
+
+      if (!xeroRes.success || !xeroRes.xeroBillId) {
+        return res.status(400).json({ error: xeroRes.error || 'Failed to send bill to Xero.' });
+      }
+
+      db.prepare(`
+        UPDATE supplier_bills
+        SET status = 'SENT_TO_XERO',
+            xero_bill_id = ?,
+            xero_status = ?,
+            xero_synced_at = CURRENT_TIMESTAMP,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(xeroRes.xeroBillId, xeroRes.xeroStatus || 'AUTHORISED', bill.id);
+
+      res.json({ success: true, ...xeroRes });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || 'Failed to send bill to Xero.' });
+    }
+  });
+
+  // Check Xero for paid bills -> move paid bills into Remittances tab + auto-email if supplier toggle is ON
+  app.post("/api/bills/sync-xero-paid", authenticateToken, requireAdmin, async (req: any, res: any) => {
+    try {
+      const result = await syncOpenBillsWithXero(req.user?.userId || 1);
+      if (!result.success) {
+        return res.status(400).json({ error: result.error || 'Failed to sync paid bills from Xero.' });
+      }
+      res.json(result);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || 'Failed to sync paid bills from Xero.' });
+    }
+  });
+
+  // Manually mark a bill as Paid -> moves into Remittances tab + obeys supplier Auto-Send toggle
+  app.post("/api/bills/:id/mark-paid", authenticateToken, requireAdmin, async (req: any, res: any) => {
+    try {
+      const paidDate = String(req.body?.paid_date || new Date().toISOString().split('T')[0]).slice(0, 10);
+      const paymentRef = req.body?.payment_reference ? String(req.body.payment_reference).trim() : 'Manual EFT';
+      const fin = await finalizePaidBillToRemittance(Number(req.params.id), {
+        paidDate,
+        paymentReference: paymentRef,
+        uploadedByUserId: req.user?.userId || 1,
+      });
+      res.json({ success: true, ...fin });
+    } catch (e: any) {
+      res.status(400).json({ error: e.message || 'Failed to mark bill as paid.' });
+    }
+  });
+
+  // Download optional Australian NAB .ABA bulk payment file (and optionally post Xero BatchPayment & move to Remittances)
+  app.post("/api/bills/export-aba", authenticateToken, requireAdmin, async (req: any, res: any) => {
+    try {
+      const billIds: number[] = Array.isArray(req.body?.billIds)
+        ? req.body.billIds.map((x: any) => Number(x)).filter((n: number) => Number.isInteger(n) && n > 0)
+        : [];
+      const recordXeroBatch = Boolean(req.body?.recordXeroBatch);
+      const xeroBankAccountId = req.body?.xeroBankAccountId ? String(req.body.xeroBankAccountId).trim() : '';
+
+      if (billIds.length === 0) {
+        return res.status(400).json({ error: 'Please select at least one bill to include in the NAB .ABA file.' });
+      }
+
+      const placeholders = billIds.map(() => '?').join(',');
+      const bills = db.prepare(`
+        SELECT b.*, s.company_name as supplier_name, s.bank_account_name, s.bank_bsb, s.bank_acc
+        FROM supplier_bills b
+        LEFT JOIN contractors s ON b.supplier_id = s.id
+        WHERE b.id IN (${placeholders}) AND b.status NOT IN ('PAID', 'VOIDED')
+      `).all(...billIds) as any[];
+
+      if (bills.length === 0) {
+        return res.status(400).json({ error: 'No unpaid bills matched your selection.' });
+      }
+
+      // Validate supplier bank details before building ABA
+      const missingBank = bills.filter((b) => !b.bank_bsb || !b.bank_acc);
+      if (missingBank.length > 0) {
+        const names = Array.from(new Set(missingBank.map((b) => b.supplier_name || `Bill #${b.id}`))).join(', ');
+        return res.status(400).json({
+          error: `Missing BSB or Account Number for supplier(s): ${names}. Please add their bank details under Suppliers first.`,
+        });
+      }
+
+      // Read sender NAB bank details from Settings
+      const settingsRows = db.prepare("SELECT key, value FROM settings WHERE key IN ('bankName','bankAccountName','bankBsb','bankAcc','nabApcaUserId')").all() as any[];
+      const sMap: Record<string, string> = {};
+      for (const r of settingsRows) {
+        try {
+          sMap[r.key] = String(JSON.parse(r.value) ?? '');
+        } catch {
+          sMap[r.key] = String(r.value ?? '');
+        }
+      }
+
+      if (!sMap.bankBsb || !sMap.bankAcc) {
+        return res.status(400).json({
+          error: 'Your business NAB BSB and Account Number must be configured in Settings > Billing & Finance before exporting an .ABA file.',
+        });
+      }
+
+      const aba = generateAbaFile(
+        {
+          bankCode: inferBankCode(sMap.bankName || 'NAB'),
+          accountName: sMap.bankAccountName || 'Happy in the Home',
+          bsb: sMap.bankBsb,
+          accountNumber: sMap.bankAcc,
+          apcaUserId: sMap.nabApcaUserId || '000000',
+          description: 'SUPPLIER PAY',
+          includeBalancingRecord: true,
+        },
+        bills.map((b) => ({
+          accountName: b.bank_account_name || b.supplier_name || 'Supplier',
+          bsb: b.bank_bsb,
+          accountNumber: b.bank_acc,
+          amount: Number(b.total_amount || 0),
+          reference: b.bill_number || `BILL-${b.id}`,
+        }))
+      );
+
+      const todayYmd = new Date().toISOString().split('T')[0];
+      let xeroBatchResult: any = null;
+      const movedRemittances: any[] = [];
+
+      if (recordXeroBatch) {
+        const xeroBills = bills.filter((b) => b.xero_bill_id);
+        if (xeroBills.length > 0 && xeroBankAccountId) {
+          xeroBatchResult = await createBatchPaymentInXero(db, {
+            bankAccountIdOrCode: xeroBankAccountId,
+            date: todayYmd,
+            reference: `NAB ABA Batch ${todayYmd}`,
+            payments: xeroBills.map((b) => ({
+              xeroBillId: b.xero_bill_id,
+              amount: Number(b.total_amount || 0),
+              reference: b.bill_number,
+            })),
+          });
+          if (!xeroBatchResult.success) {
+            return res.status(400).json({ error: `Xero Batch Payment failed: ${xeroBatchResult.error}` });
+          }
+        }
+        // Move each exported bill to Remittances tab
+        for (const b of bills) {
+          const fin = await finalizePaidBillToRemittance(b.id, {
+            paidDate: todayYmd,
+            xeroPaymentId: xeroBatchResult?.batchPaymentId,
+            paymentReference: `NAB ABA ${todayYmd}`,
+            uploadedByUserId: req.user?.userId || 1,
+          });
+          movedRemittances.push(fin);
+        }
+      } else {
+        for (const b of bills) {
+          db.prepare(`
+            UPDATE supplier_bills
+            SET status = CASE WHEN status = 'DRAFT' THEN 'ABA_EXPORTED' ELSE status END,
+                aba_exported_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `).run(b.id);
+        }
+      }
+
+      res.json({
+        success: true,
+        filename: aba.filename,
+        content: aba.content,
+        recordCount: aba.recordCount,
+        totalAmount: aba.totalCents / 100,
+        xeroBatchPaymentId: xeroBatchResult?.batchPaymentId || null,
+        movedToRemittancesCount: movedRemittances.length,
+        autoEmailedCount: movedRemittances.filter((m) => m.autoEmailed).length,
+      });
+    } catch (e: any) {
+      res.status(400).json({ error: e.message || 'Failed to generate NAB .ABA file.' });
+    }
+  });
+
+  // Delete an unpaid Supplier Bill
+  app.delete("/api/bills/:id", authenticateToken, requireAdmin, (req: any, res: any) => {
+    try {
+      const bill = db.prepare('SELECT id, status FROM supplier_bills WHERE id = ?').get(req.params.id) as any;
+      if (!bill) return res.status(404).json({ error: 'Supplier bill not found.' });
+      if (bill.status === 'PAID') {
+        return res.status(400).json({ error: 'Paid bills have already moved to Remittances and cannot be deleted here.' });
+      }
+      db.prepare('DELETE FROM supplier_bills WHERE id = ?').run(req.params.id);
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || 'Failed to delete bill.' });
+    }
+  });
+
+  // View uploaded bill attachment safely inside /uploads/Suppliers/Bills
+  app.get("/api/bills/:id/attachment", authenticateToken, requireAdmin, (req: any, res: any) => {
+    try {
+      const bill = db.prepare('SELECT attachment_path, attachment_name FROM supplier_bills WHERE id = ?').get(req.params.id) as any;
+      if (!bill?.attachment_path) return res.status(404).json({ error: 'No attachment found for this bill.' });
+      const absPath = path.resolve(UPLOADS_DIR, bill.attachment_path);
+      if (!absPath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(absPath)) {
+        return res.status(404).json({ error: 'Attachment file not found on disk.' });
+      }
+      res.sendFile(absPath);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || 'Failed to open attachment.' });
+    }
+  });
 
   app.get(
     "/api/invoices/:id/download-by-id",
@@ -35690,6 +36817,26 @@ function resolveFilePath(systemName) {
   setTimeout(() => {
       checkDynamicExpiries();
   }, 6000);
+
+  // Lightweight background poll every 10 mins: checks Xero ONLY if open Supplier Bills exist.
+  // Automatically moves paid bills to Remittances and emails PDF when supplier auto_send_remittance is ON.
+  cron.schedule("*/10 * * * *", async () => {
+      try {
+          const openRow = db.prepare(`
+            SELECT COUNT(*) as cnt FROM supplier_bills
+            WHERE status IN ('SENT_TO_XERO', 'ABA_EXPORTED')
+              AND xero_bill_id IS NOT NULL AND xero_bill_id != ''
+          `).get() as any;
+          if (openRow && Number(openRow.cnt) > 0) {
+              const syncRes = await syncOpenBillsWithXero(1);
+              if (syncRes.newlyPaid > 0) {
+                  logger.info(`[XERO BILLS] Auto-moved ${syncRes.newlyPaid} paid bill(s) to Remittances (${syncRes.autoEmailed} auto-emailed, ${syncRes.readyToSend} ready to send).`);
+              }
+          }
+      } catch (err) {
+          logger.error("[XERO BILLS] Scheduled paid bill check error", err);
+      }
+  });
 
   cron.schedule("0 2 * * *", async () => {
       try {

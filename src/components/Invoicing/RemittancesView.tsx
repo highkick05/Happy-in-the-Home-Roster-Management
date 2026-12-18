@@ -1,7 +1,7 @@
 import { useDropzone } from 'react-dropzone';
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { Download, X, Upload, Copy, ChevronUp, ChevronDown, CheckCircle, Search, Trash2, Eye, Edit2, FileText, Plus, RefreshCw } from 'lucide-react';
+import { Download, X, Upload, Copy, ChevronUp, ChevronDown, CheckCircle, Search, Trash2, Eye, Edit2, FileText, Plus, RefreshCw, Mail, Send, AlertCircle } from 'lucide-react';
 import CustomDatePicker from '../ui/CustomDatePicker';
 import CustomTimePicker from '../ui/CustomTimePicker';
 import RemittancePreviewModal from "./RemittancePreviewModal";
@@ -1040,6 +1040,47 @@ export default function RemittancesView() {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [editingRemittance, setEditingRemittance] = useState<any | null>(null);
   const [previewRemittance, setPreviewRemittance] = useState<{id: number, number: string} | null>(null);
+  const [emailModalRemittance, setEmailModalRemittance] = useState<any | null>(null);
+  const [emailRecipient, setEmailRecipient] = useState('');
+  const [sendingEmail, setSendingEmail] = useState(false);
+  const [emailFeedback, setEmailFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const openEmailModal = (rem: any) => {
+    setEmailModalRemittance(rem);
+    setEmailRecipient(rem.payee_email || rem.supplier_email || '');
+  };
+
+  const handleSendRemittanceEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!emailModalRemittance || !emailRecipient.trim()) return;
+    setSendingEmail(true);
+    setEmailFeedback(null);
+    try {
+      const res = await fetch(`/api/remittances/${emailModalRemittance.id}/email`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ email: emailRecipient.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to send remittance email.');
+      setEmailFeedback({
+        type: 'success',
+        text: `Remittance ${emailModalRemittance.remittance_number} emailed to ${data.sentTo || emailRecipient.trim()}.`,
+      });
+      setEmailModalRemittance(null);
+      fetchRemittances();
+    } catch (err: any) {
+      setEmailFeedback({
+        type: 'error',
+        text: err.message || 'Failed to send remittance email.',
+      });
+    } finally {
+      setSendingEmail(false);
+    }
+  };
 
   useEffect(() => {
     fetchRemittances();
@@ -1163,9 +1204,10 @@ export default function RemittancesView() {
     if (!s) return true;
     const cleanAmount = s.replace(/[\$,]/g, '');
 
-    const nameStr = `${q.custom_business_name || ''} ${q.client_first_name || ''} ${q.client_last_name || ''}`.trim().toLowerCase();
+    const nameStr = `${q.supplier_company_name || ''} ${q.custom_business_name || ''} ${q.client_first_name || ''} ${q.client_last_name || ''} ${q.client_reference || ''}`.trim().toLowerCase();
     const idStr = (q.remittance_number || '').toLowerCase();
     const invRefStr = (q.invoice_reference || '').toLowerCase();
+    const emailStr = `${q.payee_email || ''} ${q.supplier_email || ''}`.toLowerCase();
     const staffStr = `${q.staff_first_name || ''} ${q.staff_last_name || ''} ${q.custom_payee_name || ''}`.trim().toLowerCase();
     const activityStr = getRemittanceDescription(q).toLowerCase();
     const amountStr = String(q.amount ?? '');
@@ -1174,6 +1216,7 @@ export default function RemittancesView() {
     return nameStr.includes(s) || 
            idStr.includes(s) || 
            invRefStr.includes(s) || 
+           emailStr.includes(s) ||
            staffStr.includes(s) || 
            activityStr.includes(s) || 
            amountStr.includes(s) || 
@@ -1446,6 +1489,103 @@ export default function RemittancesView() {
         </div>
       )}
 
+      {emailModalRemittance && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[9999] flex items-center justify-center p-4">
+          <div className="bg-brand-navy border border-border-subtle rounded-xl shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-border-subtle bg-brand-bg flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Mail className="w-4 h-4 text-brand-teal" />
+                <h3 className="text-sm font-semibold text-white">
+                  {emailModalRemittance.status === 'EMAILED' ? 'Resend Remittance Advice' : 'Send Remittance Advice'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEmailModalRemittance(null)}
+                className="text-zinc-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSendRemittanceEmail} className="p-5 space-y-4 text-xs">
+              <div className="p-3 bg-brand-bg border border-border-subtle rounded-lg space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-[#8B949E]">Remittance:</span>
+                  <span className="font-mono font-semibold text-white">{emailModalRemittance.remittance_number}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#8B949E]">Payee:</span>
+                  <span className="font-medium text-white">
+                    {emailModalRemittance.supplier_company_name || emailModalRemittance.custom_business_name || emailModalRemittance.custom_payee_name || 'Supplier'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#8B949E]">Amount Paid:</span>
+                  <span className="font-mono font-bold text-brand-teal">${Number(emailModalRemittance.amount || 0).toFixed(2)} AUD</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#8B949E] uppercase tracking-wider mb-1.5">
+                  Recipient Email Address *
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={emailRecipient}
+                  onChange={e => setEmailRecipient(e.target.value)}
+                  placeholder="accounts@supplier.com.au"
+                  className="w-full bg-brand-bg border border-border-subtle rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-brand-teal"
+                />
+                <p className="text-[10px] text-[#8B949E] mt-1">
+                  The branded Remittance Advice PDF will be attached and sent from your configured Invoices email address.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-border-subtle">
+                <button
+                  type="button"
+                  onClick={() => setEmailModalRemittance(null)}
+                  className="px-3.5 py-1.5 text-xs text-[#8B949E] hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={sendingEmail || !emailRecipient.trim()}
+                  className="px-4 py-1.5 bg-gradient-to-r from-brand-teal to-brand-green text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{sendingEmail ? 'Sending PDF...' : 'Send Remittance PDF'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {emailFeedback && (
+        <div
+          className={`p-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+            emailFeedback.type === 'success'
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+              : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {emailFeedback.type === 'success' ? (
+              <CheckCircle className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{emailFeedback.text}</span>
+          </div>
+          <button type="button" onClick={() => setEmailFeedback(null)} className="text-current opacity-70 hover:opacity-100">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
             <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-2">
         <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           {selectedIds.length > 0 && (
@@ -1507,9 +1647,11 @@ export default function RemittancesView() {
                 {paginatedRemittances.length === 0 ? (
                   <tr><td colSpan={8} className="p-8 text-center text-[#8B949E]">No remittances found.</td></tr>
                 ) : paginatedRemittances.map(q => {
-                  const recipientDisplayName = q.custom_business_name
-                    ? q.custom_business_name
-                    : `${q.client_first_name || ''} ${q.client_last_name || ''}`.trim();
+                  const recipientDisplayName = q.supplier_company_name
+                    ? q.supplier_company_name
+                    : q.custom_business_name
+                      ? q.custom_business_name
+                      : `${q.client_first_name || ''} ${q.client_last_name || ''}`.trim();
                   return (
                   <tr key={q.id} className="hover:bg-brand-bg/50 transition-colors group">
                     <td className="px-3 py-1.5 whitespace-nowrap">
@@ -1531,6 +1673,9 @@ export default function RemittancesView() {
                           {copiedText === q.remittance_number ? <CheckCircle className="w-3.5 h-3.5 text-brand-green" /> : <Copy className="w-3.5 h-3.5" />}
                         </button>
                       </div>
+                      {q.invoice_reference && (
+                        <div className="text-[10px] text-[#8B949E] font-mono">Bill: {q.invoice_reference}</div>
+                      )}
                     </td>
                     <td className="px-3 py-1.5 text-[#E6EDF3]">
                       <div className="flex items-center space-x-2 group/copy">
@@ -1541,6 +1686,9 @@ export default function RemittancesView() {
                           </button>
                         )}
                       </div>
+                      {(q.payee_email || q.supplier_email) && (
+                        <div className="text-[10px] text-[#8B949E]">{q.payee_email || q.supplier_email}</div>
+                      )}
                     </td>
                     <td className="px-3 py-1.5 text-[#E6EDF3]">
                       <div className="flex items-center space-x-2 group/copy">
@@ -1553,6 +1701,9 @@ export default function RemittancesView() {
                           </button>
                         )}
                       </div>
+                      {q.client_reference && (
+                        <div className="text-[10px] text-[#8B949E] truncate max-w-[280px]">Ref: {q.client_reference}</div>
+                      )}
                     </td>
                     <td className="px-3 py-1.5 font-medium text-[#E6EDF3]">
                       <div className="flex items-center space-x-2 group/copy">
@@ -1562,11 +1713,46 @@ export default function RemittancesView() {
                         </button>
                       </div>
                     </td>
-                    <td className="px-3 py-1.5">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium bg-brand-bg text-[#8B949E] border border-border-subtle">{q.status}</span>
+                    <td className="px-3 py-1.5 whitespace-nowrap">
+                      {q.status === 'EMAILED' ? (
+                        <span
+                          title={q.emailed_at ? `Emailed to ${q.payee_email || q.supplier_email || ''} on ${q.emailed_at}` : 'Emailed'}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                        >
+                          <CheckCircle className="w-3 h-3" /> Paid &amp; Emailed
+                        </span>
+                      ) : q.status === 'READY_TO_SEND' ? (
+                        <span
+                          title={q.email_error ? `Last email attempt failed: ${q.email_error}` : 'Paid — click Send Remittance to email PDF'}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                        >
+                          <Mail className="w-3 h-3" /> Ready to Send
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium bg-brand-bg text-[#8B949E] border border-border-subtle">{q.status}</span>
+                      )}
                     </td>
                     <td className="px-3 py-1.5 text-right flex items-center justify-end space-x-1">
-                      
+                      {q.status === 'READY_TO_SEND' ? (
+                        <button
+                          type="button"
+                          title="Send Remittance PDF via Email"
+                          onClick={() => openEmailModal(q)}
+                          className="px-2 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 rounded text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                        >
+                          <Send className="w-3 h-3" />
+                          <span>Send</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          title={q.status === 'EMAILED' ? 'Resend Remittance PDF via Email' : 'Email Remittance PDF'}
+                          onClick={() => openEmailModal(q)}
+                          className="p-1.5 text-zinc-400 hover:text-brand-teal hover:bg-brand-teal/10 rounded-md transition-colors"
+                        >
+                          <Mail className="w-4 h-4" />
+                        </button>
+                      )}
                       <button title="Preview PDF" onClick={() => setPreviewRemittance({ id: q.id, number: q.remittance_number })} className="p-1.5 text-zinc-400 hover:text-white hover:bg-white/10 rounded-md transition-colors"><Eye className="w-4 h-4" /></button>
                       <button title="Edit Remittance" onClick={() => { setEditingRemittance(q); setShowGenerateModal(true); }} className="p-1.5 text-zinc-400 hover:text-white hover:bg-white/10 rounded-md transition-colors"><Edit2 className="w-4 h-4" /></button>
                       <button title="Download PDF" onClick={() => downloadPDF(q.id, q.remittance_number)} className="p-1.5 text-zinc-400 hover:text-brand-teal hover:bg-brand-teal/10 rounded-md transition-colors"><Download className="w-4 h-4" /></button>

@@ -105,8 +105,9 @@ const STATIC_WORKSPACE_LABELS: Record<string, { label: string; kind: 'roster' | 
   '/clients': { label: 'Clients', kind: 'client' },
   '/staff': { label: 'Staff', kind: 'staff' },
   '/providers': { label: 'Providers', kind: 'general' },
-  '/contractors': { label: 'Contractors', kind: 'general' },
-  '/services': { label: 'Contractors', kind: 'general' },
+  '/suppliers': { label: 'Suppliers', kind: 'general' },
+  '/contractors': { label: 'Suppliers', kind: 'general' },
+  '/services': { label: 'Suppliers', kind: 'general' },
   '/invoices': { label: 'Invoicing', kind: 'budget' },
   '/care-management': { label: 'Pooled Funds', kind: 'budget' },
   '/activity': { label: 'Staff Activity', kind: 'general' },
@@ -694,8 +695,8 @@ function Layout() {
                 <NavLink replace={true} to="/providers" className={getNavClasses} title="Providers">
                   <Building className={`w-4 h-4 shrink-0 ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '' : 'mr-2'}`} /> {!isDesktopSidebarCollapsed || isMobileMenuOpen ? 'Providers' : ''}
                 </NavLink>
-                <NavLink replace={true} to="/contractors" className={getNavClasses} title="Contractors">
-                  <Briefcase className={`w-4 h-4 shrink-0 ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '' : 'mr-2'}`} /> {!isDesktopSidebarCollapsed || isMobileMenuOpen ? 'Contractors' : ''}
+                <NavLink replace={true} to="/suppliers" className={getNavClasses} title="Suppliers">
+                  <Briefcase className={`w-4 h-4 shrink-0 ${isDesktopSidebarCollapsed && !isMobileMenuOpen ? '' : 'mr-2'}`} /> {!isDesktopSidebarCollapsed || isMobileMenuOpen ? 'Suppliers' : ''}
                 </NavLink>
               </div>
 
@@ -1050,6 +1051,7 @@ export default function App() {
                   <Route path="/clients/:id/budget" element={<ProtectedRoute adminOnly><ClientBudgetSwitchboard /></ProtectedRoute>} />
                   <Route path="/clients/:id/documents" element={<ProtectedRoute adminOnly><ClientDocumentsView /></ProtectedRoute>} />
                   <Route path="/providers" element={<ProtectedRoute adminOnly><StaffClientsView type="PROVIDERS" /></ProtectedRoute>} />
+                  <Route path="/suppliers" element={<ProtectedRoute adminOnly><StaffClientsView type="CONTRACTORS" /></ProtectedRoute>} />
                   <Route path="/contractors" element={<ProtectedRoute adminOnly><StaffClientsView type="CONTRACTORS" /></ProtectedRoute>} />
                   <Route path="/services" element={<ProtectedRoute adminOnly><StaffClientsView type="CONTRACTORS" /></ProtectedRoute>} />
                   <Route path="/invoices" element={<ProtectedRoute adminOnly><InvoicingView /></ProtectedRoute>} />
