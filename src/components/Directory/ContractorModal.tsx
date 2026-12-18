@@ -22,7 +22,7 @@ export default function ContractorModal({ isOpen, onClose, onSave, token, contra
     bankAccountName: '',
     bankBsb: '',
     bankAcc: '',
-    defaultExpenseAccountCode: '',
+    defaultExpenseAccountCode: '320',
     autoSendRemittance: false,
   });
   const [xeroExpenseAccounts, setXeroExpenseAccounts] = useState<Array<{ code: string; name: string }>>([]);
@@ -45,7 +45,7 @@ export default function ContractorModal({ isOpen, onClose, onSave, token, contra
         bankAccountName: contractor.bank_account_name || '',
         bankBsb: contractor.bank_bsb || '',
         bankAcc: contractor.bank_acc || '',
-        defaultExpenseAccountCode: contractor.default_expense_account_code || '',
+        defaultExpenseAccountCode: contractor.default_expense_account_code || '320',
         autoSendRemittance: Boolean(contractor.auto_send_remittance),
       });
     } else {
@@ -61,7 +61,7 @@ export default function ContractorModal({ isOpen, onClose, onSave, token, contra
         bankAccountName: '',
         bankBsb: '',
         bankAcc: '',
-        defaultExpenseAccountCode: '',
+        defaultExpenseAccountCode: '320',
         autoSendRemittance: false,
       });
     }
@@ -288,8 +288,14 @@ export default function ContractorModal({ isOpen, onClose, onSave, token, contra
               <div>
                 <label className="block text-[12px] font-medium text-zinc-400 mb-1.5">Default Xero Expense Code</label>
                 {xeroExpenseAccounts.length > 0 ? (
-                  <select name="defaultExpenseAccountCode" value={formData.defaultExpenseAccountCode} onChange={handleChange} className="w-full bg-black/40 border border-white/[0.08] rounded-md px-3 py-2 text-[13px] text-white outline-none focus:border-brand-teal transition-colors">
-                    <option value="">Default (400)</option>
+                  <select name="defaultExpenseAccountCode" value={formData.defaultExpenseAccountCode || '320'} onChange={handleChange} className="w-full bg-black/40 border border-white/[0.08] rounded-md px-3 py-2 text-[13px] text-white outline-none focus:border-brand-teal transition-colors">
+                    {!xeroExpenseAccounts.some(acc => acc.code === (formData.defaultExpenseAccountCode || '320')) && (
+                      <option value={formData.defaultExpenseAccountCode || '320'}>
+                        {(formData.defaultExpenseAccountCode || '320') === '320'
+                          ? '320 — Direct Client Costs'
+                          : `${formData.defaultExpenseAccountCode} (Custom)`}
+                      </option>
+                    )}
                     {xeroExpenseAccounts.map(acc => (
                       <option key={acc.code} value={acc.code}>
                         {acc.code} — {acc.name}
@@ -297,7 +303,7 @@ export default function ContractorModal({ isOpen, onClose, onSave, token, contra
                     ))}
                   </select>
                 ) : (
-                  <input name="defaultExpenseAccountCode" value={formData.defaultExpenseAccountCode} onChange={handleChange} placeholder="e.g. 400" className="w-full bg-black/40 border border-white/[0.08] rounded-md px-3 py-2 text-[13px] text-white font-mono outline-none focus:border-brand-teal transition-colors placeholder-zinc-600" />
+                  <input name="defaultExpenseAccountCode" value={formData.defaultExpenseAccountCode} onChange={handleChange} placeholder="320 — Direct Client Costs" className="w-full bg-black/40 border border-white/[0.08] rounded-md px-3 py-2 text-[13px] text-white font-mono outline-none focus:border-brand-teal transition-colors placeholder-zinc-600" />
                 )}
               </div>
             </div>

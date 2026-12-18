@@ -4670,7 +4670,7 @@ export async function createBillInXero(
       xeroContactId = contactSync.xeroContactId;
     }
 
-    const defaultAccountCode = bill.account_code || supplier.default_expense_account_code || '400';
+    const defaultAccountCode = bill.account_code || supplier.default_expense_account_code || '320';
 
     // Determine LineAmountTypes from bill gst_mode
     const isInclusive = bill.gst_mode === '10% Incl';

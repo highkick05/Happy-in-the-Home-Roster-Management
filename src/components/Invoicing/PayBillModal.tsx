@@ -31,13 +31,13 @@ export default function PayBillModal({ isOpen, onClose, onSaved, token }: PayBil
   const [issueDate, setIssueDate] = useState(todayStr);
   const [dueDate, setDueDate] = useState(defaultDueStr);
   const [gstMode, setGstMode] = useState<'10% Incl' | '10%' | 'GST Free'>('10% Incl');
-  const [accountCode, setAccountCode] = useState('400');
+  const [accountCode, setAccountCode] = useState('320');
   const [reference, setReference] = useState('');
   const [clientReference, setClientReference] = useState('');
   const [notes, setNotes] = useState('');
   const [attachment, setAttachment] = useState<File | null>(null);
   const [lineItems, setLineItems] = useState<BillLineItem[]>([
-    { description: '', quantity: '1', unitAmount: '', accountCode: '400', gstType: '10% Incl' },
+    { description: '', quantity: '1', unitAmount: '', accountCode: '320', gstType: '10% Incl' },
   ]);
 
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'xero' | null>(null);
@@ -76,10 +76,9 @@ export default function PayBillModal({ isOpen, onClose, onSaved, token }: PayBil
   const handleSupplierChange = (newId: string) => {
     setSupplierId(newId);
     const sup = suppliers.find(s => String(s.id) === newId);
-    if (sup?.default_expense_account_code) {
-      setAccountCode(sup.default_expense_account_code);
-      setLineItems(prev => prev.map(item => ({ ...item, accountCode: sup.default_expense_account_code })));
-    }
+    const nextCode = sup?.default_expense_account_code || '320';
+    setAccountCode(nextCode);
+    setLineItems(prev => prev.map(item => ({ ...item, accountCode: nextCode })));
   };
 
   const handleGstModeChange = (nextGst: '10% Incl' | '10%' | 'GST Free') => {
@@ -142,12 +141,12 @@ export default function PayBillModal({ isOpen, onClose, onSaved, token }: PayBil
     setIssueDate(todayStr);
     setDueDate(defaultDueStr);
     setGstMode('10% Incl');
-    setAccountCode('400');
+    setAccountCode('320');
     setReference('');
     setClientReference('');
     setNotes('');
     setAttachment(null);
-    setLineItems([{ description: '', quantity: '1', unitAmount: '', accountCode: '400', gstType: '10% Incl' }]);
+    setLineItems([{ description: '', quantity: '1', unitAmount: '', accountCode: '320', gstType: '10% Incl' }]);
     setErrorMsg('');
   };
 
@@ -175,7 +174,7 @@ export default function PayBillModal({ isOpen, onClose, onSaved, token }: PayBil
       fd.append('issue_date', issueDate);
       fd.append('due_date', dueDate || issueDate);
       fd.append('gst_mode', gstMode);
-      fd.append('account_code', accountCode.trim() || '400');
+      fd.append('account_code', accountCode.trim() || '320');
       if (reference.trim()) fd.append('reference', reference.trim());
       if (clientReference.trim()) fd.append('client_reference', clientReference.trim());
       if (notes.trim()) fd.append('notes', notes.trim());
@@ -187,7 +186,7 @@ export default function PayBillModal({ isOpen, onClose, onSaved, token }: PayBil
             description: l.description.trim(),
             quantity: Number(l.quantity || 1),
             unitAmount: Number(l.unitAmount || 0),
-            accountCode: l.accountCode.trim() || accountCode.trim() || '400',
+            accountCode: l.accountCode.trim() || accountCode.trim() || '320',
             gstType: l.gstType || gstMode,
           }))
         )
@@ -391,7 +390,9 @@ export default function PayBillModal({ isOpen, onClose, onSaved, token }: PayBil
                   className="w-full bg-brand-bg border border-border-subtle rounded-lg px-3 py-2 text-xs text-[#E6EDF3] outline-none focus:border-brand-teal"
                 >
                   {!xeroExpenseAccounts.some(a => a.code === accountCode) && accountCode && (
-                    <option value={accountCode}>{accountCode} (Custom)</option>
+                    <option value={accountCode}>
+                      {accountCode === '320' ? '320 — Direct Client Costs' : `${accountCode} (Custom)`}
+                    </option>
                   )}
                   {xeroExpenseAccounts.map(acc => (
                     <option key={acc.code} value={acc.code}>
@@ -404,7 +405,7 @@ export default function PayBillModal({ isOpen, onClose, onSaved, token }: PayBil
                   type="text"
                   value={accountCode}
                   onChange={e => handleAccountCodeChange(e.target.value)}
-                  placeholder="e.g. 400"
+                  placeholder="320 — Direct Client Costs"
                   className="w-full bg-brand-bg border border-border-subtle rounded-lg px-3 py-2 text-xs text-[#E6EDF3] font-mono outline-none focus:border-brand-teal"
                 />
               )}
