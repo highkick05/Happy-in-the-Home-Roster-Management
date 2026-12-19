@@ -483,6 +483,9 @@ async function startServer() {
           if (!remCols.some(c => c.name === 'payee_email')) {
             db.prepare("ALTER TABLE remittances ADD COLUMN payee_email TEXT").run();
           }
+          if (!remCols.some(c => c.name === 'payee_abn')) {
+            db.prepare("ALTER TABLE remittances ADD COLUMN payee_abn TEXT").run();
+          }
           if (!remCols.some(c => c.name === 'xero_bill_id')) {
             db.prepare("ALTER TABLE remittances ADD COLUMN xero_bill_id TEXT").run();
           }
@@ -30162,8 +30165,9 @@ app.get("/api/health", (req, res) => {
       last_name: "",
       custom_payee_name: fallbackPayee,
       email: rem.payee_email || "",
+      abn: rem.payee_abn || "",
     };
-    let isSupplierBill = false;
+    let isSupplierBill = Boolean(!rem.client_id && !rem.staff_id && (rem.supplier_id || rem.custom_business_name || rem.custom_payee_name));
     if (rem.supplier_id) {
       const dbSup = db.prepare("SELECT * FROM contractors WHERE id = ?").get(rem.supplier_id) as any;
       if (dbSup) {
@@ -30174,7 +30178,7 @@ app.get("/api/health", (req, res) => {
           custom_payee_name: dbSup.company_name,
           email: rem.payee_email || dbSup.email || "",
           phone: dbSup.phone || "",
-          abn: dbSup.abn || "",
+          abn: rem.payee_abn || dbSup.abn || "",
         };
       }
     } else if (rem.staff_id) {
@@ -30490,275 +30494,331 @@ app.post(
     authenticateToken,
     requireAdmin,
     upload.array("attachments"),
-    (req: any, res: any) => {
-      let { clientId, customBusinessName, staffId, services, date, customStaffName, remittanceId: reqRemittanceId, remittanceNumber: reqRemittanceNumber, gstType, invoiceReference, transactionReference } = req.body;
-      
-      if (typeof services === 'string') {
-        try { services = JSON.parse(services); } catch(e) { return res.status(400).json({ error: "Invalid JSON" }); }
-      }
-      
-      const isBusiness = clientId === 'business' || (!clientId && Boolean(customBusinessName && String(customBusinessName).trim()));
-      const hasRecipient = isBusiness ? Boolean(customBusinessName && String(customBusinessName).trim()) : Boolean(clientId);
+    async (req: any, res: any) => {
+      let {
+        supplierId,
+        customSupplierName,
+        customSupplierEmail,
+        customSupplierAbn,
+        saveAsSupplier,
+        clientReference,
+        sendEmailNow,
+        clientId,
+        customBusinessName,
+        staffId,
+        services,
+        lineItems: rawLineItems,
+        date,
+        customStaffName,
+        remittanceId: reqRemittanceId,
+        remittanceNumber: reqRemittanceNumber,
+        gstType,
+        gstMode,
+        invoiceReference,
+        transactionReference,
+      } = req.body;
 
-      if (!hasRecipient || (!isBusiness && !staffId) || !services || !date) {
-        return res.status(400).json({ error: "Missing required fields" });
+      let parsedItems = rawLineItems ?? services;
+      if (typeof parsedItems === "string") {
+        try {
+          parsedItems = JSON.parse(parsedItems);
+        } catch {
+          return res.status(400).json({ error: "Invalid line items JSON" });
+        }
       }
+
+      if (!Array.isArray(parsedItems) || parsedItems.length === 0 || !date) {
+        return res.status(400).json({ error: "Payment date and at least one line item are required." });
+      }
+
+      const rawSupplierId = supplierId && supplierId !== "custom" ? Number(supplierId) : null;
+      const isCustomSupplier = supplierId === "custom" || (!rawSupplierId && Boolean(customSupplierName && String(customSupplierName).trim()));
+      const isLegacyBusiness = !rawSupplierId && !isCustomSupplier && (clientId === "business" || (!clientId && Boolean(customBusinessName && String(customBusinessName).trim())));
 
       try {
-        const settingsRows = db.prepare("SELECT key, value FROM settings").all() as any[];
-        const settingsMap: any = {};
-        settingsRows.forEach((r) => {
-          try {
-            settingsMap[r.key] = JSON.parse(r.value);
-          } catch(e) {
-            settingsMap[r.key] = r.value;
+        let resolvedSupplierId: number | null = null;
+        let resolvedPayeeName = "";
+        let resolvedPayeeEmail: string | null = null;
+        let resolvedPayeeAbn: string | null = null;
+        let createdSupplier: any = null;
+
+        if (rawSupplierId && Number.isFinite(rawSupplierId) && rawSupplierId > 0) {
+          const supRow = db.prepare("SELECT * FROM contractors WHERE id = ?").get(rawSupplierId) as any;
+          if (!supRow) {
+            return res.status(404).json({ error: "Selected supplier was not found." });
           }
-        });
-        
+          resolvedSupplierId = supRow.id;
+          resolvedPayeeName = String(supRow.company_name || "").trim();
+          resolvedPayeeEmail = String(customSupplierEmail || supRow.email || "").trim() || null;
+          resolvedPayeeAbn = String(customSupplierAbn || supRow.abn || "").trim() || null;
+        } else if (isCustomSupplier) {
+          resolvedPayeeName = String(customSupplierName || customBusinessName || "").trim();
+          if (!resolvedPayeeName) {
+            return res.status(400).json({ error: "Please enter a Custom Supplier / Payee name." });
+          }
+          resolvedPayeeEmail = String(customSupplierEmail || "").trim() || null;
+          resolvedPayeeAbn = String(customSupplierAbn || "").trim() || null;
+
+          if (resolvedPayeeEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedPayeeEmail)) {
+            return res.status(400).json({ error: "Please enter a valid supplier email address." });
+          }
+
+          const shouldSaveSupplier = saveAsSupplier === true || saveAsSupplier === "true" || saveAsSupplier === "1";
+          if (shouldSaveSupplier) {
+            const existingSup = db
+              .prepare("SELECT * FROM contractors WHERE LOWER(TRIM(company_name)) = LOWER(TRIM(?)) LIMIT 1")
+              .get(resolvedPayeeName) as any;
+            if (existingSup) {
+              resolvedSupplierId = existingSup.id;
+              if (resolvedPayeeEmail && !existingSup.email) {
+                db.prepare("UPDATE contractors SET email = ? WHERE id = ?").run(resolvedPayeeEmail, existingSup.id);
+              }
+              if (resolvedPayeeAbn && !existingSup.abn) {
+                db.prepare("UPDATE contractors SET abn = ? WHERE id = ?").run(resolvedPayeeAbn, existingSup.id);
+              }
+              createdSupplier = db.prepare("SELECT * FROM contractors WHERE id = ?").get(existingSup.id);
+            } else {
+              const supInsert = db
+                .prepare(`
+                  INSERT INTO contractors (
+                    company_name, contact_name, email, abn, contractor_type, status,
+                    default_expense_account_code, auto_send_remittance, created_at
+                  ) VALUES (?, ?, ?, ?, 'Other', 'ACTIVE', '320', 0, CURRENT_TIMESTAMP)
+                `)
+                .run(resolvedPayeeName, resolvedPayeeName, resolvedPayeeEmail, resolvedPayeeAbn);
+              resolvedSupplierId = Number(supInsert.lastInsertRowid);
+              createdSupplier = db.prepare("SELECT * FROM contractors WHERE id = ?").get(resolvedSupplierId);
+            }
+          }
+        } else if (isLegacyBusiness) {
+          resolvedPayeeName = String(customBusinessName || "").trim();
+          if (!resolvedPayeeName) {
+            return res.status(400).json({ error: "Please select a Supplier or enter a Custom Supplier name." });
+          }
+          resolvedPayeeEmail = String(customSupplierEmail || "").trim() || null;
+          resolvedPayeeAbn = String(customSupplierAbn || "").trim() || null;
+        } else if (!clientId) {
+          return res.status(400).json({ error: "Please select a Supplier or enter a Custom Supplier name." });
+        }
+
+        // Strict isolation: Supplier / Custom Supplier manual remittances NEVER link to client_id or staff_id
+        const isSupplierMode = Boolean(resolvedSupplierId || isCustomSupplier || isLegacyBusiness);
+        const finalClientId = isSupplierMode ? null : (clientId || null);
+        const finalStaffId = isSupplierMode ? null : (!staffId || staffId === "custom" ? null : staffId);
+        const finalCustomStaffName = isSupplierMode
+          ? resolvedPayeeName
+          : (staffId === "custom" ? (String(customStaffName || "").trim() || "Contractor") : null);
+        const finalBusinessName = isSupplierMode ? resolvedPayeeName : null;
+        const cleanClientReference = String(clientReference || "").trim() || null;
+
+        const topGst = gstMode || gstType || "10% Incl";
+        const fallbackTopGst = topGst !== "Mixed" ? topGst : "GST Free";
+
         let calculatedAmount = 0;
         let calculatedGst = 0;
-        
-        const parsedDate = new Date(date);
-        const timezone = settingsMap.timezone ? settingsMap.timezone.replace(/['"]+/g, "") : "Australia/Perth";
-        const dayOfWeek = parsedDate.getDay();
 
-        const fallbackTopGst = gstType && gstType !== "Mixed" ? gstType : "GST Free";
+        const normalizedItems = parsedItems
+          .map((sd: any) => {
+            const name = String(sd.description || sd.serviceName || sd.name || sd.customName || "").trim();
+            const qtyRaw = sd.quantity ?? sd.qty ?? sd.qtyOverride ?? 1;
+            const rateRaw = sd.unitAmount ?? sd.rate ?? sd.rateOverride ?? sd.customRate ?? 0;
+            const qty = Math.max(0, Number(qtyRaw) || 0);
+            const rate = Math.max(0, Number(rateRaw) || 0);
+            const unit = String(sd.unit || sd.customUnit || "Each").trim() || "Each";
+            const code = String(sd.code || "BILL").trim() || "BILL";
+            const itemGstType = String(sd.gstType || fallbackTopGst);
 
-        const finalClientId = isBusiness ? null : clientId;
-        const finalBusinessName = isBusiness ? String(customBusinessName || "").trim() : null;
+            if (!name || qty <= 0) return null;
 
-        const c = finalClientId ? (db.prepare("SELECT first_name FROM clients WHERE id = ?").get(finalClientId) as any) : null;
-        const cleanBizInitial = finalBusinessName ? finalBusinessName.replace(/[^a-zA-Z0-9]/g, "").substring(0, 3).toUpperCase() : "";
-        const cInitial = (c && c.first_name)
-          ? c.first_name.substring(0, 3).toUpperCase()
-          : (cleanBizInitial || "BIZ");
-        const dateStr = date.replace(/-/g, "").substring(4, 8);
-        const timestampPart = Date.now().toString().slice(-3);
-        const remittanceNumber = req.body.remittanceNumber || `REM-${cInitial}-${dateStr}-${timestampPart}`;
-
-        const isCustomStaff = staffId === "custom";
-        const finalStaffId = (!staffId || isCustomStaff) ? null : staffId;
-        const finalCustomStaffName = isCustomStaff ? (String(customStaffName || "").trim() || "Generic Staff") : null;
-
-        if (finalBusinessName) {
-          try {
-            const row = db.prepare("SELECT value FROM settings WHERE key = 'saved_remittance_businesses'").get() as any;
-            const existing: string[] = row?.value ? JSON.parse(row.value) : [];
-            if (!existing.some((x) => String(x).trim().toLowerCase() === finalBusinessName.toLowerCase())) {
-              existing.push(finalBusinessName);
-              db.prepare("INSERT INTO settings (key, value) VALUES ('saved_remittance_businesses', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(existing));
-            }
-          } catch {}
-        }
-
-        if (isCustomStaff && finalCustomStaffName && finalCustomStaffName !== "Generic Staff") {
-          try {
-            const row = db.prepare("SELECT value FROM settings WHERE key = 'saved_remittance_staff'").get() as any;
-            const existing: string[] = row?.value ? JSON.parse(row.value) : [];
-            if (!existing.some((x) => String(x).trim().toLowerCase() === finalCustomStaffName.toLowerCase())) {
-              existing.push(finalCustomStaffName);
-              db.prepare("INSERT INTO settings (key, value) VALUES ('saved_remittance_staff', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(existing));
-            }
-          } catch {}
-        }
-
-        const attachments = (req.files as any[])?.map(f => ({
-          filename: f.originalname,
-          path: f.path,
-          mimetype: f.mimetype
-        })) || [];
-
-        let lineItems = services.map((sd: any) => {
-            let unit = sd.customUnit || "Hour";
-            let rate = sd.rateOverride !== undefined && sd.rateOverride !== null && sd.rateOverride !== ""
-              ? Number(sd.rateOverride)
-              : (sd.customRate ? Number(sd.customRate) : 0);
-            let qty = sd.qtyOverride !== undefined && sd.qtyOverride !== "" ? Number(sd.qtyOverride) : 1;
-            let name = sd.customName || "Service Item";
-            let code = "N/A";
-            
-            if (sd.name) {
-               name = sd.name;
-            }
-            if (!sd.isCustom) {
-               if (sd.serviceId === 'orientation' || String(sd.serviceId).toLowerCase() === 'orientation') {
-                   name = "Orientation";
-                   code = "ORIENT";
-               } else {
-                   const srv = db.prepare("SELECT * FROM services WHERE id = ?").get(sd.serviceId) as any;
-                   if (srv) {
-                       name = srv.name || name;
-                       if (srv.unit && !sd.customUnit) unit = srv.unit;
-                       if (srv.code) code = srv.code;
-                       if (sd.rateOverride === undefined || sd.rateOverride === null || sd.rateOverride === "") {
-                           let finalRate = Number(srv.rate || 0);
-                           if (srv.type === "HOME_CARE" && srv.rates_json) {
-                               try {
-                                   const rates = JSON.parse(srv.rates_json);
-                                   if (dayOfWeek === 0 && rates["Sunday"]) finalRate = Number(rates["Sunday"]);
-                                   else if (dayOfWeek === 6 && rates["Saturday"]) finalRate = Number(rates["Saturday"]);
-                                   else if (rates["Weekday"]) finalRate = Number(rates["Weekday"]);
-                               } catch(e) {}
-                           } else if (srv.type === "NDIS" && srv.rates_json) {
-                               try {
-                                   const rates = JSON.parse(srv.rates_json);
-                                   const region = settingsMap.ndisRegion || "NSW";
-                                   if (rates[region] !== undefined) finalRate = Number(rates[region]);
-                               } catch(e) {}
-                           }
-                           rate = finalRate;
-                       }
-                   }
-               }
-            }
-            
             const rawAmount = Math.round(rate * qty * 100) / 100;
-            const itemGstType = sd.gstType || fallbackTopGst;
             let itemGst = 0;
-            let amount = rawAmount;
+            let netAmount = rawAmount;
 
-            if (itemGstType === '10% Incl') {
-                itemGst = Math.round((rawAmount / 11) * 100) / 100;
-                amount = Math.round((rawAmount - itemGst) * 100) / 100;
-            } else if (itemGstType === '10%' || itemGstType === 'GST 10%') {
-                itemGst = Math.round(rawAmount * 0.1 * 100) / 100;
-                amount = rawAmount;
+            if (itemGstType === "10% Incl") {
+              itemGst = Math.round((rawAmount / 11) * 100) / 100;
+              netAmount = Math.round((rawAmount - itemGst) * 100) / 100;
+            } else if (itemGstType === "10%" || itemGstType === "GST 10%") {
+              itemGst = Math.round(rawAmount * 0.1 * 100) / 100;
+              netAmount = rawAmount;
             }
 
-            calculatedAmount = Math.round((calculatedAmount + amount) * 100) / 100;
+            calculatedAmount = Math.round((calculatedAmount + netAmount) * 100) / 100;
             calculatedGst = Math.round((calculatedGst + itemGst) * 100) / 100;
 
             return {
-                date: date,
-                name: name,
-                serviceName: name,
-                code: code,
-                unit: unit,
-                rate: rate,
-                qty: qty,
-                gst: itemGst,
-                gstType: itemGstType,
-                hasGst: itemGst > 0,
-                amount: amount
+              date: String(date),
+              isCustom: true,
+              name,
+              serviceName: name,
+              description: name,
+              code,
+              unit,
+              rate,
+              unitAmount: rate,
+              qty,
+              quantity: qty,
+              gst: itemGst,
+              gstType: itemGstType,
+              hasGst: itemGst > 0,
+              amount: netAmount,
             };
-        });
+          })
+          .filter(Boolean) as any[];
+
+        if (normalizedItems.length === 0) {
+          return res.status(400).json({ error: "Please enter at least one valid line item with a description and quantity." });
+        }
 
         const totalAmount = Math.round((calculatedAmount + calculatedGst) * 100) / 100;
+        const activityDescription = normalizedItems.map((li: any) => li.name).filter(Boolean).join(", ") || "Supplier Payment";
 
-        const activityDescription = lineItems.map((li: any) => li.name).filter(Boolean).join(", ") || "Service Item";
-        const enrichedServices = services.map((sd: any, idx: number) => ({
-          ...sd,
-          date: date,
-          gstType: lineItems[idx]?.gstType || sd.gstType || fallbackTopGst,
-          name: lineItems[idx]?.name || sd.customName || "Service Item",
-          serviceName: lineItems[idx]?.serviceName || lineItems[idx]?.name || sd.customName || "Service Item",
-          code: lineItems[idx]?.code || "N/A",
-          unit: lineItems[idx]?.unit || sd.customUnit || "Hour",
-          rate: lineItems[idx]?.rate ?? 0,
-          qty: lineItems[idx]?.qty ?? 1,
-          gst: lineItems[idx]?.gst ?? 0,
-          amount: lineItems[idx]?.amount ?? 0
-        }));
+        const attachments = (req.files as any[])?.map((f) => ({
+          filename: f.originalname,
+          path: f.path,
+          mimetype: f.mimetype,
+        })) || [];
 
-        let remittanceId = req.body.remittanceId;
+        const cleanPrefix = (resolvedPayeeName || "SUP").replace(/[^a-zA-Z0-9]/g, "").substring(0, 3).toUpperCase() || "SUP";
+        const datePart = String(date).replace(/-/g, "").substring(4, 8) || new Date().toISOString().slice(5, 10).replace("-", "");
+        const timestampPart = Date.now().toString().slice(-3);
+        const remittanceNumber = reqRemittanceNumber || `REM-${cleanPrefix}-${datePart}-${timestampPart}`;
+
+        let remittanceId: number | string = reqRemittanceId;
         if (remittanceId) {
-          db.prepare(
-            `UPDATE remittances SET client_id=?, custom_business_name=?, staff_id=?, custom_payee_name=?, amount=?, services_json=?, invoice_reference=?, transaction_reference=?, activity_name=? WHERE id=?`
-          ).run(
+          db.prepare(`
+            UPDATE remittances
+            SET client_id = ?,
+                supplier_id = ?,
+                payee_email = ?,
+                payee_abn = ?,
+                custom_business_name = ?,
+                staff_id = ?,
+                custom_payee_name = ?,
+                client_reference = ?,
+                amount = ?,
+                services_json = ?,
+                invoice_reference = ?,
+                transaction_reference = ?,
+                activity_name = ?
+            WHERE id = ?
+          `).run(
             finalClientId,
+            resolvedSupplierId,
+            resolvedPayeeEmail,
+            resolvedPayeeAbn,
             finalBusinessName,
             finalStaffId,
             finalCustomStaffName,
+            cleanClientReference,
             totalAmount,
-            JSON.stringify(enrichedServices),
-            invoiceReference || null,
-            transactionReference || null,
+            JSON.stringify(normalizedItems),
+            invoiceReference ? String(invoiceReference).trim() : null,
+            transactionReference ? String(transactionReference).trim() : null,
             activityDescription,
             remittanceId
           );
-          // if there are new attachments, maybe append them, but for now just update what we have
+
           if (attachments.length > 0) {
-              db.prepare(`UPDATE remittances SET attachments_json=? WHERE id=?`).run(JSON.stringify(attachments), remittanceId);
+            const prevRow = db.prepare("SELECT attachments_json FROM remittances WHERE id = ?").get(remittanceId) as any;
+            let mergedAttachments = attachments;
+            try {
+              const prevArr = prevRow?.attachments_json ? JSON.parse(prevRow.attachments_json) : [];
+              if (Array.isArray(prevArr) && prevArr.length > 0) {
+                mergedAttachments = [...prevArr, ...attachments];
+              }
+            } catch {}
+            db.prepare("UPDATE remittances SET attachments_json = ? WHERE id = ?").run(
+              JSON.stringify(mergedAttachments),
+              remittanceId
+            );
           }
         } else {
-          const insertResult = db.prepare(
-            `INSERT INTO remittances (remittance_number, client_id, custom_business_name, staff_id, custom_payee_name, amount, status, services_json, attachments_json, invoice_reference, transaction_reference, activity_name)
-             VALUES (?, ?, ?, ?, ?, ?, 'GENERATED', ?, ?, ?, ?, ?)`
-          ).run(
+          const insertResult = db.prepare(`
+            INSERT INTO remittances (
+              remittance_number, client_id, supplier_id, payee_email, payee_abn,
+              custom_business_name, staff_id, custom_payee_name, client_reference,
+              amount, status, services_json, attachments_json,
+              invoice_reference, transaction_reference, activity_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY_TO_SEND', ?, ?, ?, ?, ?)
+          `).run(
             remittanceNumber,
             finalClientId,
+            resolvedSupplierId,
+            resolvedPayeeEmail,
+            resolvedPayeeAbn,
             finalBusinessName,
             finalStaffId,
             finalCustomStaffName,
+            cleanClientReference,
             totalAmount,
-            JSON.stringify(enrichedServices),
+            JSON.stringify(normalizedItems),
             JSON.stringify(attachments),
-            invoiceReference || null,
-            transactionReference || null,
+            invoiceReference ? String(invoiceReference).trim() : null,
+            transactionReference ? String(transactionReference).trim() : null,
             activityDescription
           );
-          remittanceId = insertResult.lastInsertRowid;
+          remittanceId = Number(insertResult.lastInsertRowid);
         }
-        
-        // Generate PDF
-        const remittance = db.prepare("SELECT * FROM remittances WHERE id = ?").get(remittanceId);
-        
-        let subfolder = (settingsMap.awsS3Folder || "Invoices/Attachments").trim();
-        if (subfolder.startsWith("/")) subfolder = subfolder.substring(1);
-        const rawSystemName = `${remittanceNumber}.pdf`;
-        
-        const path = require("path");
-        const fsLib = require("fs");
-        const PDFDocument = require("pdfkit");
-        
-        const systemName = path.posix.join(subfolder, rawSystemName);
-        const targetDir = path.join(process.cwd(), "uploads", subfolder);
-        if (!fsLib.existsSync(targetDir)) {
-          fsLib.mkdirSync(targetDir, { recursive: true });
-        }
-        const filePath = path.join(targetDir, rawSystemName);
-        const doc = new PDFDocument({ margin: 50 });
-        const writeStream = fsLib.createWriteStream(filePath);
-        doc.pipe(writeStream);
-        
-        const clientRow = finalClientId ? (db.prepare("SELECT * FROM clients WHERE id = ?").get(finalClientId) as any) : null;
-        let staffRow = { first_name: finalCustomStaffName || finalBusinessName || "Contractor", last_name: "" };
-        if (!isCustomStaff && finalStaffId) {
-           const dbStaff = db.prepare("SELECT * FROM users WHERE id = ?").get(finalStaffId) as any;
-           if (dbStaff) staffRow = dbStaff;
-        }
-        
-        const pdfData = {
-           shift: { funding_type: clientRow?.funding_type || "NDIS", actual_finish_time: new Date().toISOString() },
-           settingsMap: settingsMap,
-           invoiceNum: remittanceNumber,
-           invoiceDate: date,
-           lineItems: lineItems,
-           subtotal: calculatedAmount,
-           totalAmount: totalAmount,
-           gstAmount: calculatedGst,
-           client: clientRow,
-           customBusinessName: finalBusinessName || "",
-           contractor: staffRow,
-           invoiceReference,
-           transactionReference
-        };
-        
-        try {
-            buildRemittancePdf(doc, pdfData);
-        } catch(e) {
-            console.error("PDF generation failed:", e);
-        }
-        
-        doc.end();
-        writeStream.on("finish", () => {
-           db.prepare("UPDATE remittances SET file_path = ? WHERE id = ?").run(systemName, remittanceId);
-        });
 
-        res.json({ success: true, remittance: remittance });
+        // Generate branded Remittance PDF & save safely under /uploads/Suppliers/Remittances
+        const { buffer: pdfBuffer, filename: pdfFilename } = await generateRemittancePdfBuffer(remittanceId);
+        const remDir = path.resolve(UPLOADS_DIR, "Suppliers", "Remittances");
+        if (remDir.startsWith(UPLOADS_DIR + path.sep)) {
+          if (!fs.existsSync(remDir)) {
+            fs.mkdirSync(remDir, { recursive: true });
+          }
+          const pdfAbsPath = path.resolve(remDir, pdfFilename);
+          if (pdfAbsPath.startsWith(remDir + path.sep)) {
+            fs.writeFileSync(pdfAbsPath, pdfBuffer);
+            const relFilePath = path.posix.join("Suppliers/Remittances", pdfFilename);
+            db.prepare("UPDATE remittances SET file_path = ? WHERE id = ?").run(relFilePath, remittanceId);
+
+            const existingFileRow = db
+              .prepare("SELECT id FROM files WHERE folder_path = ? AND system_name = ? LIMIT 1")
+              .get("Suppliers/Remittances", pdfFilename) as any;
+            if (!existingFileRow) {
+              db.prepare(
+                "INSERT INTO files (original_name, system_name, size, folder_path, uploaded_by) VALUES (?, ?, ?, ?, ?)"
+              ).run(pdfFilename, pdfFilename, pdfBuffer.length, "Suppliers/Remittances", req.user?.userId || 1);
+            } else {
+              db.prepare("UPDATE files SET size = ? WHERE id = ?").run(pdfBuffer.length, existingFileRow.id);
+            }
+          }
+        }
+
+        // Optionally email the Remittance Advice PDF right away
+        const shouldEmailNow = sendEmailNow === true || sendEmailNow === "true" || sendEmailNow === "1";
+        let emailed = false;
+        let emailError: string | null = null;
+        let sentTo: string | null = null;
+
+        if (shouldEmailNow) {
+          const emailRes = await emailRemittanceById(remittanceId, resolvedPayeeEmail || undefined);
+          emailed = Boolean(emailRes.success);
+          sentTo = emailRes.sentTo || null;
+          if (!emailRes.success) {
+            emailError = emailRes.error || "Remittance created, but sending email failed.";
+          }
+        }
+
+        const savedRemittance = db.prepare(`
+          SELECT r.*, sup.company_name as supplier_company_name, sup.email as supplier_email
+          FROM remittances r
+          LEFT JOIN contractors sup ON r.supplier_id = sup.id
+          WHERE r.id = ?
+        `).get(remittanceId);
+
+        res.json({
+          success: true,
+          remittance: savedRemittance,
+          createdSupplier,
+          emailed,
+          sentTo,
+          emailError,
+        });
       } catch (e: any) {
         logger.error(`API Error: ${e}`, { error: "Internal Server Error" });
-        res.status(500).json({ error: e.message });
+        res.status(500).json({ error: e.message || "Failed to generate remittance" });
       }
     }
   );
