@@ -5,7 +5,6 @@ import { motion } from 'motion/react';
 import { Plus, Edit2, Ban, CheckCircle, UsersIcon, UserPlus, Calendar, FileText, Tractor, Sparkles, Zap, Wrench, Activity, Droplet, Apple, Footprints, Smile, Mic, Mail, Copy, Check, Download, X, RefreshCw, Landmark } from 'lucide-react';
 import StaffModal from './StaffModal';
 import InviteStaffModal from './InviteStaffModal';
-import ClientModal from './ClientModal';
 import ClientRosterModal from './ClientRosterModal';
 import ProviderModal from './ProviderModal';
 import ContractorModal from './ContractorModal';
@@ -173,9 +172,6 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
 
   const [isContractModalOpen, setIsContractModalOpen] = useState(false);
   const [contractStaffMember, setContractStaffMember] = useState<any>(null);
-
-  const [isClientModalOpen, setIsClientModalOpen] = useState(false);
-  const [selectedClient, setSelectedClient] = useState<any>(null);
 
   const [isRosterModalOpen, setIsRosterModalOpen] = useState(false);
   const [selectedRosterClient, setSelectedRosterClient] = useState<any>(null);
@@ -551,8 +547,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
       setSelectedStaff(null);
       setIsStaffModalOpen(true);
     } else if (activeTab === 'CLIENTS') {
-      setSelectedClient(null);
-      setIsClientModalOpen(true);
+      navigate(clientTab === 'HOME_CARE' ? '/clients/new?funding=HOME_CARE' : '/clients/new', { replace: true });
     } else if (activeTab === 'CONTRACTORS') {
       setSelectedContractor(null);
       setIsContractorModalOpen(true);
@@ -567,8 +562,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
   };
 
   const handleEditClient = (c: any) => {
-    setSelectedClient(c);
-    setIsClientModalOpen(true);
+    navigate(`/clients/${c.id}/edit`, { replace: true });
   };
 
   const handleRosterBuilder = (c: any) => {
@@ -1529,17 +1523,6 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
         isOpen={isInviteStaffModalOpen}
         onClose={() => setIsInviteStaffModalOpen(false)}
         token={token!}
-      />
-
-      <ClientModal
-        isOpen={isClientModalOpen}
-        onClose={() => setIsClientModalOpen(false)}
-        onSave={() => {
-          setIsClientModalOpen(false);
-          fetchData();
-        }}
-        token={token!}
-        client={selectedClient}
       />
 
       <ClientRosterModal

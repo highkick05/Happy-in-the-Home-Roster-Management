@@ -69,6 +69,7 @@ const loadStaffClientsView = () => import('./components/Directory/StaffClientsVi
 const loadStaffDashboardView = () => import('./components/Directory/StaffDashboardView');
 const loadStaffDocumentsView = () => import('./components/StaffDocuments/StaffDocumentsView');
 const loadClientDashboardView = () => import('./components/Directory/ClientDashboardView');
+const loadClientProfileEditView = () => import('./components/Directory/ClientProfileEditView');
 const loadClientBudgetSwitchboard = () => import('./components/Directory/ClientBudgetSwitchboard');
 const loadClientDocumentsView = () => import('./components/ClientDocuments/ClientDocumentsView');
 const loadSettingsView = () => import('./components/Settings/SettingsView');
@@ -84,6 +85,7 @@ const StaffClientsView = lazyWithRetry(loadStaffClientsView, 'StaffClientsView')
 const StaffDashboardView = lazyWithRetry(loadStaffDashboardView, 'StaffDashboardView');
 const StaffDocumentsView = lazyWithRetry(loadStaffDocumentsView, 'StaffDocumentsView');
 const ClientDashboardView = lazyWithRetry(loadClientDashboardView, 'ClientDashboardView');
+const ClientProfileEditView = lazyWithRetry(loadClientProfileEditView, 'ClientProfileEditView');
 const ClientBudgetSwitchboard = lazyWithRetry(loadClientBudgetSwitchboard, 'ClientBudgetSwitchboard');
 const ClientDocumentsView = lazyWithRetry(loadClientDocumentsView, 'ClientDocumentsView');
 const SettingsView = lazyWithRetry(loadSettingsView, 'SettingsView');
@@ -103,6 +105,7 @@ interface WorkspaceTabItem {
 const STATIC_WORKSPACE_LABELS: Record<string, { label: string; kind: 'roster' | 'client' | 'staff' | 'budget' | 'general' }> = {
   '/roster': { label: 'Roster', kind: 'roster' },
   '/clients': { label: 'Clients', kind: 'client' },
+  '/clients/new': { label: 'New Client', kind: 'client' },
   '/staff': { label: 'Staff', kind: 'staff' },
   '/providers': { label: 'Providers', kind: 'general' },
   '/suppliers': { label: 'Suppliers', kind: 'general' },
@@ -391,8 +394,23 @@ function Layout() {
         staff: Object.keys(staffMap).length > 0 ? staffMap : prev.staff,
       }));
     };
+    const handleClientDirectoryUpsert = (e: Event) => {
+      const detail = (e as CustomEvent<{ id?: string; name?: string }>).detail;
+      if (!detail?.id || !detail?.name) return;
+      setDirectoryNameMap((prev) => ({
+        ...prev,
+        clients: {
+          ...prev.clients,
+          [String(detail.id)]: detail.name,
+        },
+      }));
+    };
     window.addEventListener('roster-directory-loaded', handleRosterDirectoryLoaded);
-    return () => window.removeEventListener('roster-directory-loaded', handleRosterDirectoryLoaded);
+    window.addEventListener('client-directory-upsert', handleClientDirectoryUpsert);
+    return () => {
+      window.removeEventListener('roster-directory-loaded', handleRosterDirectoryLoaded);
+      window.removeEventListener('client-directory-upsert', handleClientDirectoryUpsert);
+    };
   }, [isAdmin]);
 
   React.useEffect(() => {
@@ -415,7 +433,7 @@ function Layout() {
 
     // Trigger a single lightweight name refresh per unknown client/staff ID
     const clientMatch = path.match(/^\/clients\/([^/]+)/);
-    if (clientMatch) {
+    if (clientMatch && clientMatch[1] !== 'new') {
       const cid = clientMatch[1];
       const lookupKey = `client:${cid}`;
       if (!directoryNameMapRef.current.clients[cid] && !attemptedLookupKeysRef.current.has(lookupKey)) {
@@ -455,6 +473,11 @@ function Layout() {
     if (clientDocsMatch) {
       const name = directoryNameMap.clients[clientDocsMatch[1]] || `Client #${clientDocsMatch[1]}`;
       return { label: `${name} • Docs`, kind: 'client' };
+    }
+    const clientEditMatch = path.match(/^\/clients\/([^/]+)\/edit$/);
+    if (clientEditMatch) {
+      const name = directoryNameMap.clients[clientEditMatch[1]] || `Client #${clientEditMatch[1]}`;
+      return { label: `${name} • Edit Profile`, kind: 'client' };
     }
     const clientMatch = path.match(/^\/clients\/([^/]+)$/);
     if (clientMatch) {
@@ -915,7 +938,7 @@ function Layout() {
             </div>
           </header>
         )}
-        <main className={`flex-1 ${location.pathname.includes('/travel-logs') || location.pathname.includes('/vehicles') || location.pathname.includes('/roster') || location.pathname.includes('/kiosk') || location.pathname.includes('/files') || location.pathname.includes('/chat') || location.pathname.includes('/email') || location.pathname.includes('/documents') ? 'overflow-hidden flex flex-col min-h-0' : 'overflow-auto'} print:overflow-visible ${location.pathname.includes('/files') || location.pathname.includes('/chat') || location.pathname.includes('/email') || location.pathname.includes('/documents') ? 'p-0' : location.pathname.includes('/roster') ? 'p-0 md:py-2 md:pl-4 md:pr-3' : location.pathname.includes('/kiosk') ? 'p-0 md:pt-4 md:pb-6 md:px-8' : 'p-4 md:pt-4 md:pb-6 md:px-8'} print:p-0 relative`}>
+        <main className={`flex-1 ${location.pathname.includes('/travel-logs') || location.pathname.includes('/vehicles') || location.pathname.includes('/roster') || location.pathname.includes('/kiosk') || location.pathname.includes('/files') || location.pathname.includes('/chat') || location.pathname.includes('/email') || location.pathname.includes('/documents') || location.pathname.endsWith('/edit') || location.pathname === '/clients/new' ? 'overflow-hidden flex flex-col min-h-0' : 'overflow-auto'} print:overflow-visible ${location.pathname.includes('/files') || location.pathname.includes('/chat') || location.pathname.includes('/email') || location.pathname.includes('/documents') ? 'p-0' : location.pathname.includes('/roster') ? 'p-0 md:py-2 md:pl-4 md:pr-3' : location.pathname.includes('/kiosk') ? 'p-0 md:pt-4 md:pb-6 md:px-8' : 'p-4 md:pt-4 md:pb-6 md:px-8'} print:p-0 relative`}>
           {/* Admin Keep-Alive Roster: stays mounted in memory for 0ms instant switching while Staff Mobile PWA mounts fresh via Outlet */}
           {isAdmin && hasMountedAdminRoster && (
             <div className={isRosterRoute ? 'flex-1 flex flex-col min-h-0 h-full w-full' : 'hidden print:hidden'}>
@@ -1047,7 +1070,9 @@ export default function App() {
                   <Route path="/staff/:id" element={<ProtectedRoute adminOnly><StaffDashboardView /></ProtectedRoute>} />
                   <Route path="/staff/:id/documents" element={<ProtectedRoute adminOnly><StaffDocumentsView /></ProtectedRoute>} />
                   <Route path="/clients" element={<ProtectedRoute adminOnly><StaffClientsView type="CLIENTS" /></ProtectedRoute>} />
+                  <Route path="/clients/new" element={<ProtectedRoute adminOnly><ClientProfileEditView /></ProtectedRoute>} />
                   <Route path="/clients/:id" element={<ProtectedRoute adminOnly><ClientDashboardView /></ProtectedRoute>} />
+                  <Route path="/clients/:id/edit" element={<ProtectedRoute adminOnly><ClientProfileEditView /></ProtectedRoute>} />
                   <Route path="/clients/:id/budget" element={<ProtectedRoute adminOnly><ClientBudgetSwitchboard /></ProtectedRoute>} />
                   <Route path="/clients/:id/documents" element={<ProtectedRoute adminOnly><ClientDocumentsView /></ProtectedRoute>} />
                   <Route path="/providers" element={<ProtectedRoute adminOnly><StaffClientsView type="PROVIDERS" /></ProtectedRoute>} />

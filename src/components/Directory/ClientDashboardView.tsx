@@ -6,7 +6,6 @@ import {
   CheckCircle2, Edit2, ClipboardEdit, Calculator, Save, X, 
   Loader2, ShieldCheck, Sparkles, TrendingUp, AlertTriangle, Layers, Clock, ArrowRight 
 } from 'lucide-react';
-import ClientModal from './ClientModal';
 import ClientRosterModal from './ClientRosterModal';
 import { getAvatarUrl } from '../../utils/avatar';
 import { getFinancialYearQuarters, getCurrentFinancialYearAndQuarter } from './HomeCareBudgetView';
@@ -81,7 +80,6 @@ export default function ClientDashboardView() {
   const [loading, setLoading] = useState(true);
   const [budgetHealth, setBudgetHealth] = useState<BudgetHealthState | null>(null);
 
-  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isRosterModalOpen, setIsRosterModalOpen] = useState(false);
   const [isEditingCarePlan, setIsEditingCarePlan] = useState(false);
   const [carePlanNotes, setCarePlanNotes] = useState('');
@@ -373,11 +371,6 @@ export default function ClientDashboardView() {
     }
   };
 
-  const handleClientSaved = () => {
-    setIsEditModalOpen(false);
-    fetchData();
-  };
-
   if (loading) {
     return <div className="p-8 text-center text-[#8B949E] text-xs">Loading client details...</div>;
   }
@@ -505,38 +498,28 @@ export default function ClientDashboardView() {
           </div>
         </div>
 
-        {/* Top Right Action Shortcuts - Compact & Uniform */}
+        {/* Top Right Action Shortcuts - Ordered by Usage Frequency */}
         <div className="flex items-center gap-1.5 flex-wrap">
           <button 
             type="button"
-            onClick={() => navigate(`/clients/${id}/documents`, { replace: true })}
-            className="px-2.5 py-1 min-h-[30px] bg-brand-navy border border-border-subtle hover:border-brand-teal text-[#8B949E] hover:text-[#E6EDF3] rounded text-xs font-medium flex items-center space-x-1.5 transition-colors shadow-xs"
-            title="Documents"
-          >
-            <FileText className="w-3.5 h-3.5 text-brand-teal" />
-            <span>Documents</span>
-          </button>
-          
-          <button 
-            type="button"
-            onClick={() => navigate(`/clients/${id}/budget`, { replace: true })}
-            className="px-2.5 py-1 min-h-[30px] bg-brand-navy border border-border-subtle hover:border-brand-blue text-[#8B949E] hover:text-[#E6EDF3] rounded text-xs font-medium flex items-center space-x-1.5 transition-colors shadow-xs"
-            title="Budget"
-          >
-            <Calculator className="w-3.5 h-3.5 text-brand-blue" />
-            <span>Budget</span>
-          </button>
-
-          <button 
-            type="button"
-            onClick={() => setIsEditModalOpen(true)}
-            className="px-2.5 py-1 min-h-[30px] bg-brand-navy border border-border-subtle hover:border-brand-teal text-[#8B949E] hover:text-[#E6EDF3] rounded text-xs font-medium flex items-center space-x-1.5 transition-colors shadow-xs"
+            onClick={() => navigate(`/clients/${id}/edit`, { replace: true })}
+            className="px-2.5 py-1 min-h-[30px] bg-brand-teal/15 border border-brand-teal/50 hover:bg-brand-teal/25 hover:border-brand-teal text-[#E6EDF3] rounded text-xs font-medium flex items-center space-x-1.5 transition-colors shadow-xs"
             title="Edit Profile"
           >
             <Edit2 className="w-3.5 h-3.5 text-brand-teal" />
             <span>Edit Profile</span>
           </button>
-          
+
+          <button 
+            type="button"
+            onClick={() => navigate('/progress-notes?client=' + client.id)}
+            className="px-2.5 py-1 min-h-[30px] bg-brand-navy border border-border-subtle hover:border-purple-400 text-[#8B949E] hover:text-[#E6EDF3] rounded text-xs font-medium flex items-center space-x-1.5 transition-colors shadow-xs"
+            title="Progress Notes"
+          >
+            <ClipboardEdit className="w-3.5 h-3.5 text-purple-400" />
+            <span>Progress Notes</span>
+          </button>
+
           <button 
             type="button"
             onClick={() => setIsRosterModalOpen(true)}
@@ -549,12 +532,22 @@ export default function ClientDashboardView() {
 
           <button 
             type="button"
-            onClick={() => navigate('/progress-notes?client=' + client.id)}
-            className="px-2.5 py-1 min-h-[30px] bg-brand-navy border border-border-subtle hover:border-purple-400 text-[#8B949E] hover:text-[#E6EDF3] rounded text-xs font-medium flex items-center space-x-1.5 transition-colors shadow-xs"
-            title="Progress Notes"
+            onClick={() => navigate(`/clients/${id}/budget`, { replace: true })}
+            className="px-2.5 py-1 min-h-[30px] bg-brand-navy border border-border-subtle hover:border-brand-blue text-[#8B949E] hover:text-[#E6EDF3] rounded text-xs font-medium flex items-center space-x-1.5 transition-colors shadow-xs"
+            title="Budget"
           >
-            <ClipboardEdit className="w-3.5 h-3.5 text-purple-400" />
-            <span>Progress Notes</span>
+            <Calculator className="w-3.5 h-3.5 text-brand-blue" />
+            <span>Budget</span>
+          </button>
+
+          <button 
+            type="button"
+            onClick={() => navigate(`/clients/${id}/documents`, { replace: true })}
+            className="px-2.5 py-1 min-h-[30px] bg-brand-navy border border-border-subtle hover:border-brand-teal text-[#8B949E] hover:text-[#E6EDF3] rounded text-xs font-medium flex items-center space-x-1.5 transition-colors shadow-xs"
+            title="Documents"
+          >
+            <FileText className="w-3.5 h-3.5 text-brand-teal" />
+            <span>Documents</span>
           </button>
         </div>
       </div>
@@ -922,14 +915,6 @@ export default function ClientDashboardView() {
 
         </div>
       </div>
-
-      <ClientModal
-        isOpen={isEditModalOpen}
-        onClose={() => setIsEditModalOpen(false)}
-        client={client}
-        onSave={handleClientSaved}
-        token={token!}
-      />
 
       <ClientRosterModal
         isOpen={isRosterModalOpen}
