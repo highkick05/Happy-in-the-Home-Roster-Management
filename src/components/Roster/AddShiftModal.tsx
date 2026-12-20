@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Plus, Trash2, AlertCircle, Check } from 'lucide-react';
+import { X, Plus, Trash2, AlertCircle, Check, Calendar } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import CustomDatePicker from '../ui/CustomDatePicker';
 import CustomTimePicker from '../ui/CustomTimePicker';
@@ -48,6 +48,166 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
   const [endOdometer, setEndOdometer] = useState('');
 
 
+  const [extraHolidays, setExtraHolidays] = useState<any[]>([]);
+  const fetchedHolidayYearsRef = useRef<Set<string>>(new Set());
+
+  const allHolidays = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const h of [...holidays, ...extraHolidays]) {
+      if (h?.date) {
+        const key = `${String(h.date).slice(0, 10)}::${h.name || ''}`;
+        if (!map.has(key)) map.set(key, h);
+      }
+    }
+    return Array.from(map.values());
+  }, [holidays, extraHolidays]);
+
+  const activeStateKey = String(settings?.state || 'WA').replace(/['"]+/g, '').trim().toUpperCase() || 'WA';
+
+  // Ensure Public Holidays are loaded for whichever year the user picks in Start Date
+  useEffect(() => {
+    if (!isOpen || !token || !startDate || !/^\d{4}-\d{2}-\d{2}/.test(startDate)) return;
+    const yr = startDate.slice(0, 4);
+    const hasYearInProps = holidays.some(h => h?.date && String(h.date).startsWith(yr));
+    const cacheKey = `${activeStateKey}:${yr}`;
+    if (hasYearInProps || fetchedHolidayYearsRef.current.has(cacheKey)) return;
+
+    fetchedHolidayYearsRef.current.add(cacheKey);
+    let cancelled = false;
+    fetch(`/api/holidays?year=${yr}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!cancelled && data && Array.isArray(data.holidays)) {
+          setExtraHolidays(prev => [...prev, ...data.holidays]);
+        }
+      })
+      .catch(err => console.error('Failed to fetch holidays for year', yr, err));
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, startDate, token, holidays, activeStateKey]);
+
+  const isHomeCareServiceObj = (service: any, parsedRates?: Record<string, any>) => {
+    const t = String(service?.type || '').trim().toUpperCase();
+    if (t === 'HOME_CARE' || t === 'HOME CARE' || t === 'HCP') return true;
+    if (
+      parsedRates &&
+      (parsedRates['Weekday'] !== undefined ||
+        parsedRates['Saturday'] !== undefined ||
+        parsedRates['Sunday'] !== undefined ||
+        parsedRates['Public Holiday'] !== undefined)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const matchesAnyStandardRate = (val: number, service: any): boolean => {
+    if (!service || isNaN(val)) return false;
+    const approxEq = (a: number, b: number) => Math.abs(a - b) < 0.005;
+    if (service.rate !== undefined && service.rate !== null && approxEq(val, Number(service.rate))) {
+      return true;
+    }
+    if (service.rates_json) {
+      try {
+        const rates = typeof service.rates_json === 'string' ? JSON.parse(service.rates_json) : service.rates_json;
+        if (rates && typeof rates === 'object') {
+          for (const v of Object.values(rates)) {
+            const num = Number(v);
+            if (!isNaN(num) && approxEq(val, num)) return true;
+          }
+        }
+      } catch {}
+    }
+    return false;
+  };
+
+  const getServiceDetailsForDate = (
+    s: ServiceFormEntry,
+    targetDate: string,
+    holidayPool: any[] = allHolidays
+  ): { rate: number; unit: string; name: string; rateTierLabel: string | null; isHomeCareMultiRate: boolean } => {
+    if (s.serviceId === 'orientation') {
+      return { rate: 0, unit: 'Hour', name: 'Orientation', rateTierLabel: null, isHomeCareMultiRate: false };
+    }
+    if (s.serviceId === 'custom') {
+      return {
+        rate: s.rateOverride !== undefined && s.rateOverride !== '' ? Number(s.rateOverride) : 0,
+        unit: 'Hour',
+        name: s.customName || 'Custom Service',
+        rateTierLabel: null,
+        isHomeCareMultiRate: false
+      };
+    }
+    const service = servicesList.find(x => String(x.id) === String(s.serviceId));
+    if (!service) return { rate: 0, unit: 'Hour', name: '', rateTierLabel: null, isHomeCareMultiRate: false };
+
+    const baseRate = Number(service.rate || 0);
+    let dayOfWeek = -1;
+    let isPublicHoliday = false;
+
+    if (targetDate) {
+      const d = new Date(targetDate + 'T12:00:00');
+      dayOfWeek = d.getDay();
+      isPublicHoliday = holidayPool.some(h => h?.date && String(h.date).startsWith(targetDate));
+    }
+
+    let finalRate = baseRate;
+    let rateTierLabel: string | null = null;
+    let isHomeCareMultiRate = false;
+
+    let parsedRates: Record<string, any> | null = null;
+    if (service.rates_json) {
+      try {
+        parsedRates = typeof service.rates_json === 'string' ? JSON.parse(service.rates_json) : service.rates_json;
+      } catch {}
+    }
+
+    if (parsedRates && isHomeCareServiceObj(service, parsedRates)) {
+      isHomeCareMultiRate = true;
+      if (isPublicHoliday && Number(parsedRates['Public Holiday']) > 0) {
+        finalRate = Number(parsedRates['Public Holiday']);
+        rateTierLabel = 'Public Holiday';
+      } else if (dayOfWeek === 0 && Number(parsedRates['Sunday']) > 0) {
+        finalRate = Number(parsedRates['Sunday']);
+        rateTierLabel = 'Sunday';
+      } else if (dayOfWeek === 6 && Number(parsedRates['Saturday']) > 0) {
+        finalRate = Number(parsedRates['Saturday']);
+        rateTierLabel = 'Saturday';
+      } else if (Number(parsedRates['Weekday']) > 0) {
+        finalRate = Number(parsedRates['Weekday']);
+        rateTierLabel = 'Weekday';
+      } else if (Number(parsedRates['Weekday (Non-Standard)']) > 0) {
+        finalRate = Number(parsedRates['Weekday (Non-Standard)']);
+        rateTierLabel = 'Weekday';
+      }
+    } else if (String(service.type || '').toUpperCase() === 'NDIS' && parsedRates) {
+      const region = String(settings?.ndisRegion || 'NSW').replace(/['"]+/g, '').trim() || 'NSW';
+      if (parsedRates[region] !== undefined && !isNaN(Number(parsedRates[region]))) {
+        finalRate = Number(parsedRates[region]);
+      }
+    }
+
+    if (
+      finalRate === 0 &&
+      (service.name?.toLowerCase().includes('provider travel') ||
+        service.name?.toLowerCase().includes('activity based transport'))
+    ) {
+      finalRate = 1.00;
+    }
+
+    return {
+      rate: finalRate,
+      unit: service.unit || 'Hour',
+      name: service.name || '',
+      rateTierLabel,
+      isHomeCareMultiRate
+    };
+  };
+
   useEffect(() => {
     if (isOpen) {
       setStaffId(initialData?.staffId || '');
@@ -66,8 +226,6 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
       
       let pNote = extractPlainNoteText(initialData?.progressNote || '');
       let cNotes = extractPlainNoteText(initialData?.notes || '');
-      const isHistCheck = !!initialData?.isHistorical || (initialData?.status === 'COMPLETED' && cNotes.includes('[HISTORICAL]'));
-      
       
       if (!pNote && cNotes.includes('[HISTORICAL]')) {
          cNotes = cNotes.replace('[HISTORICAL]', '').trim();
@@ -100,16 +258,44 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
 
       if (initialData?.servicesData && initialData.servicesData.length > 0) {
         setServicesData(initialData.servicesData.map((s: any) => {
-          const sName = (s.serviceName || s.name || s.customName || '').toLowerCase();
+          const sIdStr = String(s.serviceId || '');
+          const matchedSrv = servicesList.find(x => String(x.id) === sIdStr);
+          const sName = (matchedSrv?.name || s.serviceName || s.name || s.customName || '').toLowerCase();
           const isABT = sName.includes('activity based transport');
+          const isPT = sName.includes('provider travel');
+          const isCustomOrOrient = sIdStr === 'custom' || sIdStr === 'orientation';
           const rawQty = s.qtyOverride ?? s.qty;
           const resolvedQty = (isABT && (!rawQty || Number(rawQty) === 0) && Number(initialData?.abtKm) > 0)
             ? Number(initialData.abtKm)
             : rawQty;
+
+          // Strip legacy auto-baked standard rates so day-of-week & Public Holiday rates stay dynamic.
+          // Genuine custom rates (that do not match any standard catalog rate) are preserved.
+          let cleanedRateOverride: number | string | undefined = s.rateOverride;
+          if (
+            !isCustomOrOrient &&
+            !isABT &&
+            !isPT &&
+            matchedSrv &&
+            s.rateOverride !== undefined &&
+            s.rateOverride !== null &&
+            s.rateOverride !== ''
+          ) {
+            const overrideNum = Number(s.rateOverride);
+            const stdForStart = getServiceDetailsForDate({ ...s, serviceId: sIdStr }, startD, holidays).rate;
+            if (
+              !isNaN(overrideNum) &&
+              (Math.abs(overrideNum - stdForStart) < 0.005 || matchesAnyStandardRate(overrideNum, matchedSrv))
+            ) {
+              cleanedRateOverride = '';
+            }
+          }
+
           return {
             ...s,
-            serviceId: String(s.serviceId),
-            qtyOverride: resolvedQty
+            serviceId: sIdStr,
+            qtyOverride: resolvedQty,
+            rateOverride: cleanedRateOverride
           };
         }));
       } else {
@@ -133,50 +319,57 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
     return Math.max(0, diff / (1000 * 60 * 60));
   }, [startTime, endTime, startDate, endDate]);
 
-  const getServiceDetails = (s: ServiceFormEntry) => {
-    if (s.serviceId === 'orientation') { return { rate: 0, unit: 'Hour', name: 'Orientation' }; }
-    if (s.serviceId === 'custom') {
-      return { 
-        rate: s.rateOverride !== undefined && s.rateOverride !== '' ? Number(s.rateOverride) : 0, 
-        unit: 'Hour', 
-        name: s.customName || 'Custom Service' 
-      };
-    }
-    const service = servicesList.find(x => String(x.id) === s.serviceId);
-    if (!service) return { rate: 0, unit: 'Hour', name: '' };
-    
-    let baseRate = Number(service.rate);
-    let dayOfWeek = -1;
-    let isPublicHoliday = false;
+  const matchedPublicHoliday = useMemo(() => {
+    if (!startDate) return null;
+    return allHolidays.find(h => h?.date && String(h.date).startsWith(startDate)) || null;
+  }, [startDate, allHolidays]);
 
-    if (startDate) {
-      const d = new Date(startDate + 'T12:00:00');
-      dayOfWeek = d.getDay();
-      
-      const dateStr = startDate; // date is in YYYY-MM-DD format
-      isPublicHoliday = holidays.some(h => h.date.startsWith(dateStr));
+  const getServiceDetails = (s: ServiceFormEntry) => {
+    return getServiceDetailsForDate(s, startDate, allHolidays);
+  };
+
+  const getNdisDayMismatchWarning = (s: ServiceFormEntry): string | null => {
+    if (!startDate || !s.serviceId || s.serviceId === 'custom' || s.serviceId === 'orientation') return null;
+    const service = servicesList.find(x => String(x.id) === String(s.serviceId));
+    if (!service || String(service.type || '').toUpperCase() !== 'NDIS') return null;
+
+    const nameLower = String(service.name || '').toLowerCase();
+    const isItemPublicHoliday = nameLower.includes('public holiday');
+    const isItemSunday = nameLower.includes('sunday');
+    const isItemSaturday = nameLower.includes('saturday');
+    const isItemWeekday = nameLower.includes('weekday');
+
+    // Only warn when the NDIS service item explicitly encodes a day-of-week or Public Holiday tier
+    if (!isItemPublicHoliday && !isItemSunday && !isItemSaturday && !isItemWeekday) return null;
+
+    const d = new Date(startDate + 'T12:00:00');
+    const dayOfWeek = d.getDay();
+    const isShiftPH = Boolean(matchedPublicHoliday);
+    const isShiftSun = !isShiftPH && dayOfWeek === 0;
+    const isShiftSat = !isShiftPH && dayOfWeek === 6;
+    const isShiftWeekday = !isShiftPH && dayOfWeek >= 1 && dayOfWeek <= 5;
+
+    const itemDayLabel = isItemPublicHoliday
+      ? 'Public Holiday'
+      : isItemSunday
+        ? 'Sunday'
+        : isItemSaturday
+          ? 'Saturday'
+          : 'Weekday';
+
+    if (isShiftPH && !isItemPublicHoliday) {
+      return `Shift date is a Public Holiday (${matchedPublicHoliday.name}), but this NDIS service is a ${itemDayLabel} item. Consider switching to the Public Holiday NDIS line item.`;
     }
-    
-    let finalRate = baseRate;
-    if (service.type === 'HOME_CARE' && service.rates_json) {
-       try {
-          const rates = JSON.parse(service.rates_json);
-          if (isPublicHoliday && rates['Public Holiday']) finalRate = Number(rates['Public Holiday']);
-          else if (dayOfWeek === 0 && rates['Sunday']) finalRate = Number(rates['Sunday']);
-          else if (dayOfWeek === 6 && rates['Saturday']) finalRate = Number(rates['Saturday']);
-          else if (rates['Weekday']) finalRate = Number(rates['Weekday']);
-       } catch(e) {}
-    } else if (service.type === 'NDIS' && service.rates_json) {
-       try {
-          const rates = JSON.parse(service.rates_json);
-          const region = settings?.ndisRegion || 'NSW';
-          if (rates[region] !== undefined) finalRate = Number(rates[region]);
-       } catch(e) {}
+    if (isShiftSat && !isItemSaturday) {
+      return `Shift date is a Saturday, but this NDIS service is a ${itemDayLabel} item. Consider switching to the Saturday NDIS line item.`;
     }
-    if (finalRate === 0 && (service.name?.toLowerCase().includes('provider travel') || service.name?.toLowerCase().includes('activity based transport'))) {
-      finalRate = 1.00;
+    if (isShiftSun && !isItemSunday) {
+      return `Shift date is a Sunday, but this NDIS service is a ${itemDayLabel} item. Consider switching to the Sunday NDIS line item.`;
     }
-    return { rate: finalRate, unit: service.unit || 'Hour', name: service.name || '' };
+    if (isShiftWeekday && !isItemWeekday) {
+      return `Shift date is a Weekday, but this NDIS service is a ${itemDayLabel} item. Consider switching to a Weekday NDIS line item.`;
+    }
+    return null;
   };
 
   const selectedClient = useMemo(() => {
@@ -283,6 +476,8 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
       copy[index] = { ...copy[index], [field]: value };
       if (field === 'serviceId') {
         const entry = copy[index];
+        // Reset rate override when switching services so the newly chosen service's standard rate applies
+        entry.rateOverride = '';
         const dur = parseFloat(durationStr);
         if (!isNaN(dur) && dur > 0 && isMainShiftService(entry)) {
           entry.qtyOverride = dur % 1 === 0 ? dur : parseFloat(dur.toFixed(2));
@@ -300,8 +495,58 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
 
   const handleStartDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
      const newStartD = e.target.value;
+     const prevStartD = startDate;
      setStartDate(newStartD);
-     syncDurationAndServices(newStartD, startTime, endDate, endTime);
+
+     // Automatically shift End Date by the same day offset (keeps same-day shifts on the new day,
+     // and shifts overnight shifts by the same delta)
+     let nextEndD = endDate;
+     if (newStartD) {
+       if (prevStartD && endDate) {
+         const prevS = new Date(`${prevStartD}T12:00:00`);
+         const prevE = new Date(`${endDate}T12:00:00`);
+         const daySpanMs = Math.max(0, prevE.getTime() - prevS.getTime());
+         const newE = new Date(new Date(`${newStartD}T12:00:00`).getTime() + daySpanMs);
+         nextEndD = newE.toLocaleDateString('en-CA');
+       } else {
+         nextEndD = newStartD;
+       }
+       setEndDate(nextEndD);
+     }
+
+     // Clear any stale standard-rate override that matched the previous date so the new day's rate applies immediately
+     if (prevStartD && newStartD && prevStartD !== newStartD) {
+       setServicesData(prev =>
+         prev.map(s => {
+           if (
+             !s.serviceId ||
+             s.serviceId === 'custom' ||
+             s.serviceId === 'orientation' ||
+             s.rateOverride === undefined ||
+             s.rateOverride === null ||
+             s.rateOverride === ''
+           ) {
+             return s;
+           }
+           const srv = servicesList.find(x => String(x.id) === String(s.serviceId));
+           const lowerName = String(srv?.name || '').toLowerCase();
+           if (lowerName.includes('provider travel') || lowerName.includes('activity based transport')) {
+             return s;
+           }
+           const overrideNum = Number(s.rateOverride);
+           const prevStdRate = getServiceDetailsForDate(s, prevStartD, allHolidays).rate;
+           if (
+             !isNaN(overrideNum) &&
+             (Math.abs(overrideNum - prevStdRate) < 0.005 || (srv && matchesAnyStandardRate(overrideNum, srv)))
+           ) {
+             return { ...s, rateOverride: '' };
+           }
+           return s;
+         })
+       );
+     }
+
+     syncDurationAndServices(newStartD, startTime, nextEndD, endTime);
   };
 
   const handleDurationChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -389,18 +634,39 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
             const isProviderTravel = name.toLowerCase().includes('provider travel');
             const isABT = name.toLowerCase().includes('activity based transport');
             const isTravelOrTransport = isProviderTravel || isABT;
+            const isCustomService = s.serviceId === 'custom';
+            const isOrientation = s.serviceId === 'orientation';
             const canEditTravelQty = isHistorical || (isCompletedShift && isABT);
             const effectiveQty = (isTravelOrTransport && !canEditTravelQty) ? 0 : (s.qtyOverride !== undefined && s.qtyOverride !== '' ? Number(s.qtyOverride) : (isABT ? 0 : (unit === 'Hour' ? shiftHours : 1)));
-            const effectiveRate = (s.rateOverride !== undefined && s.rateOverride !== '') ? Number(s.rateOverride) : rate;
-            return {
+            const hasExplicitOverride =
+              s.rateOverride !== undefined &&
+              s.rateOverride !== null &&
+              s.rateOverride !== '' &&
+              !isNaN(Number(s.rateOverride));
+            // Only persist rateOverride when it's a custom service, orientation, travel/ABT,
+            // or an explicit custom rate that differs from the standard day-of-week/Public Holiday rate.
+            let persistedRateOverride: number | undefined = undefined;
+            if (isOrientation) {
+              persistedRateOverride = 0;
+            } else if (isCustomService || isTravelOrTransport) {
+              persistedRateOverride = hasExplicitOverride ? Number(s.rateOverride) : rate;
+            } else if (hasExplicitOverride && Math.abs(Number(s.rateOverride) - rate) >= 0.005) {
+              persistedRateOverride = Number(s.rateOverride);
+            }
+            const entryPayload: any = {
                 ...s,
-                serviceId: s.serviceId === 'custom' ? 'custom' : (s.serviceId === 'orientation' ? 'orientation' : (s.serviceId ? parseInt(s.serviceId, 10) : null)),
-                customName: s.serviceId === 'orientation' ? 'Orientation' : s.customName,
-                serviceName: s.serviceId === 'orientation' ? 'Orientation' : (name || s.customName || ''),
-                name: s.serviceId === 'orientation' ? 'Orientation' : (name || s.customName || ''),
+                serviceId: isCustomService ? 'custom' : (isOrientation ? 'orientation' : (s.serviceId ? parseInt(s.serviceId, 10) : null)),
+                customName: isOrientation ? 'Orientation' : s.customName,
+                serviceName: isOrientation ? 'Orientation' : (name || s.customName || ''),
+                name: isOrientation ? 'Orientation' : (name || s.customName || ''),
                 qtyOverride: effectiveQty,
-                rateOverride: effectiveRate
             };
+            if (persistedRateOverride !== undefined) {
+              entryPayload.rateOverride = persistedRateOverride;
+            } else {
+              delete entryPayload.rateOverride;
+            }
+            return entryPayload;
         }),
         ignoreConflicts
       };
@@ -550,6 +816,15 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
                 </div>
               </div>
 
+              {matchedPublicHoliday && (
+                <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
+                  <Calendar className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                  <span>
+                    <strong className="font-semibold">Public Holiday ({activeStateKey}):</strong> {matchedPublicHoliday.name}
+                  </span>
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-[12px] font-medium text-zinc-400 mb-1.5">Start Time *</label>
@@ -611,13 +886,22 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
 
               <div className="space-y-3">
                 {servicesData.map((s, index) => {
-                  const { rate, unit, name } = getServiceDetails(s);
+                  const { rate, unit, name, rateTierLabel } = getServiceDetails(s);
+                  const ndisWarning = getNdisDayMismatchWarning(s);
                   
                   const isProviderTravel = name.toLowerCase().includes('provider travel');
                   const isABT = name.toLowerCase().includes('activity based transport');
                   const isTravelOrTransport = isProviderTravel || isABT;
                   const canEditTravelQty = isHistorical || (isCompletedShift && isABT);
                   
+                  const hasCustomRate =
+                    s.serviceId !== 'custom' &&
+                    s.serviceId !== 'orientation' &&
+                    s.rateOverride !== undefined &&
+                    s.rateOverride !== null &&
+                    s.rateOverride !== '' &&
+                    Math.abs(Number(s.rateOverride) - rate) >= 0.005;
+
                   const effectiveQty = (isTravelOrTransport && !canEditTravelQty) ? 0 : (s.qtyOverride !== undefined && s.qtyOverride !== '' ? Number(s.qtyOverride) : (isABT ? 0 : (unit === 'Hour' ? shiftHours : 1)));
                   const effectiveRate = (s.rateOverride !== undefined && s.rateOverride !== '') ? Number(s.rateOverride) : rate;
                   const subtotal = effectiveQty * effectiveRate;
@@ -664,6 +948,12 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
                         {clientId && selectedClient?.service_ids?.length === 0 && (
                           <p className="text-xs text-amber-500 mt-1">Showing all services (no personalised services set up).</p>
                         )}
+                        {ndisWarning && (
+                          <div className="mt-2 flex items-start gap-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
+                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                            <span>{ndisWarning}</span>
+                          </div>
+                        )}
                       </div>
                       
                       {s.serviceId && (
@@ -674,7 +964,31 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
                               <span className="text-zinc-300">{unit}</span>
                             </div>
                             <div>
-                              <span className="text-zinc-500 text-xs block">Rate</span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-zinc-500 text-xs">Rate</span>
+                                {hasCustomRate ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateServiceEntry(index, 'rateOverride', '')}
+                                    className="text-[10px] text-amber-400 hover:text-amber-300 underline"
+                                    title={`Reset to standard ${rateTierLabel || ''} rate ($${rate.toFixed(2)})`}
+                                  >
+                                    Custom · Reset
+                                  </button>
+                                ) : rateTierLabel ? (
+                                  <span
+                                    className={`text-[10px] font-medium ${
+                                      rateTierLabel === 'Public Holiday'
+                                        ? 'text-amber-400'
+                                        : rateTierLabel === 'Saturday' || rateTierLabel === 'Sunday'
+                                          ? 'text-brand-teal'
+                                          : 'text-zinc-400'
+                                    }`}
+                                  >
+                                    ({rateTierLabel})
+                                  </span>
+                                ) : null}
+                              </div>
                               <input 
                                 type="number"
                                 min="0.00"
@@ -683,7 +997,7 @@ export default function AddShiftModal({ isOpen, onClose, onSave, staffList, clie
                                 onChange={(e) => updateServiceEntry(index, 'rateOverride', e.target.value)}
                                 placeholder={`${rate.toFixed(2)}`}
                                 disabled={s.serviceId === 'orientation'}
-                                className="w-24 bg-[#09090b] border border-white/[0.12] rounded px-1 py-0.5 text-zinc-300 focus:border-brand-teal outline-none"
+                                className="w-24 bg-[#09090b] border border-white/[0.12] rounded px-1 py-0.5 text-zinc-200 placeholder:text-zinc-300 focus:border-brand-teal outline-none"
                               />
                             </div>
                             <div>

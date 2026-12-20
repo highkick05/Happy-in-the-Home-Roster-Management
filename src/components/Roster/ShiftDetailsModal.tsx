@@ -215,10 +215,13 @@ export default function ShiftDetailsModal({ isOpen, onClose, onSave, shift, onEd
   }, [isOpen, shift, restoreAbtFromShift]);
 
   React.useEffect(() => {
-    if (holidays && holidays.length > 0) {
-      setInternalHolidays(holidays);
-    } else if (isOpen && shift && shift.start) {
-      const year = new Date(shift.start).getFullYear();
+    if (!isOpen || !shift?.start) return;
+    const year = new Date(shift.start).getFullYear();
+    const yearPrefix = String(year);
+    const hasYearInProp = Array.isArray(holidays) && holidays.some((h: any) => h?.date && String(h.date).startsWith(yearPrefix));
+    if (hasYearInProp) {
+      setInternalHolidays(holidays || []);
+    } else {
       fetch(`/api/holidays?year=${year}`, {
         headers: {
           Authorization: `Bearer ${token}`
@@ -1303,19 +1306,28 @@ export default function ShiftDetailsModal({ isOpen, onClose, onSave, shift, onEd
                           travelRate = Number(fullService.rate);
                         }
                         finalRate = travelRate;
-                      } else if (serviceType === 'HOME_CARE' && ratesJson) {
+                      } else if (ratesJson) {
                          try {
-                            const rates = JSON.parse(ratesJson);
-                            if (isPublicHoliday && rates['Public Holiday']) finalRate = Number(rates['Public Holiday']);
-                            else if (dayOfWeek === 0 && rates['Sunday']) finalRate = Number(rates['Sunday']);
-                            else if (dayOfWeek === 6 && rates['Saturday']) finalRate = Number(rates['Saturday']);
-                            else if (rates['Weekday']) finalRate = Number(rates['Weekday']);
-                         } catch(e) {}
-                      } else if (serviceType === 'NDIS' && ratesJson) {
-                         try {
-                            const rates = JSON.parse(ratesJson);
-                            const region = settings?.ndisRegion || 'NSW';
-                            if (rates[region] !== undefined) finalRate = Number(rates[region]);
+                            const rates = typeof ratesJson === 'string' ? JSON.parse(ratesJson) : ratesJson;
+                            const normalizedType = String(serviceType || '').trim().toUpperCase();
+                            const isHomeCareType =
+                              normalizedType === 'HOME_CARE' ||
+                              normalizedType === 'HOME CARE' ||
+                              normalizedType === 'HCP' ||
+                              rates['Weekday'] !== undefined ||
+                              rates['Saturday'] !== undefined ||
+                              rates['Sunday'] !== undefined ||
+                              rates['Public Holiday'] !== undefined;
+                            if (isHomeCareType) {
+                              if (isPublicHoliday && Number(rates['Public Holiday']) > 0) finalRate = Number(rates['Public Holiday']);
+                              else if (dayOfWeek === 0 && Number(rates['Sunday']) > 0) finalRate = Number(rates['Sunday']);
+                              else if (dayOfWeek === 6 && Number(rates['Saturday']) > 0) finalRate = Number(rates['Saturday']);
+                              else if (Number(rates['Weekday']) > 0) finalRate = Number(rates['Weekday']);
+                              else if (Number(rates['Weekday (Non-Standard)']) > 0) finalRate = Number(rates['Weekday (Non-Standard)']);
+                            } else if (normalizedType === 'NDIS') {
+                              const region = String(settings?.ndisRegion || 'NSW').replace(/['"]+/g, '').trim() || 'NSW';
+                              if (rates[region] !== undefined && !isNaN(Number(rates[region]))) finalRate = Number(rates[region]);
+                            }
                          } catch(e) {}
                       }
 

@@ -133,6 +133,128 @@ import { calculateAbtTravel } from "./utils/abtCalculator.js";
 import { recalculateDayTravelForStaff } from "./services/travelEngine.js";
 import { registerExternalApiRoutes } from "./services/externalApiRoutes.js";
 
+function normalizeAuState(rawState: any): string {
+  const cleaned =
+    typeof rawState === "string"
+      ? rawState.replace(/['"]+/g, "").trim().toUpperCase()
+      : "";
+  return cleaned || "WA";
+}
+
+function isLocalDatePublicHoliday(
+  localDateStr: string,
+  rawState: any,
+  existingHd?: any,
+): boolean {
+  if (!localDateStr || !/^\d{4}-\d{2}-\d{2}/.test(localDateStr)) return false;
+  const ymd = localDateStr.slice(0, 10);
+  const localYear = parseInt(ymd.slice(0, 4), 10);
+  if (isNaN(localYear)) return false;
+  try {
+    const hd = existingHd || new Holidays("AU", normalizeAuState(rawState));
+    return hd
+      .getHolidays(localYear)
+      .some((h: any) => h.type === "public" && String(h.date || "").startsWith(ymd));
+  } catch {
+    return false;
+  }
+}
+
+function isHomeCareServiceRow(srv: any, parsedRates?: Record<string, any>): boolean {
+  const t = String(srv?.type || "").trim().toUpperCase();
+  if (t === "HOME_CARE" || t === "HOME CARE" || t === "HCP") return true;
+  if (
+    parsedRates &&
+    (parsedRates["Weekday"] !== undefined ||
+      parsedRates["Saturday"] !== undefined ||
+      parsedRates["Sunday"] !== undefined ||
+      parsedRates["Public Holiday"] !== undefined)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function resolveServiceRateForLocalDate(
+  srv: any,
+  localDateStr: string,
+  settingsMap: Record<string, any>,
+  existingHd?: any,
+): number {
+  if (!srv) return 0;
+  let finalRate = Number(srv.rate || 0);
+  let rates: Record<string, any> = {};
+  if (srv.rates_json) {
+    try {
+      rates =
+        typeof srv.rates_json === "string"
+          ? JSON.parse(srv.rates_json)
+          : srv.rates_json || {};
+    } catch {
+      rates = {};
+    }
+  }
+  const ymd = localDateStr ? localDateStr.slice(0, 10) : "";
+  const isHC = isHomeCareServiceRow(srv, rates);
+  if (isHC && Object.keys(rates).length > 0) {
+    let dayOfWeek = -1;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
+      dayOfWeek = new Date(`${ymd}T12:00:00Z`).getUTCDay();
+    }
+    const isPubHol = ymd
+      ? isLocalDatePublicHoliday(ymd, settingsMap?.state, existingHd)
+      : false;
+    if (isPubHol && Number(rates["Public Holiday"]) > 0) {
+      finalRate = Number(rates["Public Holiday"]);
+    } else if (dayOfWeek === 0 && Number(rates["Sunday"]) > 0) {
+      finalRate = Number(rates["Sunday"]);
+    } else if (dayOfWeek === 6 && Number(rates["Saturday"]) > 0) {
+      finalRate = Number(rates["Saturday"]);
+    } else if (Number(rates["Weekday"]) > 0) {
+      finalRate = Number(rates["Weekday"]);
+    } else if (Number(rates["Weekday (Non-Standard)"]) > 0) {
+      finalRate = Number(rates["Weekday (Non-Standard)"]);
+    }
+  } else if (String(srv.type || "").toUpperCase() === "NDIS" && Object.keys(rates).length > 0) {
+    const rawRegion = settingsMap?.ndisRegion || "NSW";
+    const region =
+      typeof rawRegion === "string" ? rawRegion.replace(/['"]+/g, "").trim() : "NSW";
+    if (rates[region] !== undefined && !isNaN(Number(rates[region]))) {
+      finalRate = Number(rates[region]);
+    }
+  }
+  return finalRate;
+}
+
+function matchesAnyStandardServiceRate(
+  rateVal: number,
+  srv: any,
+  settingsMap: Record<string, any>,
+): boolean {
+  if (!srv || isNaN(rateVal)) return false;
+  const approxEq = (a: number, b: number) => Math.abs(a - b) < 0.005;
+  if (
+    srv.rate !== undefined &&
+    srv.rate !== null &&
+    approxEq(rateVal, Number(srv.rate))
+  ) {
+    return true;
+  }
+  if (srv.rates_json) {
+    try {
+      const rates =
+        typeof srv.rates_json === "string"
+          ? JSON.parse(srv.rates_json)
+          : srv.rates_json || {};
+      for (const v of Object.values(rates)) {
+        const num = Number(v);
+        if (!isNaN(num) && approxEq(rateVal, num)) return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
 const logger = winston.createLogger({
   level: "info",
   format: winston.format.combine(
@@ -4071,52 +4193,12 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
                 ? hours
                 : 1;
           if (qty > 0) {
-            let baseRate = Number(srv.rate || 0);
-            let dayOfWeek = getTzDayOfWeek(start, timezone);
-            let finalRate = baseRate;
-
-            if (srv.type === "HOME_CARE" && srv.rates_json) {
-              try {
-                const hd = new Holidays("AU", settingsMap.state || "WA");
-                const localDateStr = dateFormatterAPI.format(start);
-                const isPublicHoliday = hd
-                  .getHolidays(start.getFullYear())
-                  .some(
-                    (h: any) =>
-                      h.type === "public" && h.date.startsWith(localDateStr),
-                  );
-
-                const rates = JSON.parse(srv.rates_json);
-                if (isPublicHoliday && rates["Public Holiday"])
-                  finalRate = Number(rates["Public Holiday"]);
-                else if (dayOfWeek === 0 && rates["Sunday"])
-                  finalRate = Number(rates["Sunday"]);
-                else if (dayOfWeek === 6 && rates["Saturday"])
-                  finalRate = Number(rates["Saturday"]);
-                else if (rates["Weekday"]) finalRate = Number(rates["Weekday"]);
-              } catch (e) {
-                if (
-                  e.message &&
-                  !e.message.includes("duplicate column") &&
-                  !e.message.includes("no such column")
-                )
-                  logger.warn("Migration/Query warning:", e.message);
-              }
-            } else if (srv.type === "NDIS" && srv.rates_json) {
-              try {
-                const rates = JSON.parse(srv.rates_json);
-                const region = settingsMap.ndisRegion || "NSW";
-                if (rates[region] !== undefined)
-                  finalRate = Number(rates[region]);
-              } catch (e) {
-                if (
-                  e.message &&
-                  !e.message.includes("duplicate column") &&
-                  !e.message.includes("no such column")
-                )
-                  logger.warn("Migration/Query warning:", e.message);
-              }
-            }
+            const localDateStr = dateFormatterAPI.format(start);
+            let finalRate = resolveServiceRateForLocalDate(
+              srv,
+              localDateStr,
+              settingsMap,
+            );
 
             if (
               sd.rateOverride !== undefined &&
@@ -4534,7 +4616,7 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
     const allLineItems: any[] = [];
     let subtotal = 0;
 
-    const hd = new Holidays("AU", settingsMap.state || "WA");
+    const hd = new Holidays("AU", normalizeAuState(settingsMap.state));
 
     for (const [dateStr, dayData] of Object.entries(dailyMap)) {
       const staffList = Array.from(dayData.staff);
@@ -4550,9 +4632,7 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
 
       const dayOfWeek = getTzDayOfWeek(sStart, timezone);
       const ymd = dateFormatterAPI.format(sStart);
-      const isPubHol = hd
-        .getHolidays(sStart.getFullYear())
-        .some((h: any) => h.type === "public" && h.date.startsWith(ymd));
+      const isPubHol = isLocalDatePublicHoliday(ymd, settingsMap.state, hd);
 
       if (isPubHol) dayCategory = "Public Holiday";
       else if (dayOfWeek === 0) dayCategory = "Sunday";
@@ -4578,26 +4658,12 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
             baseRate = Number(cs.custom_rate);
           }
 
-          finalRate = baseRate;
-          if (srv.type === "HOME_CARE" && srv.rates_json) {
-            try {
-              const rates = JSON.parse(srv.rates_json);
-              if (isPubHol && rates["Public Holiday"])
-                finalRate = Number(rates["Public Holiday"]);
-              else if (dayOfWeek === 0 && rates["Sunday"])
-                finalRate = Number(rates["Sunday"]);
-              else if (dayOfWeek === 6 && rates["Saturday"])
-                finalRate = Number(rates["Saturday"]);
-              else if (rates["Weekday"]) finalRate = Number(rates["Weekday"]);
-            } catch (e) {}
-          } else if (srv.type === "NDIS" && srv.rates_json) {
-            try {
-              const rates = JSON.parse(srv.rates_json);
-              const region = settingsMap.ndisRegion || "NSW";
-              if (rates[region] !== undefined)
-                finalRate = Number(rates[region]);
-            } catch (e) {}
-          }
+          finalRate = resolveServiceRateForLocalDate(
+            { ...srv, rate: baseRate },
+            ymd,
+            settingsMap,
+            hd,
+          );
         }
       }
 
@@ -7184,7 +7250,7 @@ function getUnreadChatCount(db: any, userId: number): number {
         }
       });
 
-      const state = settingsMap.state || "WA"; // Default to WA
+      const state = normalizeAuState(settingsMap.state);
       const hd = new Holidays("AU", state);
 
       const holidaysList = hd
@@ -22266,7 +22332,7 @@ app.get("/api/health", (req, res) => {
           month: "2-digit",
           day: "2-digit",
         });
-        const hd = new Holidays("AU", settingsMap.state || "WA");
+        const hd = new Holidays("AU", normalizeAuState(settingsMap.state));
 
         let generatedBatchId: string | null = null;
         if (!dryRun) {
@@ -22605,20 +22671,16 @@ app.get("/api/health", (req, res) => {
               let isAbtApproved = false;
 
               const localDateStr = dateFormatterAPI.format(startDateTime);
-              const isPublicHoliday = hd
-                .getHolidays(startDateTime.getFullYear())
-                .some(
-                  (h: any) =>
-                    h.type === "public" && h.date.startsWith(localDateStr),
-                );
+              const isPublicHoliday = isLocalDatePublicHoliday(
+                localDateStr,
+                settingsMap.state,
+                hd,
+              );
 
               if (tmpl.services_json) {
                 try {
                   servicesData = JSON.parse(tmpl.services_json);
                   for (let sData of servicesData) {
-                    if (sData.serviceId && !sData.isCustom && !String(sData.serviceId).startsWith("custom-")) {
-
-                    }
                     const srv = db
                       .prepare(
                         "SELECT id, type, rates_json, name, rate FROM services WHERE id = ?",
@@ -22633,29 +22695,29 @@ app.get("/api/health", (req, res) => {
                         isAbtApproved = true;
                         sData.qtyOverride = 0;
                       }
-                      if (!sData.rateOverride || sData.rateOverride === "" || isNaN(Number(sData.rateOverride))) {
-                        let rates: any = {};
-                        try {
-                          rates = typeof srv.rates_json === "string" ? JSON.parse(srv.rates_json) : (srv.rates_json || {});
-                        } catch (e) {}
-                        const dayOfWeek = startDateTime.getDay();
-                        const isHomeCare = srv.type === "HOME_CARE" || fundingType === "HOME_CARE" || rates["Weekday"] !== undefined;
-                        if (isHomeCare && Object.keys(rates).length > 0) {
-                          if (isPublicHoliday && rates["Public Holiday"]) {
-                            sData.rateOverride = Number(rates["Public Holiday"]);
-                          } else if (dayOfWeek === 0 && rates["Sunday"]) {
-                            sData.rateOverride = Number(rates["Sunday"]);
-                          } else if (dayOfWeek === 6 && rates["Saturday"]) {
-                            sData.rateOverride = Number(rates["Saturday"]);
-                          } else if (rates["Weekday"]) {
-                            sData.rateOverride = Number(rates["Weekday"]);
-                          } else if (rates["Weekday (Non-Standard)"]) {
-                            sData.rateOverride = Number(rates["Weekday (Non-Standard)"]);
-                          } else if (srv.rate) {
-                            sData.rateOverride = Number(srv.rate);
-                          }
-                        } else if (srv.rate) {
-                          sData.rateOverride = Number(srv.rate);
+                      // Do not bake standard day-of-week / Public Holiday rates into rateOverride;
+                      // leave rateOverride unset unless the template explicitly specified a custom rate.
+                      if (
+                        sData.rateOverride !== undefined &&
+                        sData.rateOverride !== null &&
+                        sData.rateOverride !== "" &&
+                        !isNaN(Number(sData.rateOverride))
+                      ) {
+                        const lowerSrvName = String(srv.name || "").toLowerCase();
+                        const isTravelOrTransport =
+                          lowerSrvName.includes("activity based transport") ||
+                          lowerSrvName.includes("activity-based transport") ||
+                          lowerSrvName.includes("provider travel") ||
+                          lowerSrvName.includes("travel - provider");
+                        if (
+                          !isTravelOrTransport &&
+                          matchesAnyStandardServiceRate(
+                            Number(sData.rateOverride),
+                            srv,
+                            settingsMap,
+                          )
+                        ) {
+                          delete sData.rateOverride;
                         }
                       }
                       const histData = getHistoricalServiceData(db, srv, startDateTime.toISOString());
@@ -22666,9 +22728,6 @@ app.get("/api/health", (req, res) => {
                 }
               } else if (tmpl.service_id) {
                 servicesData = [{ serviceId: tmpl.service_id }];
-                if (servicesData[0].serviceId) {
-
-                }
                 const srv = db
                   .prepare(
                     "SELECT id, type, rates_json, name, rate FROM services WHERE id = ?",
@@ -22680,29 +22739,6 @@ app.get("/api/health", (req, res) => {
                   ) {
                     isAbtApproved = true;
                     servicesData[0].qtyOverride = 0;
-                  }
-                  let rates: any = {};
-                  try {
-                    rates = typeof srv.rates_json === "string" ? JSON.parse(srv.rates_json) : (srv.rates_json || {});
-                  } catch (e) {}
-                  const dayOfWeek = startDateTime.getDay();
-                  const isHomeCare = srv.type === "HOME_CARE" || fundingType === "HOME_CARE" || rates["Weekday"] !== undefined;
-                  if (isHomeCare && Object.keys(rates).length > 0) {
-                    if (isPublicHoliday && rates["Public Holiday"]) {
-                      servicesData[0].rateOverride = Number(rates["Public Holiday"]);
-                    } else if (dayOfWeek === 0 && rates["Sunday"]) {
-                      servicesData[0].rateOverride = Number(rates["Sunday"]);
-                    } else if (dayOfWeek === 6 && rates["Saturday"]) {
-                      servicesData[0].rateOverride = Number(rates["Saturday"]);
-                    } else if (rates["Weekday"]) {
-                      servicesData[0].rateOverride = Number(rates["Weekday"]);
-                    } else if (rates["Weekday (Non-Standard)"]) {
-                      servicesData[0].rateOverride = Number(rates["Weekday (Non-Standard)"]);
-                    } else if (srv.rate) {
-                      servicesData[0].rateOverride = Number(srv.rate);
-                    }
-                  } else if (srv.rate) {
-                    servicesData[0].rateOverride = Number(srv.rate);
                   }
                   const histData = getHistoricalServiceData(db, srv, tmpl.start_time || tmpl.start || startDateTime.toISOString());
                 }
@@ -23450,7 +23486,7 @@ app.get("/api/health", (req, res) => {
           month: "2-digit",
           day: "2-digit",
         });
-        const hd = new Holidays("AU", settingsMap.state || "WA");
+        const hd = new Holidays("AU", normalizeAuState(settingsMap.state));
 
         const clientRow = db
           .prepare("SELECT funding_type FROM clients WHERE id = ?")
@@ -23581,12 +23617,11 @@ app.get("/api/health", (req, res) => {
             let isAbtApproved = false;
 
             const localDateStr = dateFormatterAPI.format(startDateTime);
-            const isPublicHoliday = hd
-              .getHolidays(startDateTime.getFullYear())
-              .some(
-                (h: any) =>
-                  h.type === "public" && h.date.startsWith(localDateStr),
-              );
+            const isPublicHoliday = isLocalDatePublicHoliday(
+              localDateStr,
+              settingsMap.state,
+              hd,
+            );
 
             if (tmpl.services_json) {
               try {
@@ -25235,30 +25270,39 @@ app.get("/api/health", (req, res) => {
         // Build old value for audit logging
         const oldValue = JSON.stringify(existing);
 
-        if (servicesData && servicesData.length > 0 && startTime) {
-          let shiftDate = startTime.split("T")[0];
+        const shiftSettingsRows = db
+          .prepare("SELECT key, value FROM settings")
+          .all() as any[];
+        const shiftSettingsMap: Record<string, any> = {};
+        shiftSettingsRows.forEach((r) => {
           try {
-            const settingsRows = db.prepare("SELECT key, value FROM settings").all() as any[];
-            const settingsMap: Record<string, string> = {};
-            settingsRows.forEach((r) => { settingsMap[r.key] = r.value; });
-            const rawTz = settingsMap.timezone || "Australia/Perth";
-            const timezone = typeof rawTz === "string" ? rawTz.replace(/['"]+/g, "") : rawTz;
-            
-            const shiftDateFormatter = new Intl.DateTimeFormat("en-GB", {
-              timeZone: timezone,
-              year: "numeric",
-              month: "2-digit",
-              day: "2-digit",
-            });
-            const localParts = shiftDateFormatter.formatToParts(new Date(startTime));
-            const day = localParts.find((p) => p.type === "day")?.value;
-            const month = localParts.find((p) => p.type === "month")?.value;
-            const year = localParts.find((p) => p.type === "year")?.value;
-            shiftDate = `${year}-${month}-${day}`;
-          } catch(e) {}
-
-
-        }
+            shiftSettingsMap[r.key] = JSON.parse(r.value);
+          } catch {
+            shiftSettingsMap[r.key] = r.value;
+          }
+        });
+        const rawShiftTz = shiftSettingsMap.timezone || "Australia/Perth";
+        const shiftTimezone =
+          typeof rawShiftTz === "string"
+            ? rawShiftTz.replace(/['"]+/g, "")
+            : rawShiftTz;
+        const shiftYmdFormatter = getSafeDateTimeFormat("en-CA", {
+          timeZone: shiftTimezone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        });
+        const oldLocalDate = existing.start_time
+          ? shiftYmdFormatter.format(new Date(existing.start_time))
+          : "";
+        const targetStartIso = startTime || existing.start_time;
+        const newLocalDate = targetStartIso
+          ? shiftYmdFormatter.format(new Date(targetStartIso))
+          : "";
+        const dateChanged = Boolean(
+          startTime && oldLocalDate && newLocalDate && oldLocalDate !== newLocalDate,
+        );
+        const shiftHd = new Holidays("AU", normalizeAuState(shiftSettingsMap.state));
 
         const finalFundingType =
           fundingType ||
@@ -25310,6 +25354,7 @@ app.get("/api/health", (req, res) => {
         let isAbtApproved = existing.is_abt_approved === 1;
         let abtFromServices: number | null = null;
         let abtEntryIndex = -1;
+        let ratesRefreshedOnDateChange = false;
 
         if (servicesData) {
           isAbtApproved = false;
@@ -25327,14 +25372,18 @@ app.get("/api/health", (req, res) => {
             sData.serviceName = "Orientation";
             sData.name = "Orientation";
           }
-          const srv =
-            sData.serviceId &&
-            sData.serviceId !== "custom" &&
-            sData.serviceId !== "orientation"
-              ? (db
-                  .prepare("SELECT id, name, code, unit, rate FROM services WHERE id = ?")
-                  .get(sData.serviceId) as any)
-              : null;
+          const isCustomOrOrient =
+            !sData.serviceId ||
+            sData.serviceId === "custom" ||
+            sData.serviceId === "orientation" ||
+            String(sData.serviceId).startsWith("custom");
+          const srv = !isCustomOrOrient
+            ? (db
+                .prepare(
+                  "SELECT id, name, code, unit, rate, type, rates_json FROM services WHERE id = ?",
+                )
+                .get(sData.serviceId) as any)
+            : null;
           const resolvedName = String(
             srv?.name || sData.serviceName || sData.customName || sData.name || "",
           ).toLowerCase();
@@ -25353,6 +25402,43 @@ app.get("/api/health", (req, res) => {
               isNaN(Number(sData.rateOverride))
             ) {
               sData.rateOverride = 1.0;
+            }
+          } else if (
+            srv &&
+            sData.rateOverride !== undefined &&
+            sData.rateOverride !== null &&
+            sData.rateOverride !== "" &&
+            !isNaN(Number(sData.rateOverride))
+          ) {
+            const overrideNum = Number(sData.rateOverride);
+            const newStdRate = resolveServiceRateForLocalDate(
+              srv,
+              newLocalDate,
+              shiftSettingsMap,
+              shiftHd,
+            );
+            const oldStdRate = oldLocalDate
+              ? resolveServiceRateForLocalDate(
+                  srv,
+                  oldLocalDate,
+                  shiftSettingsMap,
+                  shiftHd,
+                )
+              : newStdRate;
+
+            if (dateChanged && !servicesData) {
+              // Drag-and-drop / date-only update: if rateOverride was a standard rate from the old day
+              // (baked in by legacy saves), clear it so the new day's rate (Sat/Sun/Public Holiday/Weekday) applies.
+              if (
+                Math.abs(overrideNum - oldStdRate) < 0.005 ||
+                matchesAnyStandardServiceRate(overrideNum, srv, shiftSettingsMap)
+              ) {
+                delete sData.rateOverride;
+                ratesRefreshedOnDateChange = true;
+              }
+            } else if (Math.abs(overrideNum - newStdRate) < 0.005) {
+              // Standard rate matches the target date — keep rateOverride unset so future date moves auto-update.
+              delete sData.rateOverride;
             }
           }
           if (isABT) {
@@ -25492,7 +25578,7 @@ app.get("/api/health", (req, res) => {
         const finalAbtCost = parseFloat((finalAbtKm * abtRate).toFixed(2));
 
         const servicesJson =
-          servicesData || abtExplicitlyUpdated || finalAbtKm > 0
+          servicesData || abtExplicitlyUpdated || finalAbtKm > 0 || ratesRefreshedOnDateChange
             ? JSON.stringify(processedServicesData)
             : existing.services_json;
 
@@ -28820,7 +28906,7 @@ app.get("/api/health", (req, res) => {
 
         const shifts = db.prepare(query).all(...params) as any[];
 
-        const hd = new Holidays("AU", "WA");
+        const hd = new Holidays("AU", normalizeAuState(settingsMap.state));
 
         const shiftDateFormatter = getSafeDateTimeFormat("en-AU", {
           timeZone: timezone,
@@ -28968,7 +29054,7 @@ app.get("/api/health", (req, res) => {
           }
 
           const ymd = ymdFormatter.format(rosterT);
-          const isPubHol = hd.isHoliday(new Date(ymd));
+          const isPubHol = isLocalDatePublicHoliday(ymd, settingsMap.state, hd);
 
           const parts = shiftDateFormatter.formatToParts(rosterT);
           let weekdayStr =
@@ -28978,7 +29064,7 @@ app.get("/api/health", (req, res) => {
             ? hours
             : Math.max(0, scheduledHrs);
           let dayCategory = "Weekday";
-          if (isPubHol && isPubHol.some((h: any) => h.type === "public")) {
+          if (isPubHol) {
             dayCategory = "Public Holiday";
             totals.publicHolidayHours += payableCategoryHrs;
           } else if (weekdayStr === "Saturday") {
@@ -30240,22 +30326,11 @@ app.get("/api/health", (req, res) => {
               code = srv.code;
             }
             if (sd.rate === undefined && (sd.rateOverride === undefined || sd.rateOverride === null || sd.rateOverride === "")) {
-              let finalRate = Number(srv.rate || 0);
-              if (srv.type === "HOME_CARE" && srv.rates_json) {
-                try {
-                  const rates = JSON.parse(srv.rates_json);
-                  if (dayOfWeek === 0 && rates["Sunday"]) finalRate = Number(rates["Sunday"]);
-                  else if (dayOfWeek === 6 && rates["Saturday"]) finalRate = Number(rates["Saturday"]);
-                  else if (rates["Weekday"]) finalRate = Number(rates["Weekday"]);
-                } catch {}
-              } else if (srv.type === "NDIS" && srv.rates_json) {
-                try {
-                  const rates = JSON.parse(srv.rates_json);
-                  const region = settingsMap.ndisRegion || "NSW";
-                  if (rates[region] !== undefined) finalRate = Number(rates[region]);
-                } catch {}
-              }
-              rate = finalRate;
+              rate = resolveServiceRateForLocalDate(
+                srv,
+                String(sd.date || rawDate || "").slice(0, 10),
+                settingsMap,
+              );
             }
           }
         }
@@ -35547,39 +35622,12 @@ function resolveFilePath(systemName) {
               .get(sd.serviceId) as any;
             if (srv) {
               let qty = sd.qtyOverride ? Number(sd.qtyOverride) : 0;
-              let finalRate = Number(srv.rate || 0);
-              if (srv.type === "HOME_CARE" && srv.rates_json) {
-                try {
-                  const rates = JSON.parse(srv.rates_json);
-                  if (dayOfWeek === 0 && rates["Sunday"])
-                    finalRate = Number(rates["Sunday"]);
-                  else if (dayOfWeek === 6 && rates["Saturday"])
-                    finalRate = Number(rates["Saturday"]);
-                  else if (rates["Weekday"])
-                    finalRate = Number(rates["Weekday"]);
-                } catch (e) {
-                  if (
-                    e.message &&
-                    !e.message.includes("duplicate column") &&
-                    !e.message.includes("no such column")
-                  )
-                    logger.warn("Migration/Query warning:", e.message);
-                }
-              } else if (srv.type === "NDIS" && srv.rates_json) {
-                try {
-                  const rates = JSON.parse(srv.rates_json);
-                  const region = settingsMap.ndisRegion || "NSW";
-                  if (rates[region] !== undefined)
-                    finalRate = Number(rates[region]);
-                } catch (e) {
-                  if (
-                    e.message &&
-                    !e.message.includes("duplicate column") &&
-                    !e.message.includes("no such column")
-                  )
-                    logger.warn("Migration/Query warning:", e.message);
-                }
-              }
+              const quoteDateStr = String(sd.date || date || "").slice(0, 10);
+              let finalRate = resolveServiceRateForLocalDate(
+                srv,
+                quoteDateStr,
+                settingsMap,
+              );
 
               if (
                 sd.rateOverride !== undefined &&
@@ -35601,13 +35649,12 @@ function resolveFilePath(systemName) {
               const srv = db.prepare("SELECT * FROM services WHERE id = ?").get(sd.serviceId) as any;
               if (srv) {
                 let qty = sd.qtyOverride ? Number(sd.qtyOverride) : 1;
-                let finalRate = Number(srv.rate || 0);
-                if (srv.type === "HOME_CARE" && srv.rates_json) {
-                  try {
-                    const rates = JSON.parse(srv.rates_json);
-                    if (rates["Weekday"]) finalRate = Number(rates["Weekday"]);
-                  } catch (e) {}
-                }
+                const quoteDateStr = String(sd.date || date || "").slice(0, 10);
+                let finalRate = resolveServiceRateForLocalDate(
+                  srv,
+                  quoteDateStr,
+                  settingsMap,
+                );
                 if (sd.rateOverride !== undefined && sd.rateOverride !== null && sd.rateOverride !== "") {
                   finalRate = Number(sd.rateOverride);
                 }
@@ -35740,30 +35787,12 @@ function resolveFilePath(systemName) {
               .get(sd.serviceId) as any;
             if (srv) {
               let qty = sd.qtyOverride ? Number(sd.qtyOverride) : 0;
-              let finalRate = Number(srv.rate || 0);
-
-              if (srv.type === "HOME_CARE" && srv.rates_json) {
-                try {
-                  const rates = JSON.parse(srv.rates_json);
-                  if (dayOfWeek === 0 && rates["Sunday"])
-                    finalRate = Number(rates["Sunday"]);
-                  else if (dayOfWeek === 6 && rates["Saturday"])
-                    finalRate = Number(rates["Saturday"]);
-                  else if (rates["Weekday"])
-                    finalRate = Number(rates["Weekday"]);
-                } catch (e: any) {
-                  // ignore
-                }
-              } else if (srv.type === "NDIS" && srv.rates_json) {
-                try {
-                  const rates = JSON.parse(srv.rates_json);
-                  const region = settingsMap.ndisRegion || "NSW";
-                  if (rates[region] !== undefined)
-                    finalRate = Number(rates[region]);
-                } catch (e: any) {
-                  // ignore
-                }
-              }
+              const quoteDateStr = String(sd.date || date || "").slice(0, 10);
+              let finalRate = resolveServiceRateForLocalDate(
+                srv,
+                quoteDateStr,
+                settingsMap,
+              );
 
               if (
                 sd.rateOverride !== undefined &&
@@ -35785,13 +35814,12 @@ function resolveFilePath(systemName) {
               const srv = db.prepare("SELECT * FROM services WHERE id = ?").get(sd.serviceId) as any;
               if (srv) {
                 let qty = sd.qtyOverride ? Number(sd.qtyOverride) : 1;
-                let finalRate = Number(srv.rate || 0);
-                if (srv.type === "HOME_CARE" && srv.rates_json) {
-                  try {
-                    const rates = JSON.parse(srv.rates_json);
-                    if (rates["Weekday"]) finalRate = Number(rates["Weekday"]);
-                  } catch (e) {}
-                }
+                const quoteDateStr = String(sd.date || date || "").slice(0, 10);
+                let finalRate = resolveServiceRateForLocalDate(
+                  srv,
+                  quoteDateStr,
+                  settingsMap,
+                );
                 if (sd.rateOverride !== undefined && sd.rateOverride !== null && sd.rateOverride !== "") {
                   finalRate = Number(sd.rateOverride);
                 }
