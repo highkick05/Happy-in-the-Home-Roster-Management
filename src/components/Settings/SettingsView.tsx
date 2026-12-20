@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import {  Upload, FileDown, Plus, Save, X, Database, CheckSquare, ExternalLink, Download , RefreshCw, MessageSquare, Send, Smartphone, AlertCircle, CheckCircle2, Info, Building2, Award, Cloud, Pencil, Trash2, FolderPlus, ChevronUp, ChevronDown, Check, KeyRound } from 'lucide-react';
+import {  Upload, FileDown, Plus, Save, X, Database, CheckSquare, ExternalLink, Download , RefreshCw, MessageSquare, Send, Smartphone, AlertCircle, CheckCircle2, Info, Building2, Award, Cloud, Pencil, Trash2, FolderPlus, ChevronUp, ChevronDown, Check, KeyRound, Eye, Sun, Moon } from 'lucide-react';
 import DatabaseSettings from './DatabaseSettings';
 import PayItemsSettings from './PayItemsSettings';
 import FundingTypesSettings from './FundingTypesSettings';
@@ -377,61 +377,45 @@ export default function SettingsView() {
   };
 
   
-  const [repairLogs, setRepairLogs] = useState<string[]>([]);
-  const [showRepairModal, setShowRepairModal] = useState(false);
-  const logsEndRef = useRef<HTMLDivElement>(null);
+  const [signaturePreviewTheme, setSignaturePreviewTheme] = useState<'light' | 'dark'>('light');
 
-  useEffect(() => {
-    if (showRepairModal && logsEndRef.current) {
-      logsEndRef.current.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [repairLogs, showRepairModal]);
+  const buildSignaturePreviewSrcDoc = (rawHtml: string, theme: 'light' | 'dark') => {
+    const sanitized = String(rawHtml || '')
+      .replace(/<\s*(script|iframe|object|embed|applet|meta|base)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+      .replace(/<\s*(script|iframe|object|embed|applet|meta|base)[^>]*\/?>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript):[\s\S]*?\2/gi, '$1=$2#$2');
 
-  const handleRegeneratePdfs = async () => {
-    if (!window.confirm("Are you sure you want to run the Repair Invoices engine?")) return;
-    setGeneralLoading(true);
-    setSuccessMsg('');
-    setShowRepairModal(true);
-    setRepairLogs(["Initializing Repair Engine..."]);
-    
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch('/api/admin/invoices/repair', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+    const bg = theme === 'light' ? '#ffffff' : '#161b22';
+    const fg = theme === 'light' ? '#1f2937' : '#e6edf3';
+    const muted = theme === 'light' ? '#6b7280' : '#8b949e';
 
-      const reader = res.body?.getReader();
-      if (!reader) {
-        throw new Error("No readable stream");
+    const bodyContent = sanitized.trim()
+      ? sanitized
+      : `<p style="color:${muted};font-style:italic;margin:0;font-size:13px;">Enter HTML above to preview your invoice email signature.</p>`;
+
+    return `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline';" />
+    <style>
+      html, body {
+        margin: 0;
+        padding: 16px;
+        background: ${bg};
+        color: ${fg};
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, Helvetica, sans-serif;
+        font-size: 14px;
+        line-height: 1.5;
+        box-sizing: border-box;
       }
-
-      const decoder = new TextDecoder("utf-8");
-      
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n').filter(line => line.trim() !== '');
-        
-        for (const line of lines) {
-          if (line.startsWith('DONE|')) {
-            setSuccessMsg(line.split('|')[1]);
-          } else if (line.startsWith('ERROR|')) {
-            alert(line.split('|')[1]);
-          } else {
-            setRepairLogs(prev => [...prev, line]);
-          }
-        }
-      }
-    } catch (e) {
-      alert('Error during repair process');
-      console.error(e);
-    } finally {
-      setGeneralLoading(false);
-      setTimeout(() => setSuccessMsg(''), 8000);
-    }
+      img { max-width: 100%; height: auto; }
+      a { pointer-events: none; }
+    </style>
+  </head>
+  <body>${bodyContent}</body>
+</html>`;
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -1631,6 +1615,47 @@ export default function SettingsView() {
                     placeholder="Enter HTML signature..."
                   />
                   <p className="text-[10px] text-[#8B949E] mt-1">This signature is appended to the bottom of all invoice emails sent from the system.</p>
+
+                  <div className="mt-4 rounded-lg border border-border-subtle bg-brand-navy overflow-hidden">
+                    <div className="flex items-center justify-between px-3 py-2 border-b border-border-subtle bg-[#0d1117]">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-[#E6EDF3]">
+                        <Eye className="w-3.5 h-3.5 text-brand-teal" />
+                        <span>Live Signature Preview</span>
+                      </div>
+                      <div className="flex items-center gap-1 bg-brand-navy border border-border-subtle rounded-md p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setSignaturePreviewTheme('light')}
+                          className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                            signaturePreviewTheme === 'light'
+                              ? 'bg-brand-teal text-white'
+                              : 'text-[#8B949E] hover:text-[#E6EDF3]'
+                          }`}
+                        >
+                          <Sun className="w-3 h-3" />
+                          Light
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSignaturePreviewTheme('dark')}
+                          className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                            signaturePreviewTheme === 'dark'
+                              ? 'bg-brand-teal text-white'
+                              : 'text-[#8B949E] hover:text-[#E6EDF3]'
+                          }`}
+                        >
+                          <Moon className="w-3 h-3" />
+                          Dark
+                        </button>
+                      </div>
+                    </div>
+                    <iframe
+                      title="Invoice Email Signature Preview"
+                      sandbox=""
+                      srcDoc={buildSignaturePreviewSrcDoc(settings.invoiceEmailSignature || '', signaturePreviewTheme)}
+                      className="w-full h-64 border-0 block"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1638,10 +1663,6 @@ export default function SettingsView() {
                 <button type="submit" disabled={generalLoading || user?.role !== 'ADMIN'} className="flex items-center px-5 py-2.5 bg-gradient-to-r from-brand-teal to-brand-green text-white text-[13px] font-medium rounded-md transition-colors disabled:opacity-50 shadow-sm">
                   <Save className="w-4 h-4 mr-2" />
                   {generalLoading ? 'Saving...' : 'Save Settings'}
-                </button>
-                <button type="button" onClick={handleRegeneratePdfs} disabled={generalLoading || user?.role !== 'ADMIN'} className="flex items-center px-5 py-2.5 bg-brand-navy border border-border-subtle text-[#E6EDF3] text-[13px] font-medium rounded-md hover:bg-brand-gray transition-colors disabled:opacity-50 shadow-sm">
-                  <RefreshCw className={`w-4 h-4 mr-2 ${generalLoading ? 'animate-spin' : ''}`} />
-                  Repair Invoices
                 </button>
               </div>
             </form>
