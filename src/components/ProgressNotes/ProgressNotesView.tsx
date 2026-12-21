@@ -1,9 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { CustomDatePicker } from '../ui/CustomDatePicker';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { useLocalStorage } from '../../hooks/useLocalStorage';
 import ProgressNotesFeed, { ProgressNote } from './ProgressNotesFeed';
+
+const STORAGE_KEY = 'progress_notes_client_id';
+
+function readStoredClientId(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return '';
+    const parsed = JSON.parse(raw);
+    return parsed != null ? String(parsed) : '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredClientId(clientId: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(clientId));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export default function ProgressNotesView() {
   const { token, user } = useAuth();
@@ -11,7 +33,13 @@ export default function ProgressNotesView() {
   
   const [clients, setClients] = useState<any[]>([]);
   const urlClientParam = searchParams.get('client');
-  const [selectedClientId, setSelectedClientId] = useLocalStorage<string>('progress_notes_client_id', urlClientParam || '');
+  const [selectedClientId, setSelectedClientIdState] = useState<string>(() => {
+    if (urlClientParam) {
+      writeStoredClientId(urlClientParam);
+      return urlClientParam;
+    }
+    return readStoredClientId();
+  });
   
   const [notes, setNotes] = useState<ProgressNote[]>([]);
   const [loading, setLoading] = useState(false);
@@ -23,10 +51,35 @@ export default function ProgressNotesView() {
   const [page, setPage] = useState(1);
   const pageSize = 14;
 
-  // Ensure URL ?client= parameter always takes priority when navigating from notifications or Client Dashboard
+  const updateUrlClient = useCallback((clientId: string) => {
+    setSearchParams(
+      prev => {
+        const next = new URLSearchParams(prev);
+        if (clientId) {
+          next.set('client', clientId);
+        } else {
+          next.delete('client');
+        }
+        return next;
+      },
+      { replace: true }
+    );
+  }, [setSearchParams]);
+
+  const handleClientChange = useCallback((nextClientId: string) => {
+    setSelectedClientIdState(nextClientId);
+    writeStoredClientId(nextClientId);
+    updateUrlClient(nextClientId);
+  }, [updateUrlClient]);
+
+  // Keep state synced whenever URL ?client= changes (e.g. clicking a notification or Client Dashboard link)
   useEffect(() => {
-    if (urlClientParam && urlClientParam !== selectedClientId) {
-      setSelectedClientId(urlClientParam);
+    if (urlClientParam) {
+      writeStoredClientId(urlClientParam);
+      setSelectedClientIdState(prev => (prev !== urlClientParam ? urlClientParam : prev));
+    } else if (selectedClientId) {
+      // Only reflect stored client into URL when no ?client= param was provided
+      updateUrlClient(selectedClientId);
     }
   }, [urlClientParam]);
 
@@ -46,24 +99,9 @@ export default function ProgressNotesView() {
     }
   }, [user, token]);
 
-
   useEffect(() => {
     fetchClients(urlClientParam || selectedClientId);
   }, [token]);
-
-  useEffect(() => {
-    if (selectedClientId) {
-      fetchNotes();
-      if (searchParams.get('client') !== selectedClientId) {
-        setSearchParams(prev => { prev.set('client', selectedClientId); return prev; }, { replace: true });
-      }
-    } else {
-      setNotes([]);
-      if (searchParams.has('client')) {
-        setSearchParams(prev => { prev.delete('client'); return prev; }, { replace: true });
-      }
-    }
-  }, [selectedClientId, token]);
 
   const fetchClients = async (currentSelectedId: string) => {
     try {
@@ -73,9 +111,9 @@ export default function ProgressNotesView() {
         const sorted = data.sort((a: any, b: any) => a.first_name.localeCompare(b.first_name));
         setClients(sorted);
         if (!currentSelectedId && sorted.length > 0) {
-          setSelectedClientId(sorted[0].id.toString());
+          handleClientChange(sorted[0].id.toString());
         } else if (currentSelectedId && !sorted.some((c: any) => c.id.toString() === currentSelectedId)) {
-          setSelectedClientId(sorted.length > 0 ? sorted[0].id.toString() : '');
+          handleClientChange(sorted.length > 0 ? sorted[0].id.toString() : '');
         }
       }
     } catch (e) {
@@ -83,21 +121,46 @@ export default function ProgressNotesView() {
     }
   };
 
-  const fetchNotes = async () => {
-    if (!selectedClientId) return;
+  const fetchNotes = useCallback(async (clientIdToLoad: string = selectedClientId) => {
+    if (!clientIdToLoad) {
+      setNotes([]);
+      return;
+    }
     setLoading(true);
     try {
-      let url = `/api/progress-notes/${selectedClientId}`;
+      const url = `/api/progress-notes/${clientIdToLoad}`;
       const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
       if (res.ok) {
-        setNotes(await res.json());
+        const data = await res.json();
+        setNotes(data);
       }
     } catch (e) {
       console.error(e);
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedClientId, token]);
+
+  useEffect(() => {
+    let active = true;
+    if (!selectedClientId) {
+      setNotes([]);
+      return;
+    }
+    setLoading(true);
+    fetch(`/api/progress-notes/${selectedClientId}`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (active && data) setNotes(data);
+      })
+      .catch(console.error)
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedClientId, token]);
 
   const handleSubmitNote = async (content: string, tags: string, clientId: string, authorId?: string, date?: string) => {
     const res = await fetch('/api/progress-notes', {
@@ -195,7 +258,7 @@ export default function ProgressNotesView() {
               <span className="text-[10px] font-medium text-zinc-500 uppercase tracking-wider">Client</span>
               <select
                 value={selectedClientId}
-                onChange={(e) => setSelectedClientId(e.target.value)}
+                onChange={(e) => handleClientChange(e.target.value)}
                 className="bg-transparent text-[13px] text-white outline-none min-w-[150px] [color-scheme:dark]"
               >
                 {clients.length === 0 && <option value="" className="bg-brand-navy text-white">No clients available</option>}
@@ -254,7 +317,7 @@ export default function ProgressNotesView() {
          currentUserId={user?.id}
          availableClients={clients}
          selectedClientId={selectedClientId}
-         onClientChange={setSelectedClientId}
+         onClientChange={handleClientChange}
          notes={paginatedNotes}
          onSubmitNote={handleSubmitNote}
          onDeleteNote={handleDeleteNote}
