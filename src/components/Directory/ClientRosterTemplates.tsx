@@ -349,6 +349,39 @@ export default function ClientRosterTemplates({
     hasMoved: boolean;
     colElement: HTMLDivElement;
   } | null>(null);
+  const calendarDayColRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const suppressNextCardClickRef = useRef<boolean>(false);
+  const [shiftCardDrag, setShiftCardDrag] = useState<{
+    mode: 'MOVE' | 'RESIZE';
+    shift: any;
+    origDayIdx: number;
+    origStartMins: number;
+    origEndMins: number;
+    targetDayIdx: number;
+    targetStartMins: number;
+    targetEndMins: number;
+    hasMoved: boolean;
+  } | null>(null);
+  const shiftCardDragRef = useRef<{
+    mode: 'MOVE' | 'RESIZE';
+    shift: any;
+    origDayIdx: number;
+    origStartMins: number;
+    origEndMins: number;
+    durationMins: number;
+    pointerOffsetMins: number;
+    startClientX: number;
+    startClientY: number;
+    targetDayIdx: number;
+    targetStartMins: number;
+    targetEndMins: number;
+    hasMoved: boolean;
+  } | null>(null);
+  const [columnsDraggedShiftId, setColumnsDraggedShiftId] = useState<number | null>(null);
+  const [columnsDragOverDayIdx, setColumnsDragOverDayIdx] = useState<number | null>(null);
+  const [savingDragShiftId, setSavingDragShiftId] = useState<number | null>(null);
+  const [dragFeedback, setDragFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const dragFeedbackTimerRef = useRef<number | null>(null);
   const [cancelledShiftsInQuarter, setCancelledShiftsInQuarter] = useState<any[]>([]);
   const [quarterCalendarShifts, setQuarterCalendarShifts] = useState<
     Array<{
@@ -3151,6 +3184,408 @@ export default function ClientRosterTemplates({
     });
   };
 
+  const hhmmToMins = (timeStr?: string): number => {
+    if (!timeStr) return 0;
+    const [h, m] = String(timeStr).split(':').map(Number);
+    if (isNaN(h)) return 0;
+    return Math.max(0, Math.min(1440, h * 60 + (isNaN(m) ? 0 : m)));
+  };
+
+  const minsToHHMM = (mins: number): string => {
+    const clamped = Math.max(0, Math.min(1439, Math.round(mins)));
+    const h = Math.floor(clamped / 60);
+    const m = clamped % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  };
+
+  const showDragFeedback = (type: 'success' | 'error', message: string) => {
+    setDragFeedback({ type, message });
+    if (dragFeedbackTimerRef.current) {
+      window.clearTimeout(dragFeedbackTimerRef.current);
+    }
+    dragFeedbackTimerRef.current = window.setTimeout(() => {
+      setDragFeedback(null);
+      dragFeedbackTimerRef.current = null;
+    }, type === 'error' ? 4500 : 2400);
+  };
+
+  const commitTemplateScheduleChange = async (
+    templateShift: any,
+    nextDayOfWeek: number,
+    nextStartTime: string,
+    nextEndTime: string,
+    isResize: boolean
+  ) => {
+    const origDay = Number(templateShift.day_of_week);
+    const origStart = String(templateShift.start_time || '');
+    const origEnd = String(templateShift.end_time || '');
+    if (origDay === nextDayOfWeek && origStart === nextStartTime && origEnd === nextEndTime) {
+      return;
+    }
+
+    const oldStartMins = hhmmToMins(origStart);
+    let oldEndMins = hhmmToMins(origEnd);
+    if (oldEndMins <= oldStartMins) oldEndMins += 1440;
+    const oldHours = Math.max(0.25, (oldEndMins - oldStartMins) / 60);
+
+    const newStartMins = hhmmToMins(nextStartTime);
+    let newEndMins = hhmmToMins(nextEndTime);
+    if (newEndMins <= newStartMins) newEndMins += 1440;
+    const newHours = Math.max(0.25, (newEndMins - newStartMins) / 60);
+
+    const sourceServices: any[] =
+      Array.isArray(templateShift.servicesData) && templateShift.servicesData.length > 0
+        ? templateShift.servicesData
+        : templateShift.service_id
+        ? [{ serviceId: String(templateShift.service_id), fundingStream: 'ON' }]
+        : [];
+
+    const updatedServicesData = sourceServices.map(sd => {
+      const sid = String(sd.serviceId || '');
+      const oldDetails = getServiceDetails(sid, origDay, origStart);
+      const newDetails = getServiceDetails(sid, nextDayOfWeek, nextStartTime);
+
+      const hasExplicitRate =
+        sd.rateOverride !== undefined && sd.rateOverride !== null && sd.rateOverride !== '';
+      const isCustomRateOverride =
+        hasExplicitRate && Math.abs(Number(sd.rateOverride) - Number(oldDetails.rate || 0)) > 0.01;
+      const effectiveRate = isCustomRateOverride ? Number(sd.rateOverride) : newDetails.rate;
+
+      const resolvedUnit = sd.customUnit || newDetails.unit || 'Hour';
+      const hasExplicitQty =
+        sd.qtyOverride !== undefined && sd.qtyOverride !== null && sd.qtyOverride !== '';
+
+      let effectiveQty: number;
+      if (isResize) {
+        const wasMatchingDuration =
+          resolvedUnit === 'Hour' &&
+          (!hasExplicitQty || Math.abs(Number(sd.qtyOverride) - oldHours) < 0.02);
+        effectiveQty = wasMatchingDuration
+          ? Number(newHours.toFixed(2))
+          : hasExplicitQty
+          ? Number(sd.qtyOverride)
+          : resolvedUnit === 'Hour'
+          ? Number(newHours.toFixed(2))
+          : 1;
+      } else {
+        effectiveQty = hasExplicitQty
+          ? Number(sd.qtyOverride)
+          : resolvedUnit === 'Hour'
+          ? Number(newHours.toFixed(2))
+          : 1;
+      }
+
+      return {
+        ...sd,
+        serviceId: sid,
+        rateOverride:
+          effectiveRate > 0
+            ? Number(effectiveRate.toFixed(2))
+            : newDetails.rate > 0
+            ? Number(newDetails.rate.toFixed(2))
+            : 0,
+        qtyOverride: effectiveQty,
+        fundingStream: String(sd.fundingStream || newDetails.fundingStream || 'ON').toUpperCase()
+      };
+    });
+
+    const previousTemplates = templates;
+    setSavingDragShiftId(Number(templateShift.id));
+    setTemplates(prev =>
+      prev.map(item =>
+        Number(item.id) === Number(templateShift.id)
+          ? {
+              ...item,
+              day_of_week: nextDayOfWeek,
+              start_time: nextStartTime,
+              end_time: nextEndTime,
+              servicesData: updatedServicesData,
+              services_json: JSON.stringify(updatedServicesData)
+            }
+          : item
+      )
+    );
+
+    const sType: ScheduleType = (templateShift.schedule_type as ScheduleType) || 'ONGOING';
+    const resolvedFreq = getShiftFrequency(templateShift);
+
+    try {
+      const res = await fetch(`/api/client-roster-templates/${templateShift.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          dayOfWeek: nextDayOfWeek,
+          startTime: nextStartTime,
+          endTime: nextEndTime,
+          staffId: templateShift.staff_id ? Number(templateShift.staff_id) : null,
+          servicesData: updatedServicesData,
+          scheduleType: sType,
+          frequency: sType === 'ONE_OFF' ? 'One-Off' : resolvedFreq,
+          startDate:
+            sType !== 'ONE_OFF' && templateShift.start_date
+              ? String(templateShift.start_date).split('T')[0]
+              : null,
+          endDate:
+            sType === 'FIXED' && templateShift.end_date
+              ? String(templateShift.end_date).split('T')[0]
+              : null,
+          oneOffDate:
+            sType === 'ONE_OFF' && templateShift.one_off_date
+              ? String(templateShift.one_off_date).split('T')[0]
+              : null,
+          additionalDays: []
+        })
+      });
+
+      if (res.ok) {
+        const actionVerb = isResize ? 'Resized' : 'Moved';
+        showDragFeedback(
+          'success',
+          `${actionVerb} shift to ${DAYS_OF_WEEK[nextDayOfWeek]} ${nextStartTime}–${nextEndTime}`
+        );
+        fetchData();
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setTemplates(previousTemplates);
+        showDragFeedback('error', errData.error || 'Failed to update shift schedule.');
+      }
+    } catch (err) {
+      console.error('Failed to update template shift via drag:', err);
+      setTemplates(previousTemplates);
+      showDragFeedback('error', 'Network error saving shift move. Reverted.');
+    } finally {
+      setSavingDragShiftId(null);
+    }
+  };
+
+  const commitTemplateScheduleChangeRef = useRef(commitTemplateScheduleChange);
+  commitTemplateScheduleChangeRef.current = commitTemplateScheduleChange;
+
+  useEffect(() => {
+    if (!shiftCardDrag) return;
+
+    const handleWindowMouseMove = (e: MouseEvent) => {
+      const active = shiftCardDragRef.current;
+      if (!active) return;
+
+      const movedEnough =
+        active.hasMoved ||
+        Math.hypot(e.clientX - active.startClientX, e.clientY - active.startClientY) >= 5;
+      if (!movedEnough) return;
+
+      // Auto-scroll calendar grid near top/bottom edges
+      const scrollEl = calendarGridScrollRef.current;
+      if (scrollEl) {
+        const sRect = scrollEl.getBoundingClientRect();
+        const topHeaderEdge = sRect.top + 42;
+        if (e.clientY > sRect.bottom - 36) {
+          scrollEl.scrollTop += 18;
+        } else if (e.clientY < topHeaderEdge + 36) {
+          scrollEl.scrollTop -= 18;
+        }
+      }
+
+      const totalGridMins = (calendarHourBounds.maxHour - calendarHourBounds.minHour) * 60;
+      let nextDayIdx = active.targetDayIdx;
+
+      if (active.mode === 'MOVE') {
+        for (const dayKey of displayDaysOrder) {
+          const el = calendarDayColRefs.current[dayKey];
+          if (!el) continue;
+          const rect = el.getBoundingClientRect();
+          if (e.clientX >= rect.left && e.clientX <= rect.right) {
+            nextDayIdx = dayKey;
+            break;
+          }
+        }
+      } else {
+        nextDayIdx = active.origDayIdx;
+      }
+
+      const refCol =
+        calendarDayColRefs.current[nextDayIdx] || calendarDayColRefs.current[active.origDayIdx];
+      if (!refCol) return;
+      const colRect = refCol.getBoundingClientRect();
+      const relY = Math.max(0, Math.min(colRect.height, e.clientY - colRect.top));
+      const rawPointerMins =
+        calendarHourBounds.minHour * 60 + (relY / Math.max(1, colRect.height)) * totalGridMins;
+
+      let nextStartMins = active.targetStartMins;
+      let nextEndMins = active.targetEndMins;
+
+      if (active.mode === 'MOVE') {
+        const desiredStart = rawPointerMins - active.pointerOffsetMins;
+        const maxStart = Math.max(0, 1440 - active.durationMins);
+        const snappedStart = Math.max(0, Math.min(maxStart, Math.round(desiredStart / 15) * 15));
+        nextStartMins = snappedStart;
+        nextEndMins = Math.min(1440, snappedStart + active.durationMins);
+      } else {
+        const snappedEnd = Math.max(
+          active.origStartMins + 15,
+          Math.min(1440, Math.round(rawPointerMins / 15) * 15)
+        );
+        nextStartMins = active.origStartMins;
+        nextEndMins = snappedEnd;
+      }
+
+      if (
+        movedEnough !== active.hasMoved ||
+        nextDayIdx !== active.targetDayIdx ||
+        nextStartMins !== active.targetStartMins ||
+        nextEndMins !== active.targetEndMins
+      ) {
+        active.hasMoved = movedEnough;
+        active.targetDayIdx = nextDayIdx;
+        active.targetStartMins = nextStartMins;
+        active.targetEndMins = nextEndMins;
+        setShiftCardDrag({
+          mode: active.mode,
+          shift: active.shift,
+          origDayIdx: active.origDayIdx,
+          origStartMins: active.origStartMins,
+          origEndMins: active.origEndMins,
+          targetDayIdx: nextDayIdx,
+          targetStartMins: nextStartMins,
+          targetEndMins: nextEndMins,
+          hasMoved: movedEnough
+        });
+      }
+    };
+
+    const handleWindowMouseUp = () => {
+      const active = shiftCardDragRef.current;
+      shiftCardDragRef.current = null;
+      setShiftCardDrag(null);
+      if (!active || !active.hasMoved) return;
+
+      suppressNextCardClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextCardClickRef.current = false;
+      }, 60);
+
+      const finalStartStr = minsToHHMM(active.targetStartMins);
+      const finalEndStr = minsToHHMM(active.targetEndMins >= 1440 ? 1439 : active.targetEndMins);
+
+      commitTemplateScheduleChangeRef.current(
+        active.shift,
+        active.targetDayIdx,
+        finalStartStr,
+        finalEndStr,
+        active.mode === 'RESIZE'
+      );
+    };
+
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        shiftCardDragRef.current = null;
+        setShiftCardDrag(null);
+      }
+    };
+
+    window.addEventListener('mousemove', handleWindowMouseMove);
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    window.addEventListener('keydown', handleWindowKeyDown);
+    return () => {
+      window.removeEventListener('mousemove', handleWindowMouseMove);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+      window.removeEventListener('keydown', handleWindowKeyDown);
+    };
+  }, [Boolean(shiftCardDrag), calendarHourBounds.minHour, calendarHourBounds.maxHour]);
+
+  const handleShiftCardMouseDown = (
+    e: React.MouseEvent<HTMLDivElement>,
+    shift: any,
+    dayIdx: number,
+    canDrag: boolean
+  ) => {
+    e.stopPropagation();
+    if (!canDrag || e.button !== 0) return;
+    const origStartMins = hhmmToMins(shift.start_time);
+    let origEndMins = hhmmToMins(shift.end_time);
+    if (origEndMins <= origStartMins) origEndMins = Math.min(1440, origStartMins + 60);
+    const durationMins = Math.max(15, origEndMins - origStartMins);
+
+    const colEl = calendarDayColRefs.current[dayIdx];
+    let pointerOffsetMins = durationMins / 2;
+    if (colEl) {
+      const colRect = colEl.getBoundingClientRect();
+      const relY = Math.max(0, Math.min(colRect.height, e.clientY - colRect.top));
+      const totalGridMins = (calendarHourBounds.maxHour - calendarHourBounds.minHour) * 60;
+      const pointerMins =
+        calendarHourBounds.minHour * 60 + (relY / Math.max(1, colRect.height)) * totalGridMins;
+      pointerOffsetMins = Math.max(0, Math.min(durationMins, pointerMins - origStartMins));
+    }
+
+    shiftCardDragRef.current = {
+      mode: 'MOVE',
+      shift,
+      origDayIdx: dayIdx,
+      origStartMins,
+      origEndMins,
+      durationMins,
+      pointerOffsetMins,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      targetDayIdx: dayIdx,
+      targetStartMins: origStartMins,
+      targetEndMins: origEndMins,
+      hasMoved: false
+    };
+    setShiftCardDrag({
+      mode: 'MOVE',
+      shift,
+      origDayIdx: dayIdx,
+      origStartMins,
+      origEndMins,
+      targetDayIdx: dayIdx,
+      targetStartMins: origStartMins,
+      targetEndMins: origEndMins,
+      hasMoved: false
+    });
+  };
+
+  const handleShiftResizeMouseDown = (
+    e: React.MouseEvent<HTMLDivElement>,
+    shift: any,
+    dayIdx: number,
+    canDrag: boolean
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!canDrag || e.button !== 0) return;
+    const origStartMins = hhmmToMins(shift.start_time);
+    let origEndMins = hhmmToMins(shift.end_time);
+    if (origEndMins <= origStartMins) origEndMins = Math.min(1440, origStartMins + 60);
+    const durationMins = Math.max(15, origEndMins - origStartMins);
+
+    shiftCardDragRef.current = {
+      mode: 'RESIZE',
+      shift,
+      origDayIdx: dayIdx,
+      origStartMins,
+      origEndMins,
+      durationMins,
+      pointerOffsetMins: 0,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      targetDayIdx: dayIdx,
+      targetStartMins: origStartMins,
+      targetEndMins: origEndMins,
+      hasMoved: true
+    };
+    setShiftCardDrag({
+      mode: 'RESIZE',
+      shift,
+      origDayIdx: dayIdx,
+      origStartMins,
+      origEndMins,
+      targetDayIdx: dayIdx,
+      targetStartMins: origStartMins,
+      targetEndMins: origEndMins,
+      hasMoved: true
+    });
+  };
+
   // Auto-scroll Weekly Calendar Grid to earliest shift (or 07:30) when opening a client's Roster Builder
   useEffect(() => {
     if (loading || boardViewMode !== 'CALENDAR' || !calendarGridScrollRef.current) return;
@@ -3938,11 +4373,26 @@ export default function ClientRosterTemplates({
                               return (
                                 <div
                                   key={dayIdx}
+                                  ref={el => {
+                                    if (slideIdx === viewedTemplateIndex) {
+                                      calendarDayColRefs.current[dayIdx] = el;
+                                    }
+                                  }}
                                   onMouseDown={e => handleDayColumnMouseDown(e, dayIdx, canQuickAddSlot)}
                                   className={`flex-1 min-w-[150px] border-r last:border-r-0 border-white/[0.07] relative ${
-                                    isGlassActive ? 'bg-transparent' : 'bg-[#09090b]'
-                                  } select-none ${
-                                    canQuickAddSlot ? 'cursor-crosshair' : ''
+                                    shiftCardDrag?.hasMoved && shiftCardDrag.targetDayIdx === dayIdx
+                                      ? 'bg-brand-teal/[0.04]'
+                                      : isGlassActive
+                                      ? 'bg-transparent'
+                                      : 'bg-[#09090b]'
+                                  } select-none transition-colors ${
+                                    shiftCardDrag?.hasMoved
+                                      ? shiftCardDrag.mode === 'RESIZE'
+                                        ? 'cursor-ns-resize'
+                                        : 'cursor-grabbing'
+                                      : canQuickAddSlot
+                                      ? 'cursor-crosshair'
+                                      : ''
                                   }`}
                                 >
                                   {/* Background Hour & Half-Hour Gridlines + Hover Time Hints */}
@@ -3950,7 +4400,9 @@ export default function ClientRosterTemplates({
                                     const slotTopHour = hIdx * CALENDAR_HOUR_HEIGHT;
                                     const slotHalfHeight = CALENDAR_HOUR_HEIGHT / 2;
                                     const hourStr = String(hour24).padStart(2, '0');
-                                    const isDraggingAny = Boolean(dragSlotSelection);
+                                    const isDraggingAny =
+                                      Boolean(dragSlotSelection) ||
+                                      Boolean(shiftCardDrag && shiftCardDrag.hasMoved);
                                     return (
                                       <React.Fragment key={hour24}>
                                         <div
@@ -4049,6 +4501,86 @@ export default function ClientRosterTemplates({
                                       </div>
                                     );
                                   })()}
+
+                                  {/* Live Shift Move / Resize Ghost Preview */}
+                                  {slideIdx === viewedTemplateIndex &&
+                                    shiftCardDrag &&
+                                    shiftCardDrag.hasMoved &&
+                                    shiftCardDrag.targetDayIdx === dayIdx &&
+                                    (() => {
+                                      const gStart = shiftCardDrag.targetStartMins;
+                                      const gEnd = Math.max(gStart + 15, shiftCardDrag.targetEndMins);
+                                      const sStr = minsToHHMM(gStart);
+                                      const eStr = minsToHHMM(gEnd >= 1440 ? 1439 : gEnd);
+                                      const durHrs = (gEnd - gStart) / 60;
+                                      const durLabel = Number.isInteger(durHrs)
+                                        ? `${durHrs} ${durHrs === 1 ? 'hr' : 'hrs'}`
+                                        : `${durHrs.toFixed(2).replace(/\.?0+$/, '')} hrs`;
+                                      const ghostTopPx =
+                                        ((gStart - calendarHourBounds.minHour * 60) / 60) *
+                                        CALENDAR_HOUR_HEIGHT;
+                                      const ghostHeightPx = Math.max(
+                                        26,
+                                        ((gEnd - gStart) / 60) * CALENDAR_HOUR_HEIGHT
+                                      );
+                                      const draggedStaffName =
+                                        `${shiftCardDrag.shift.staff_first_name || ''} ${
+                                          shiftCardDrag.shift.staff_last_name || ''
+                                        }`.trim() ||
+                                        shiftCardDrag.shift.custom_staff_name ||
+                                        'Unassigned';
+                                      const isResizeMode = shiftCardDrag.mode === 'RESIZE';
+                                      const dayChanged =
+                                        shiftCardDrag.targetDayIdx !== shiftCardDrag.origDayIdx;
+
+                                      return (
+                                        <div
+                                          style={{
+                                            top: `${ghostTopPx + 1}px`,
+                                            height: `${ghostHeightPx}px`,
+                                            left: '3px',
+                                            width: 'calc(100% - 6px)'
+                                          }}
+                                          className={`absolute z-30 rounded-lg border-2 backdrop-blur-[2px] px-2.5 py-1.5 pointer-events-none flex flex-col justify-between overflow-hidden ${
+                                            isResizeMode
+                                              ? 'border-amber-400 bg-amber-500/20 shadow-[0_0_18px_rgba(251,191,36,0.28)]'
+                                              : 'border-brand-teal bg-brand-teal/20 shadow-[0_0_18px_rgba(45,212,191,0.3)]'
+                                          }`}
+                                        >
+                                          <div className="flex items-center justify-between gap-1">
+                                            <span className="text-xs font-bold font-mono text-white truncate">
+                                              {sStr}–{eStr}
+                                              {dayChanged ? ` • ${DAYS_OF_WEEK[dayIdx].slice(0, 3)}` : ''}
+                                            </span>
+                                            <span
+                                              className={`text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                                isResizeMode
+                                                  ? 'bg-amber-400 text-black'
+                                                  : 'bg-brand-teal text-black'
+                                              }`}
+                                            >
+                                              {durLabel}
+                                            </span>
+                                          </div>
+                                          {ghostHeightPx >= 46 && (
+                                            <div className="text-[10.5px] font-medium text-white/90 truncate">
+                                              {draggedStaffName}
+                                            </div>
+                                          )}
+                                          {ghostHeightPx >= 68 && (
+                                            <span
+                                              className={`text-[10px] font-medium truncate ${
+                                                isResizeMode ? 'text-amber-200' : 'text-brand-teal'
+                                              }`}
+                                            >
+                                              {isResizeMode
+                                                ? 'Release to resize • Esc to cancel'
+                                                : `Release to move to ${DAYS_OF_WEEK[dayIdx]} • Esc to cancel`}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
 
                                   {/* Positioned Shift Cards in Day/Time Slots */}
                                   {positionedShifts.map(item => {
@@ -4158,6 +4690,11 @@ export default function ClientRosterTemplates({
 
                                     const cardTooltip = `${DAYS_OF_WEEK[dayIdx]} ${t.start_time}–${t.end_time} • ${staffDisplayName}\n${shiftFreq}${sType === 'FIXED' && t.start_date && t.end_date ? ` (${formatShortDate(t.start_date)}–${formatShortDate(t.end_date)})` : ''}\n${firstServiceSummary.name} — $${firstServiceSummary.totalAmount.toFixed(2)}${isClientHomeCare ? `\n${qOccurrences} shifts in ${activeQuarter.shortLabel} • Qtr Est: ${formatCurrency(drawdownTotal * qOccurrences)}` : ''}`;
 
+                                    const isBeingDragged =
+                                      Boolean(shiftCardDrag?.hasMoved) &&
+                                      Number(shiftCardDrag?.shift?.id) === Number(t.id);
+                                    const isSavingDragged = savingDragShiftId === Number(t.id);
+
                                     return (
                                       <div
                                         key={t.id}
@@ -4167,14 +4704,21 @@ export default function ClientRosterTemplates({
                                           left: `calc(${(item.laneIndex / item.totalLanes) * 100}% + 3px)`,
                                           width: `calc(${100 / item.totalLanes}% - 6px)`
                                         }}
-                                        onMouseDown={e => e.stopPropagation()}
+                                        onMouseDown={e => handleShiftCardMouseDown(e, t, dayIdx, canClickEdit)}
                                         onClick={e => {
                                           e.stopPropagation();
+                                          if (suppressNextCardClickRef.current) return;
                                           if (canClickEdit) handleEditTemplate(t);
                                         }}
                                         title={cardTooltip}
                                         className={`absolute z-10 flex flex-col justify-between px-2 py-1.5 rounded-lg border border-l-[3px] shadow-lg overflow-hidden transition-all group ${
-                                          canClickEdit ? 'cursor-pointer' : ''
+                                          isBeingDragged
+                                            ? 'opacity-30 pointer-events-none scale-[0.98]'
+                                            : canClickEdit
+                                            ? 'cursor-grab active:cursor-grabbing'
+                                            : ''
+                                        } ${
+                                          isSavingDragged ? 'ring-1 ring-brand-teal/60' : ''
                                         } ${
                                           hasCardClash
                                             ? 'border-red-500/70 border-l-red-500 bg-red-950/35 hover:border-red-400 shadow-[0_0_12px_rgba(239,68,68,0.18)]'
@@ -4208,6 +4752,7 @@ export default function ClientRosterTemplates({
                                           {!slideIsHistorical && user?.role === 'ADMIN' && (
                                             <div
                                               className="flex items-center gap-0.5 shrink-0"
+                                              onMouseDown={e => e.stopPropagation()}
                                               onClick={e => e.stopPropagation()}
                                             >
                                               <button
@@ -4474,6 +5019,18 @@ export default function ClientRosterTemplates({
                                             )}
                                           </>
                                         )}
+
+                                        {/* Bottom-Edge Drag Resize Handle */}
+                                        {canClickEdit && (
+                                          <div
+                                            onMouseDown={e => handleShiftResizeMouseDown(e, t, dayIdx, canClickEdit)}
+                                            onClick={e => e.stopPropagation()}
+                                            title="Drag bottom edge to resize shift duration"
+                                            className="absolute bottom-0 inset-x-0 h-2.5 cursor-ns-resize flex items-end justify-center pb-[2px] z-20 group/resize"
+                                          >
+                                            <span className="w-8 h-[3px] rounded-full bg-white/0 group-hover:bg-white/25 group-hover/resize:bg-brand-teal transition-colors" />
+                                          </div>
+                                        )}
                                       </div>
                                     );
                                   })}
@@ -4495,8 +5052,49 @@ export default function ClientRosterTemplates({
                     {displayDaysOrder.map(dayIdx => {
                       const dayTemplates = getFilteredDayTemplates(dayIdx);
 
+                      const isColumnsDropTarget =
+                        columnsDraggedShiftId !== null && columnsDragOverDayIdx === dayIdx;
+
                       return (
-                        <div key={dayIdx} className="flex-1 min-w-[166px] flex flex-col gap-[9px] h-full overflow-hidden">
+                        <div
+                          key={dayIdx}
+                          onDragOver={e => {
+                            if (columnsDraggedShiftId === null || slideIsHistorical || user?.role !== 'ADMIN') return;
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (columnsDragOverDayIdx !== dayIdx) setColumnsDragOverDayIdx(dayIdx);
+                          }}
+                          onDragLeave={e => {
+                            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                              setColumnsDragOverDayIdx(prev => (prev === dayIdx ? null : prev));
+                            }
+                          }}
+                          onDrop={e => {
+                            e.preventDefault();
+                            const droppedId = Number(
+                              e.dataTransfer.getData('text/plain') || columnsDraggedShiftId || 0
+                            );
+                            setColumnsDraggedShiftId(null);
+                            setColumnsDragOverDayIdx(null);
+                            if (!droppedId || slideIsHistorical || user?.role !== 'ADMIN') return;
+                            const draggedShift = currentTemplateList.find(
+                              item => Number(item.id) === droppedId
+                            );
+                            if (!draggedShift || Number(draggedShift.day_of_week) === dayIdx) return;
+                            commitTemplateScheduleChange(
+                              draggedShift,
+                              dayIdx,
+                              draggedShift.start_time,
+                              draggedShift.end_time,
+                              false
+                            );
+                          }}
+                          className={`flex-1 min-w-[166px] flex flex-col gap-[9px] h-full overflow-hidden rounded-lg transition-all ${
+                            isColumnsDropTarget
+                              ? 'ring-1 ring-brand-teal/70 bg-brand-teal/[0.05] p-1 -m-1'
+                              : ''
+                          }`}
+                        >
                           <div className="w-full bg-black/40 border border-white/[0.08] rounded-md px-2.5 py-[7px] text-[12.5px] text-white flex items-center justify-between gap-1 shrink-0">
                             <span className="text-[12.5px] font-semibold text-zinc-200 truncate">{DAYS_OF_WEEK[dayIdx]}</span>
                             <div className="flex items-center gap-1 shrink-0">
@@ -4554,10 +5152,33 @@ export default function ClientRosterTemplates({
                                 t.custom_staff_name ||
                                 (t.is_manual_invoice ? 'Manual Invoice' : 'Unassigned');
 
+                              const canDragColumnCard =
+                                !slideIsHistorical &&
+                                user?.role === 'ADMIN' &&
+                                !isOneOffLocked &&
+                                sType !== 'ONE_OFF';
+
                               return (
                                 <div
                                   key={t.id}
-                                  className={`flex flex-col justify-between px-[9px] py-[7px] bg-[#09090b] border rounded-lg transition-colors group ${
+                                  draggable={canDragColumnCard}
+                                  onDragStart={e => {
+                                    if (!canDragColumnCard) return;
+                                    e.dataTransfer.setData('text/plain', String(t.id));
+                                    e.dataTransfer.effectAllowed = 'move';
+                                    setColumnsDraggedShiftId(Number(t.id));
+                                  }}
+                                  onDragEnd={() => {
+                                    setColumnsDraggedShiftId(null);
+                                    setColumnsDragOverDayIdx(null);
+                                  }}
+                                  className={`flex flex-col justify-between px-[9px] py-[7px] bg-[#09090b] border rounded-lg transition-all group ${
+                                    canDragColumnCard ? 'cursor-grab active:cursor-grabbing' : ''
+                                  } ${
+                                    columnsDraggedShiftId === Number(t.id) ? 'opacity-40 scale-[0.98]' : ''
+                                  } ${
+                                    savingDragShiftId === Number(t.id) ? 'ring-1 ring-brand-teal/60' : ''
+                                  } ${
                                     hasCardClash
                                       ? 'border-red-500/70 bg-red-950/10 hover:border-red-400 shadow-[0_0_10px_rgba(239,68,68,0.12)]'
                                       : sType === 'ONE_OFF'
@@ -6108,6 +6729,17 @@ export default function ClientRosterTemplates({
                   </span>
                 </div>
               </>
+            )}
+            {dragFeedback && (
+              <div
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-medium border ${
+                  dragFeedback.type === 'error'
+                    ? 'bg-red-500/15 text-red-300 border-red-500/30'
+                    : 'bg-brand-teal/15 text-brand-teal border-brand-teal/30'
+                }`}
+              >
+                <span>{dragFeedback.message}</span>
+              </div>
             )}
           </div>
           <div className="flex items-center gap-2">
