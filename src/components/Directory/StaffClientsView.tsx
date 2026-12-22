@@ -824,7 +824,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                 {activeTab === 'STAFF' ? (
                   <>
                     <th className="px-4 py-2 font-semibold">Name</th>
-                    <th className="px-4 py-2 font-semibold">Contact</th>
+                    <th className="px-4 py-2 font-semibold">Contact Info</th>
                     <th className="px-4 py-2 font-semibold">Role</th>
                     <th className="px-4 py-2 font-semibold">Xero Payroll &amp; Pay Category</th>
                     <th className="px-4 py-2 font-semibold text-right">Actions</th>
@@ -885,24 +885,114 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                           </div>
                           <div className="text-[#8B949E] text-xs mt-0.5">
                             {(() => {
-                              const joinedStr = formatJoinedDate(s.joined_date || s.created_at);
-                              return joinedStr ? `Joined ${joinedStr}` : (s.primary_position || (s.role === 'ADMIN' ? 'Administrator' : 'Staff Member'));
+                              const dobStr = formatJoinedDate(s.dob);
+                              if (!dobStr) {
+                                return <span className="text-[#8B949E]/70">DOB: —</span>;
+                              }
+                              const dobKey = `staff:${s.id}:dob`;
+                              const isDobCopied = copiedFieldKey === dobKey;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleCopyField(e, dobKey, dobStr)}
+                                  title={isDobCopied ? 'Copied!' : `Copy DOB ${dobStr}`}
+                                  className="inline-flex items-center gap-1.5 text-[#8B949E] hover:text-brand-teal transition-colors cursor-pointer group"
+                                >
+                                  <span>
+                                    DOB: <span className="text-[#C9D1D9] group-hover:text-brand-teal transition-colors">{dobStr}</span>
+                                  </span>
+                                  {isDobCopied ? (
+                                    <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                                  ) : (
+                                    <Copy className="w-3 h-3 opacity-70 group-hover:opacity-100 shrink-0" />
+                                  )}
+                                </button>
+                              );
                             })()}
                           </div>
                         </div>
                       </div>
                     </td>
-                    <td className="px-4 py-2">
-                      {s.is_external && (!s.email || String(s.email).endsWith('@external.local')) ? (
-                        <div className="text-[#8B949E] italic text-xs">
-                          Roster-Only Profile ({s.external_provider || 'Mable'})
-                        </div>
-                      ) : (
-                        <div className="text-[#E6EDF3] font-medium">{s.email}</div>
-                      )}
-                      {s.phone && (
-                        <div className="text-[#8B949E] text-xs mt-0.5">{s.phone}</div>
-                      )}
+                    <td className="px-4 py-2 max-w-[320px]">
+                      {(() => {
+                        const isExternalPlaceholderEmail =
+                          Boolean(s.is_external) && (!s.email || String(s.email).endsWith('@external.local'));
+                        const emailStr = isExternalPlaceholderEmail ? '' : String(s.email || '').trim();
+                        const phoneStr = String(s.phone || '').trim();
+                        const addressStr = String(s.address || '').trim();
+                        const emailKey = `staff:${s.id}:email`;
+                        const phoneKey = `staff:${s.id}:phone`;
+                        const addressKey = `staff:${s.id}:address`;
+
+                        if (!isExternalPlaceholderEmail && !emailStr && !phoneStr && !addressStr) {
+                          return <div className="text-[#8B949E] text-xs italic">No contact info</div>;
+                        }
+
+                        return (
+                          <div className="space-y-0.5 min-w-0">
+                            {(isExternalPlaceholderEmail || emailStr || phoneStr) && (
+                              <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[#E6EDF3]">
+                                {isExternalPlaceholderEmail ? (
+                                  <span className="text-[#8B949E] italic text-xs">
+                                    Roster-Only Profile ({s.external_provider || 'Mable'})
+                                  </span>
+                                ) : (
+                                  emailStr && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => handleCopyField(e, emailKey, emailStr)}
+                                      title={copiedFieldKey === emailKey ? 'Copied!' : `Copy ${emailStr}`}
+                                      className="inline-flex items-center gap-1 text-left hover:text-brand-teal transition-colors cursor-pointer group max-w-[200px]"
+                                    >
+                                      <span className="truncate">{emailStr}</span>
+                                      {copiedFieldKey === emailKey ? (
+                                        <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                                      ) : (
+                                        <Copy className="w-3 h-3 text-[#8B949E] group-hover:text-brand-teal shrink-0" />
+                                      )}
+                                    </button>
+                                  )
+                                )}
+                                {(isExternalPlaceholderEmail || emailStr) && phoneStr && (
+                                  <span className="text-[#8B949E]">•</span>
+                                )}
+                                {phoneStr && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleCopyField(e, phoneKey, phoneStr)}
+                                    title={copiedFieldKey === phoneKey ? 'Copied!' : `Copy ${phoneStr}`}
+                                    className="inline-flex items-center gap-1 text-left hover:text-brand-teal transition-colors cursor-pointer group whitespace-nowrap"
+                                  >
+                                    <span>{phoneStr}</span>
+                                    {copiedFieldKey === phoneKey ? (
+                                      <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                                    ) : (
+                                      <Copy className="w-3 h-3 text-[#8B949E] group-hover:text-brand-teal shrink-0" />
+                                    )}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                            {addressStr && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleCopyField(e, addressKey, addressStr)}
+                                  title={copiedFieldKey === addressKey ? 'Copied!' : `Copy ${addressStr}`}
+                                  className="inline-flex items-center gap-1 text-[#8B949E] hover:text-brand-teal text-[11px] transition-colors cursor-pointer group max-w-[290px]"
+                                >
+                                  <span className="truncate">{addressStr}</span>
+                                  {copiedFieldKey === addressKey ? (
+                                    <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                                  ) : (
+                                    <Copy className="w-3 h-3 opacity-75 group-hover:opacity-100 shrink-0" />
+                                  )}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="px-4 py-2">
                       <div className="flex flex-col gap-0.5 items-start">
