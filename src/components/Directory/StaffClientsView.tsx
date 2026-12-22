@@ -186,7 +186,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
   const [coordinatorFilter, setCoordinatorFilter] = useState<string>('');
   const [clientBudgetHealthMap, setClientBudgetHealthMap] = useState<Record<number, any>>({});
   const [budgetHealthLoaded, setBudgetHealthLoaded] = useState<boolean>(false);
-  const [copiedHomeCareIdClientId, setCopiedHomeCareIdClientId] = useState<number | null>(null);
+  const [copiedFieldKey, setCopiedFieldKey] = useState<string | null>(null);
   const [isListmonkModalOpen, setIsListmonkModalOpen] = useState(false);
   const [exportNotice, setExportNotice] = useState<{ type: 'success' | 'warning'; message: string } | null>(null);
   const [isSyncingSuppliersXero, setIsSyncingSuppliersXero] = useState(false);
@@ -206,13 +206,14 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
     };
   }, []);
 
-  const handleCopyHomeCareId = (e: React.MouseEvent, clientId: number, hcId: string) => {
+  const handleCopyField = (e: React.MouseEvent, key: string, value: string) => {
     e.stopPropagation();
-    if (!hcId || hcId === 'N/A') return;
-    navigator.clipboard.writeText(hcId).catch(() => {});
-    setCopiedHomeCareIdClientId(clientId);
+    const cleaned = (value || '').trim();
+    if (!cleaned || cleaned === 'N/A') return;
+    navigator.clipboard.writeText(cleaned).catch(() => {});
+    setCopiedFieldKey(key);
     setTimeout(() => {
-      setCopiedHomeCareIdClientId(prev => (prev === clientId ? null : prev));
+      setCopiedFieldKey(prev => (prev === key ? null : prev));
     }, 1500);
   };
 
@@ -387,7 +388,10 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
     }
   };
 
+  const fetchSeqRef = React.useRef(0);
+
   const fetchData = async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     try {
       const endpoint = (activeTab === "STAFF" ? "/api/staff" : activeTab === "CLIENTS" ? "/api/clients" : activeTab === "CONTRACTORS" ? "/api/suppliers" : "/api/providers") + "?t=" + Date.now();
@@ -396,14 +400,34 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
       ];
       if (activeTab === 'CLIENTS') {
         requests.push(
-          fetch('/api/staff?t=' + Date.now(), { headers: { Authorization: `Bearer ${token}` } }),
-          fetch('/api/clients-budget-health?t=' + Date.now(), { headers: { Authorization: `Bearer ${token}` } })
+          fetch('/api/staff?t=' + Date.now(), { headers: { Authorization: `Bearer ${token}` } })
         );
+
+        // Fetch Budget Health in parallel without blocking the Clients table from rendering immediately
+        fetch('/api/clients-budget-health?t=' + Date.now(), {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+          .then(async (bhRes) => {
+            if (seq !== fetchSeqRef.current) return;
+            if (bhRes.ok) {
+              const bhData = await bhRes.json();
+              if (seq === fetchSeqRef.current && bhData && typeof bhData === 'object') {
+                setClientBudgetHealthMap(bhData);
+              }
+            }
+            if (seq === fetchSeqRef.current) setBudgetHealthLoaded(true);
+          })
+          .catch(() => {
+            if (seq === fetchSeqRef.current) setBudgetHealthLoaded(true);
+          });
       }
 
-      const [res, staffRes, budgetHealthRes] = await Promise.all(requests);
+      const [res, staffRes] = await Promise.all(requests);
+      if (seq !== fetchSeqRef.current) return;
+
       if (res.ok) {
         const data = await res.json();
+        if (seq !== fetchSeqRef.current) return;
         if (activeTab === 'STAFF') setStaff(data);
         else if (activeTab === 'CLIENTS') setClients(data);
         else if (activeTab === 'CONTRACTORS') setContractors(data);
@@ -411,7 +435,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
       }
       if (staffRes && staffRes.ok) {
         const staffData = await staffRes.json();
-        if (Array.isArray(staffData)) {
+        if (seq === fetchSeqRef.current && Array.isArray(staffData)) {
           setStaff(staffData);
           if (!hasInitializedCoordinatorDefaultRef.current && user) {
             const matchedCoord = findMatchingCareCoordinator(
@@ -425,19 +449,12 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
           }
         }
       }
-      if (budgetHealthRes) {
-        if (budgetHealthRes.ok) {
-          const bhData = await budgetHealthRes.json();
-          if (bhData && typeof bhData === 'object') {
-            setClientBudgetHealthMap(bhData);
-          }
-        }
-        setBudgetHealthLoaded(true);
-      }
     } catch (e) {
       console.error(e);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -815,6 +832,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                 ) : (
                   <>
                     <th className="px-4 py-2 font-semibold">{activeTab === 'PROVIDERS' || activeTab === 'CONTRACTORS' ? 'Company Name' : 'Name'}</th>
+                    {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Contact Info</th>}
                     {(activeTab === 'PROVIDERS' || activeTab === 'CONTRACTORS') && <th className="px-4 py-2 font-semibold">Type</th>}
                     
                     {activeTab === 'CLIENTS' && clientTab === 'HOME_CARE' ? (
@@ -833,7 +851,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                       )
                     )}
                     {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Care Coordinator</th>}
-                    <th className="px-4 py-2 font-semibold">Contact Info</th>
+                    {activeTab !== 'CLIENTS' && <th className="px-4 py-2 font-semibold">Contact Info</th>}
                     {activeTab === 'CONTRACTORS' && <th className="px-4 py-2 font-semibold">Bank &amp; Xero</th>}
                     {activeTab === 'CONTRACTORS' && <th className="px-4 py-2 font-semibold">Auto-Send Remittance</th>}
                     {activeTab === 'CLIENTS' && <th className="px-4 py-2 font-semibold">Budget Health</th>}
@@ -1022,16 +1040,104 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                           </div>
                           <div className="text-[#8B949E] text-xs mt-0.5">
                             {(() => {
-                              const joinedStr = formatJoinedDate(c.joined_date || c.created_at);
                               const dobStr = formatJoinedDate(c.dob);
-                              if (joinedStr && dobStr) return `Joined ${joinedStr} • DOB: ${dobStr}`;
-                              if (joinedStr) return `Joined ${joinedStr}`;
-                              if (dobStr) return `DOB: ${dobStr}`;
-                              return c.funding_type ? `${c.funding_type} Client` : 'Active Client';
+                              if (!dobStr) {
+                                return <span className="text-[#8B949E]/70">DOB: —</span>;
+                              }
+                              const dobKey = `${c.id}:dob`;
+                              const isDobCopied = copiedFieldKey === dobKey;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleCopyField(e, dobKey, dobStr)}
+                                  title={isDobCopied ? 'Copied!' : `Copy DOB ${dobStr}`}
+                                  className="inline-flex items-center gap-1.5 text-[#8B949E] hover:text-brand-teal transition-colors cursor-pointer group"
+                                >
+                                  <span>
+                                    DOB: <span className="text-[#C9D1D9] group-hover:text-brand-teal transition-colors">{dobStr}</span>
+                                  </span>
+                                  {isDobCopied ? (
+                                    <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                                  ) : (
+                                    <Copy className="w-3 h-3 opacity-70 group-hover:opacity-100 shrink-0" />
+                                  )}
+                                </button>
+                              );
                             })()}
                           </div>
                         </div>
                       </div>
+                    </td>
+                    <td className="px-4 py-2 max-w-[320px]">
+                      {(() => {
+                        const emailStr = String(c.contact_email || '').trim();
+                        const phoneStr = String(c.contact_phone || '').trim();
+                        const addressStr = String(c.address || '').trim();
+                        const emailKey = `${c.id}:email`;
+                        const phoneKey = `${c.id}:phone`;
+                        const addressKey = `${c.id}:address`;
+
+                        if (!emailStr && !phoneStr && !addressStr) {
+                          return <div className="text-[#8B949E] text-xs italic">No contact info</div>;
+                        }
+
+                        return (
+                          <div className="space-y-0.5 min-w-0">
+                            {(emailStr || phoneStr) && (
+                              <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[#E6EDF3]">
+                                {emailStr && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleCopyField(e, emailKey, emailStr)}
+                                    title={copiedFieldKey === emailKey ? 'Copied!' : `Copy ${emailStr}`}
+                                    className="inline-flex items-center gap-1 text-left hover:text-brand-teal transition-colors cursor-pointer group max-w-[200px]"
+                                  >
+                                    <span className="truncate">{emailStr}</span>
+                                    {copiedFieldKey === emailKey ? (
+                                      <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                                    ) : (
+                                      <Copy className="w-3 h-3 text-[#8B949E] group-hover:text-brand-teal shrink-0" />
+                                    )}
+                                  </button>
+                                )}
+                                {emailStr && phoneStr && <span className="text-[#8B949E]">•</span>}
+                                {phoneStr && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleCopyField(e, phoneKey, phoneStr)}
+                                    title={copiedFieldKey === phoneKey ? 'Copied!' : `Copy ${phoneStr}`}
+                                    className="inline-flex items-center gap-1 text-left hover:text-brand-teal transition-colors cursor-pointer group whitespace-nowrap"
+                                  >
+                                    <span>{phoneStr}</span>
+                                    {copiedFieldKey === phoneKey ? (
+                                      <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                                    ) : (
+                                      <Copy className="w-3 h-3 text-[#8B949E] group-hover:text-brand-teal shrink-0" />
+                                    )}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                            {addressStr && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleCopyField(e, addressKey, addressStr)}
+                                  title={copiedFieldKey === addressKey ? 'Copied!' : `Copy ${addressStr}`}
+                                  className="inline-flex items-center gap-1 text-[#8B949E] hover:text-brand-teal text-[11px] transition-colors cursor-pointer group max-w-[290px]"
+                                >
+                                  <span className="truncate">{addressStr}</span>
+                                  {copiedFieldKey === addressKey ? (
+                                    <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                                  ) : (
+                                    <Copy className="w-3 h-3 opacity-75 group-hover:opacity-100 shrink-0" />
+                                  )}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     {clientTab === 'HOME_CARE' ? (
                       <>
@@ -1143,7 +1249,8 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                           {(() => {
                             const rawHcId = (c.my_aged_care_id || c.ndis_number || '').trim();
                             const displayHcId = rawHcId || 'N/A';
-                            const isCopied = copiedHomeCareIdClientId === c.id;
+                            const hcIdKey = `${c.id}:hcId`;
+                            const isCopied = copiedFieldKey === hcIdKey;
                             return (
                               <div className="text-[#8B949E] font-mono text-[11px] mt-0.5 inline-flex items-center gap-1.5">
                                 <span>
@@ -1152,7 +1259,7 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                                 {rawHcId && (
                                   <button
                                     type="button"
-                                    onClick={(e) => handleCopyHomeCareId(e, c.id, rawHcId)}
+                                    onClick={(e) => handleCopyField(e, hcIdKey, rawHcId)}
                                     title={isCopied ? 'Copied!' : `Copy ${rawHcId}`}
                                     className="p-0.5 rounded hover:bg-white/[0.08] text-[#8B949E] hover:text-brand-teal transition-colors cursor-pointer"
                                   >
@@ -1224,16 +1331,6 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                           )}
                         </div>
                       </div>
-                    </td>
-                    <td className="px-4 py-2">
-                      {(c.contact_email || c.contact_phone) ? (
-                        <div className="text-[#E6EDF3]">{c.contact_email} {c.contact_phone && `• ${c.contact_phone}`}</div>
-                      ) : (
-                        <div className="text-[#8B949E] text-xs italic">No contact info</div>
-                      )}
-                      {c.representative_name && (
-                        <div className="text-[#8B949E] text-[11px] mt-0.5">Rep: {c.representative_name}</div>
-                      )}
                     </td>
                     <td className="px-4 py-2" onClick={(e) => { e.stopPropagation(); navigate(`/clients/${c.id}/budget`); }}>
                       {(() => {

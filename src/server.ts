@@ -3466,6 +3466,38 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
   });
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
+  // Hoisted hook so budget-affecting mutations anywhere in /api/* automatically mark the Budget Health cache dirty
+  let triggerBudgetHealthInvalidation: (() => void) | null = null;
+  app.use((req: any, res: any, next: any) => {
+    const method = String(req.method || "").toUpperCase();
+    if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
+      const p = String(req.path || "");
+      if (
+        p.startsWith("/api/shifts") ||
+        p.startsWith("/api/invoices") ||
+        p.startsWith("/api/clients") ||
+        p.startsWith("/api/services") ||
+        p.startsWith("/api/budgets") ||
+        p.startsWith("/api/agreements") ||
+        p.startsWith("/api/service-agreements") ||
+        p.startsWith("/api/respite") ||
+        p.startsWith("/api/quotes") ||
+        p.startsWith("/api/supplier-bills") ||
+        p.startsWith("/api/funding-rates") ||
+        p.startsWith("/api/settings") ||
+        p.startsWith("/api/ndis") ||
+        p.startsWith("/api/pooled-funds")
+      ) {
+        res.on("finish", () => {
+          if (res.statusCode >= 200 && res.statusCode < 400) {
+            triggerBudgetHealthInvalidation?.();
+          }
+        });
+      }
+    }
+    next();
+  });
+
   // Non-blocking libuv Gzip compression strictly for JSON API responses (never caches or touches file/SSE streams)
   app.use("/api", (req: any, res: any, next: any) => {
     const acceptEncoding = String(req.headers["accept-encoding"] || "");
@@ -16994,7 +17026,8 @@ app.get("/api/health", (req, res) => {
   const getClientBudgetLedgerData = (
     clientId: number | string,
     startDate: string,
-    endDate: string
+    endDate: string,
+    preloadedSettingsMap?: Record<string, any>
   ) => {
     if (!startDate || !endDate) {
       return { total: 0, grandTotal: 0, items: [], billingTier: "SAH_Full_Pensioner", historicalMonthlyCap: 0 };
@@ -17051,15 +17084,20 @@ app.get("/api/health", (req, res) => {
       return { coordFee, mgmtFee, lineGrandTotal };
     };
 
-    const settingsRows = db.prepare("SELECT key, value FROM settings").all() as any[];
-    const settingsMap: Record<string, any> = {};
-    settingsRows.forEach((r) => {
-      try {
-        settingsMap[r.key] = JSON.parse(r.value);
-      } catch {
-        settingsMap[r.key] = r.value;
-      }
-    });
+    let settingsMap: Record<string, any>;
+    if (preloadedSettingsMap) {
+      settingsMap = preloadedSettingsMap;
+    } else {
+      const settingsRows = db.prepare("SELECT key, value FROM settings").all() as any[];
+      settingsMap = {};
+      settingsRows.forEach((r) => {
+        try {
+          settingsMap[r.key] = JSON.parse(r.value);
+        } catch {
+          settingsMap[r.key] = r.value;
+        }
+      });
+    }
     const rawTz = settingsMap.timezone || "Australia/Perth";
     const timezone = typeof rawTz === "string" ? rawTz.replace(/['"]+/g, "") : rawTz;
 
@@ -17080,19 +17118,49 @@ app.get("/api/health", (req, res) => {
     const sStr = String(startDate).trim();
     const eStr = String(endDate).trim();
 
-    const allShifts = db
-      .prepare(
-        `
-      SELECT s.id, s.start_time, s.status, s.notes 
-      FROM shifts s
-      WHERE s.client_id = ? 
-        AND (
-          UPPER(s.status) IN ('COMPLETED', 'IN_PROGRESS')
-          OR (UPPER(s.status) = 'CANCELLED' AND EXISTS (SELECT 1 FROM invoices i WHERE i.shift_id = s.id OR i.merged_into_shift_id = s.id))
-        )
-    `,
-      )
-      .all(clientId) as any[];
+    // Coarse ±2 day SQL window so SQLite only scans the active period while preserving exact timezone filtering below
+    let sqlStartBound = "";
+    let sqlEndBound = "";
+    try {
+      const sDt = new Date(`${sStr}T00:00:00Z`);
+      const eDt = new Date(`${eStr}T00:00:00Z`);
+      if (!isNaN(sDt.getTime()) && !isNaN(eDt.getTime())) {
+        sDt.setUTCDate(sDt.getUTCDate() - 2);
+        eDt.setUTCDate(eDt.getUTCDate() + 2);
+        sqlStartBound = sDt.toISOString().slice(0, 10);
+        sqlEndBound = `${eDt.toISOString().slice(0, 10)}~`;
+      }
+    } catch {}
+
+    const allShifts = sqlStartBound && sqlEndBound
+      ? (db
+          .prepare(
+            `
+          SELECT s.id, s.start_time, s.status, s.notes 
+          FROM shifts s
+          WHERE s.client_id = ?
+            AND s.start_time >= ?
+            AND s.start_time <= ?
+            AND (
+              UPPER(s.status) IN ('COMPLETED', 'IN_PROGRESS')
+              OR (UPPER(s.status) = 'CANCELLED' AND EXISTS (SELECT 1 FROM invoices i WHERE i.shift_id = s.id OR i.merged_into_shift_id = s.id))
+            )
+        `,
+          )
+          .all(clientId, sqlStartBound, sqlEndBound) as any[])
+      : (db
+          .prepare(
+            `
+          SELECT s.id, s.start_time, s.status, s.notes 
+          FROM shifts s
+          WHERE s.client_id = ? 
+            AND (
+              UPPER(s.status) IN ('COMPLETED', 'IN_PROGRESS')
+              OR (UPPER(s.status) = 'CANCELLED' AND EXISTS (SELECT 1 FROM invoices i WHERE i.shift_id = s.id OR i.merged_into_shift_id = s.id))
+            )
+        `,
+          )
+          .all(clientId) as any[]);
 
     const shifts = allShifts.filter((s: any) => {
       if (!s.start_time) return false;
@@ -17108,19 +17176,35 @@ app.get("/api/health", (req, res) => {
 
     let allRespite: any[] = [];
     try {
-      allRespite = db
-        .prepare(
-          `
-        SELECT rb.id, rb.start_time, rb.status 
-        FROM respite_bookings rb
-        WHERE rb.client_id = ? 
-          AND (
-            rb.status = 'COMPLETED'
-            OR (rb.status = 'CANCELLED' AND EXISTS (SELECT 1 FROM invoices i WHERE i.respite_booking_id = rb.id))
-          )
-      `,
-        )
-        .all(clientId) as any[];
+      allRespite = sqlStartBound && sqlEndBound
+        ? (db
+            .prepare(
+              `
+            SELECT rb.id, rb.start_time, rb.status 
+            FROM respite_bookings rb
+            WHERE rb.client_id = ?
+              AND rb.start_time >= ?
+              AND rb.start_time <= ?
+              AND (
+                rb.status = 'COMPLETED'
+                OR (rb.status = 'CANCELLED' AND EXISTS (SELECT 1 FROM invoices i WHERE i.respite_booking_id = rb.id))
+              )
+          `,
+            )
+            .all(clientId, sqlStartBound, sqlEndBound) as any[])
+        : (db
+            .prepare(
+              `
+            SELECT rb.id, rb.start_time, rb.status 
+            FROM respite_bookings rb
+            WHERE rb.client_id = ? 
+              AND (
+                rb.status = 'COMPLETED'
+                OR (rb.status = 'CANCELLED' AND EXISTS (SELECT 1 FROM invoices i WHERE i.respite_booking_id = rb.id))
+              )
+          `,
+            )
+            .all(clientId) as any[]);
     } catch (e) {}
 
     const respiteBookings = allRespite.filter((rb: any) => {
@@ -17348,381 +17432,494 @@ app.get("/api/health", (req, res) => {
     }
   });
 
-  app.get("/api/clients-budget-health", authenticateToken, (req, res) => {
+  // Persistent SQLite + in-memory cache for Clients Budget Health so the Clients directory loads instantly
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS client_budget_health_cache (
+        cache_key TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+  } catch (cacheInitErr) {
+    logger.warn("Could not initialize client_budget_health_cache table:", cacheInitErr);
+  }
+
+  const BUDGET_HEALTH_CACHE_KEY = "all_clients_v1";
+  const BUDGET_HEALTH_TTL_MS = 60 * 1000; // 60s fresh window; stale responses still serve instantly while refreshing in background
+  let budgetHealthMemCache: { payload: Record<number, any>; updatedAt: number; dirty: boolean } | null = null;
+  let budgetHealthRefreshInFlight = false;
+  let budgetHealthDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const hydrateBudgetHealthCacheFromDb = () => {
+    if (budgetHealthMemCache) return budgetHealthMemCache;
     try {
-      const settingsRows = db
-        .prepare(
-          "SELECT key, value FROM settings WHERE key IN ('timezone', 'hcpFundingLevels', 'sahFundingLevels', 'defaultCareManagementFee')",
-        )
-        .all() as any[];
-      const settingsMap = settingsRows.reduce((acc, row) => {
-        let parsed = row.value;
-        try {
-          parsed = JSON.parse(row.value);
-        } catch {}
-        return { ...acc, [row.key]: parsed };
-      }, {} as any);
-
-      const timezone = settingsMap.timezone || "Australia/Perth";
-      const careMgmtPercent =
-        settingsMap.defaultCareManagementFee !== undefined &&
-        settingsMap.defaultCareManagementFee !== null
-          ? Number(settingsMap.defaultCareManagementFee)
-          : 10;
-
-      const hcpLevels = settingsMap.hcpFundingLevels || [
-        { level: "Level 1", amountAnnual: 11294.22, amountDaily: 11294.22 / 365 },
-        { level: "Level 2", amountAnnual: 19860.56, amountDaily: 19860.56 / 365 },
-        { level: "Level 3", amountAnnual: 43233.21, amountDaily: 43233.21 / 365 },
-        { level: "Level 4", amountAnnual: 65543.98, amountDaily: 65543.98 / 365 },
-      ];
-      const sahLevels = settingsMap.sahFundingLevels || [
-        { level: "Class 1", amountAnnual: 10731.00, amountDaily: 10731.00 / 365 },
-        { level: "Class 2", amountAnnual: 16034.45, amountDaily: 16034.45 / 365 },
-        { level: "Class 3", amountAnnual: 21965.70, amountDaily: 21965.70 / 365 },
-        { level: "Class 4", amountAnnual: 29696.40, amountDaily: 29696.40 / 365 },
-        { level: "Class 5", amountAnnual: 39697.40, amountDaily: 39697.40 / 365 },
-        { level: "Class 6", amountAnnual: 48114.30, amountDaily: 48114.30 / 365 },
-        { level: "Class 7", amountAnnual: 58148.15, amountDaily: 58148.15 / 365 },
-        { level: "Class 8", amountAnnual: 78106.35, amountDaily: 78106.35 / 365 },
-      ];
-
-      // Keep full floating-point precision from Annual Subsidy (annual / 365) as source of truth
-      const parseDailyRate = (item: any, fallbackAnnual: number) => {
-        if (!item) return fallbackAnnual / 365;
-        if (item.amountAnnual !== undefined && item.amountAnnual !== null && Number(item.amountAnnual) > 0) {
-          return Number(item.amountAnnual) / 365;
+      const row = db
+        .prepare("SELECT payload_json, updated_at FROM client_budget_health_cache WHERE cache_key = ?")
+        .get(BUDGET_HEALTH_CACHE_KEY) as { payload_json: string; updated_at: number } | undefined;
+      if (row?.payload_json) {
+        const parsed = JSON.parse(row.payload_json);
+        if (parsed && typeof parsed === "object") {
+          budgetHealthMemCache = {
+            payload: parsed,
+            updatedAt: Number(row.updated_at || 0),
+            dirty: false,
+          };
         }
-        if (item.amount !== undefined && item.amount !== null && Number(item.amount) > 0) {
-          return Number(item.amount) / 365;
-        }
-        if (item.amountDaily !== undefined && item.amountDaily !== null) return Number(item.amountDaily);
-        if (item.amountQuarterly !== undefined && item.amountQuarterly !== null) return (Number(item.amountQuarterly) * 4) / 365;
-        return fallbackAnnual / 365;
-      };
-      const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
-
-      const now = new Date();
-      let todayStr = "";
-      try {
-        todayStr = new Intl.DateTimeFormat("en-CA", {
-          timeZone: timezone,
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        }).format(now);
-      } catch {
-        todayStr = now.toISOString().split("T")[0];
       }
-      const [cY, cM] = todayStr.split("-").map((n) => parseInt(n, 10));
-      const fyStartYear = cM >= 7 ? cY : cY - 1;
-      const isLeap = (yr: number) => (yr % 4 === 0 && yr % 100 !== 0) || yr % 400 === 0;
-      const q3Days = isLeap(fyStartYear + 1) ? 91 : 90;
-      const quarters = [
-        { id: 1, label: "Q1", startDateStr: `${fyStartYear}-07-01`, endDateStr: `${fyStartYear}-09-30`, totalDays: 92 },
-        { id: 2, label: "Q2", startDateStr: `${fyStartYear}-10-01`, endDateStr: `${fyStartYear}-12-31`, totalDays: 92 },
-        { id: 3, label: "Q3", startDateStr: `${fyStartYear + 1}-01-01`, endDateStr: `${fyStartYear + 1}-03-31`, totalDays: q3Days },
-        { id: 4, label: "Q4", startDateStr: `${fyStartYear + 1}-04-01`, endDateStr: `${fyStartYear + 1}-06-30`, totalDays: 91 },
-      ];
-      const activeQ =
-        quarters.slice().reverse().find((q) => todayStr >= q.startDateStr && todayStr <= q.endDateStr) ||
-        quarters[0];
+    } catch {}
+    return budgetHealthMemCache;
+  };
 
-      const allClients = db.prepare("SELECT * FROM clients").all() as any[];
-      const summaryByClientId: Record<number, any> = {};
+  const computeAllClientsBudgetHealth = (): Record<number, any> => {
+    // Load all settings once instead of per client
+    const allSettingsRows = db.prepare("SELECT key, value FROM settings").all() as any[];
+    const fullSettingsMap: Record<string, any> = {};
+    for (const row of allSettingsRows) {
+      let parsed = row.value;
+      try {
+        parsed = JSON.parse(row.value);
+      } catch {}
+      fullSettingsMap[row.key] = parsed;
+    }
 
-      for (const client of allClients) {
-        const fType = String(client.funding_type || "").toUpperCase().trim();
-        const isNdis = fType === "NDIS";
-        const isHomeCare =
-          !isNdis &&
-          (fType === "HOME_CARE" ||
-            fType === "HOME CARE" ||
-            fType === "HCP" ||
-            (!fType && Boolean(client.home_care_sub_type)));
+    const rawTz = fullSettingsMap.timezone || "Australia/Perth";
+    const timezone = typeof rawTz === "string" ? rawTz.replace(/['"]+/g, "") : rawTz;
+    const careMgmtPercent =
+      fullSettingsMap.defaultCareManagementFee !== undefined &&
+      fullSettingsMap.defaultCareManagementFee !== null
+        ? Number(fullSettingsMap.defaultCareManagementFee)
+        : 10;
 
-        if (isHomeCare) {
-          let actualStartDateStr = activeQ.startDateStr;
-          const actualEndDateStr = activeQ.endDateStr;
-          let totalDays = activeQ.totalDays;
+    const hcpLevels = fullSettingsMap.hcpFundingLevels || [
+      { level: "Level 1", amountAnnual: 11294.22, amountDaily: 11294.22 / 365 },
+      { level: "Level 2", amountAnnual: 19860.56, amountDaily: 19860.56 / 365 },
+      { level: "Level 3", amountAnnual: 43233.21, amountDaily: 43233.21 / 365 },
+      { level: "Level 4", amountAnnual: 65543.98, amountDaily: 65543.98 / 365 },
+    ];
+    const sahLevels = fullSettingsMap.sahFundingLevels || [
+      { level: "Class 1", amountAnnual: 10731.00, amountDaily: 10731.00 / 365 },
+      { level: "Class 2", amountAnnual: 16034.45, amountDaily: 16034.45 / 365 },
+      { level: "Class 3", amountAnnual: 21965.70, amountDaily: 21965.70 / 365 },
+      { level: "Class 4", amountAnnual: 29696.40, amountDaily: 29696.40 / 365 },
+      { level: "Class 5", amountAnnual: 39697.40, amountDaily: 39697.40 / 365 },
+      { level: "Class 6", amountAnnual: 48114.30, amountDaily: 48114.30 / 365 },
+      { level: "Class 7", amountAnnual: 58148.15, amountDaily: 58148.15 / 365 },
+      { level: "Class 8", amountAnnual: 78106.35, amountDaily: 78106.35 / 365 },
+    ];
 
-          if (client.joined_date) {
-            const joinedStr = String(client.joined_date).split("T")[0];
-            if (joinedStr > actualEndDateStr) {
-              totalDays = 0;
-            } else if (joinedStr >= actualStartDateStr && joinedStr <= actualEndDateStr) {
-              actualStartDateStr = joinedStr;
-              const jDate = new Date(`${joinedStr}T00:00:00`);
-              const eDate = new Date(`${actualEndDateStr}T23:59:59`);
-              totalDays = Math.max(
-                1,
-                Math.floor((eDate.getTime() - jDate.getTime()) / (1000 * 60 * 60 * 24)) + 1,
-              );
-            }
-          }
+    const parseDailyRate = (item: any, fallbackAnnual: number) => {
+      if (!item) return fallbackAnnual / 365;
+      if (item.amountAnnual !== undefined && item.amountAnnual !== null && Number(item.amountAnnual) > 0) {
+        return Number(item.amountAnnual) / 365;
+      }
+      if (item.amount !== undefined && item.amount !== null && Number(item.amount) > 0) {
+        return Number(item.amount) / 365;
+      }
+      if (item.amountDaily !== undefined && item.amountDaily !== null) return Number(item.amountDaily);
+      if (item.amountQuarterly !== undefined && item.amountQuarterly !== null) return (Number(item.amountQuarterly) * 4) / 365;
+      return fallbackAnnual / 365;
+    };
+    const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
 
-          const subType = String(client.home_care_sub_type || "HCP").toUpperCase();
-          const levelOrClass = client.home_care_level_or_class || (subType === "SAH" ? "Class 1" : "Level 1");
-          const dailyRate =
-            subType === "SAH"
-              ? parseDailyRate(sahLevels.find((l: any) => l.level === levelOrClass), 10731.00)
-              : parseDailyRate(hcpLevels.find((l: any) => l.level === levelOrClass), 65543.98);
+    const now = new Date();
+    let todayStr = "";
+    try {
+      todayStr = new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(now);
+    } catch {
+      todayStr = now.toISOString().split("T")[0];
+    }
+    const [cY, cM] = todayStr.split("-").map((n) => parseInt(n, 10));
+    const fyStartYear = cM >= 7 ? cY : cY - 1;
+    const isLeap = (yr: number) => (yr % 4 === 0 && yr % 100 !== 0) || yr % 400 === 0;
+    const q3Days = isLeap(fyStartYear + 1) ? 91 : 90;
+    const quarters = [
+      { id: 1, label: "Q1", startDateStr: `${fyStartYear}-07-01`, endDateStr: `${fyStartYear}-09-30`, totalDays: 92 },
+      { id: 2, label: "Q2", startDateStr: `${fyStartYear}-10-01`, endDateStr: `${fyStartYear}-12-31`, totalDays: 92 },
+      { id: 3, label: "Q3", startDateStr: `${fyStartYear + 1}-01-01`, endDateStr: `${fyStartYear + 1}-03-31`, totalDays: q3Days },
+      { id: 4, label: "Q4", startDateStr: `${fyStartYear + 1}-04-01`, endDateStr: `${fyStartYear + 1}-06-30`, totalDays: 91 },
+    ];
+    const activeQ =
+      quarters.slice().reverse().find((q) => todayStr >= q.startDateStr && todayStr <= q.endDateStr) ||
+      quarters[0];
 
-          // Check active client_budgets record first, falling back to client profile
-          let quarterBudgetRow: any = null;
-          try {
-            quarterBudgetRow = db
-              .prepare(
-                "SELECT additional_funding_streams FROM client_budgets WHERE client_id = ? AND status = 'ACTIVE' LIMIT 1",
-              )
-              .get(client.id) as any;
-          } catch {}
+    // Batch-load active client_budgets and services lookup map once for all clients
+    const activeBudgetStreamsByClient = new Map<number, any>();
+    try {
+      const activeBudgetRows = db
+        .prepare("SELECT client_id, additional_funding_streams FROM client_budgets WHERE status = 'ACTIVE'")
+        .all() as any[];
+      for (const row of activeBudgetRows) {
+        if (!activeBudgetStreamsByClient.has(Number(row.client_id))) {
+          activeBudgetStreamsByClient.set(Number(row.client_id), row.additional_funding_streams);
+        }
+      }
+    } catch {}
 
-          let parsedStreams: any[] = [];
-          const rawStreams =
-            quarterBudgetRow?.additional_funding_streams || client.additional_funding_streams;
-          if (rawStreams) {
-            try {
-              parsedStreams = typeof rawStreams === "string" ? JSON.parse(rawStreams) : rawStreams;
-            } catch {}
-          }
-          if (!Array.isArray(parsedStreams)) parsedStreams = [];
+    const servicesById = new Map<number, { rate: number; unit: string }>();
+    try {
+      const srvRows = db.prepare("SELECT id, rate, unit FROM services").all() as any[];
+      for (const s of srvRows) {
+        servicesById.set(Number(s.id), { rate: Number(s.rate || 0), unit: String(s.unit || "") });
+      }
+    } catch {}
 
-          // Keep full floating-point precision for gross = (annual / 365) * daysInQuarter
-          const grossAllocation = totalDays * dailyRate;
-          const netOngoingSubsidy = grossAllocation * (1 - careMgmtPercent / 100);
+    const allClients = db.prepare("SELECT * FROM clients").all() as any[];
+    const summaryByClientId: Record<number, any> = {};
 
-          const resolveStreamAmount = (s: any): number => {
-            const pct = Number(s?.percentageOfOngoing);
-            if (!isNaN(pct) && pct > 0) {
-              return round2(grossAllocation * (pct / 100));
-            }
-            if (
-              String(s?.name || "").toLowerCase().includes("dementia") &&
-              (Number(s?.amount) === 1896.17 || String(s?.code || "").toUpperCase() === "DC")
-            ) {
-              return round2(grossAllocation * 0.115);
-            }
-            return round2(Number(s?.amount) || 0);
-          };
+    for (const client of allClients) {
+      const fType = String(client.funding_type || "").toUpperCase().trim();
+      const isNdis = fType === "NDIS";
+      const isHomeCare =
+        !isNdis &&
+        (fType === "HOME_CARE" ||
+          fType === "HOME CARE" ||
+          fType === "HCP" ||
+          (!fType && Boolean(client.home_care_sub_type)));
 
-          const additionalOngoingTotal = round2(
-            parsedStreams
-              .filter((s: any) => (s.addToOngoing !== undefined ? Boolean(s.addToOngoing) : !s.code))
-              .reduce((sum: number, s: any) => sum + resolveStreamAmount(s), 0),
-          );
+      if (isHomeCare) {
+        let actualStartDateStr = activeQ.startDateStr;
+        const actualEndDateStr = activeQ.endDateStr;
+        let totalDays = activeQ.totalDays;
 
-          const separateStreamCodes = new Set(
-            parsedStreams
-              .filter((s: any) => !(s.addToOngoing !== undefined ? Boolean(s.addToOngoing) : !s.code) && s.code && s.code !== "ON")
-              .map((s: any) => String(s.code).toUpperCase()),
-          );
-
-          const totalAllocated = round2(round2(netOngoingSubsidy) + additionalOngoingTotal);
-
-          let totalSpent = 0;
-          let hcDirectLedgerSpent = 0;
-          try {
-            const ledgerData = getClientBudgetLedgerData(
-              client.id,
-              actualStartDateStr,
-              actualEndDateStr,
+        if (client.joined_date) {
+          const joinedStr = String(client.joined_date).split("T")[0];
+          if (joinedStr > actualEndDateStr) {
+            totalDays = 0;
+          } else if (joinedStr >= actualStartDateStr && joinedStr <= actualEndDateStr) {
+            actualStartDateStr = joinedStr;
+            const jDate = new Date(`${joinedStr}T00:00:00`);
+            const eDate = new Date(`${actualEndDateStr}T23:59:59`);
+            totalDays = Math.max(
+              1,
+              Math.floor((eDate.getTime() - jDate.getTime()) / (1000 * 60 * 60 * 24)) + 1,
             );
-            if (ledgerData && Array.isArray(ledgerData.items)) {
-              const getPrimaryStream = (raw?: string | null) => {
-                const codes = String(raw || "ON")
-                  .toUpperCase()
-                  .split(",")
-                  .map((c) => c.trim())
-                  .filter(Boolean);
-                if (codes.includes("HM")) return "HM";
-                if (codes.includes("AT")) return "AT";
-                if (codes.length === 0 || codes.includes("ON")) return "ON";
-                return codes.find((c) => c !== "HC") || codes[0] || "ON";
-              };
-              totalSpent = ledgerData.items
-                .filter((item: any) => {
-                  const p = getPrimaryStream(item.funding_stream);
-                  if (p === "AT" || p === "HM") return false;
-                  return !separateStreamCodes.has(p);
-                })
-                .reduce((sum: number, item: any) => sum + (Number(item.grand_total ?? item.amount) || 0), 0);
-              const pureHcSpent = ledgerData.items
-                .filter((item: any) => getPrimaryStream(item.funding_stream) === "HC")
-                .reduce((sum: number, item: any) => sum + (Number(item.grand_total ?? item.amount) || 0), 0);
-              const atHmSpent = ledgerData.items
-                .filter((item: any) => {
-                  const p = getPrimaryStream(item.funding_stream);
-                  return p === "AT" || p === "HM";
-                })
-                .reduce((sum: number, item: any) => sum + (Number(item.grand_total ?? item.amount) || 0), 0);
-              hcDirectLedgerSpent = pureHcSpent + atHmSpent;
-            } else {
-              totalSpent = Number(ledgerData?.grandTotal ?? ledgerData?.total ?? 0);
-            }
+          }
+        }
+
+        const subType = String(client.home_care_sub_type || "HCP").toUpperCase();
+        const levelOrClass = client.home_care_level_or_class || (subType === "SAH" ? "Class 1" : "Level 1");
+        const dailyRate =
+          subType === "SAH"
+            ? parseDailyRate(sahLevels.find((l: any) => l.level === levelOrClass), 10731.00)
+            : parseDailyRate(hcpLevels.find((l: any) => l.level === levelOrClass), 65543.98);
+
+        let parsedStreams: any[] = [];
+        const rawStreams =
+          activeBudgetStreamsByClient.get(Number(client.id)) || client.additional_funding_streams;
+        if (rawStreams) {
+          try {
+            parsedStreams = typeof rawStreams === "string" ? JSON.parse(rawStreams) : rawStreams;
           } catch {}
-          totalSpent = parseFloat(totalSpent.toFixed(2));
+        }
+        if (!Array.isArray(parsedStreams)) parsedStreams = [];
 
-          // Linked ON -> HC (Home Care Account) Cascade
-          const hcStreams = parsedStreams.filter(
-            (s: any) =>
-              !(s.addToOngoing !== undefined ? Boolean(s.addToOngoing) : !s.code) &&
-              String(s.code || "").toUpperCase() === "HC",
+        const grossAllocation = totalDays * dailyRate;
+        const netOngoingSubsidy = grossAllocation * (1 - careMgmtPercent / 100);
+
+        const resolveStreamAmount = (s: any): number => {
+          const pct = Number(s?.percentageOfOngoing);
+          if (!isNaN(pct) && pct > 0) {
+            return round2(grossAllocation * (pct / 100));
+          }
+          if (
+            String(s?.name || "").toLowerCase().includes("dementia") &&
+            (Number(s?.amount) === 1896.17 || String(s?.code || "").toUpperCase() === "DC")
+          ) {
+            return round2(grossAllocation * 0.115);
+          }
+          return round2(Number(s?.amount) || 0);
+        };
+
+        const additionalOngoingTotal = round2(
+          parsedStreams
+            .filter((s: any) => (s.addToOngoing !== undefined ? Boolean(s.addToOngoing) : !s.code))
+            .reduce((sum: number, s: any) => sum + resolveStreamAmount(s), 0),
+        );
+
+        const separateStreamCodes = new Set(
+          parsedStreams
+            .filter((s: any) => !(s.addToOngoing !== undefined ? Boolean(s.addToOngoing) : !s.code) && s.code && s.code !== "ON")
+            .map((s: any) => String(s.code).toUpperCase()),
+        );
+
+        const totalAllocated = round2(round2(netOngoingSubsidy) + additionalOngoingTotal);
+
+        let totalSpent = 0;
+        let hcDirectLedgerSpent = 0;
+        try {
+          const ledgerData = getClientBudgetLedgerData(
+            client.id,
+            actualStartDateStr,
+            actualEndDateStr,
+            fullSettingsMap,
           );
-          const hcAllocated = round2(hcStreams.reduce((sum: number, s: any) => sum + resolveStreamAmount(s), 0));
-          const hcManualSpent = round2(hcStreams.reduce((sum: number, s: any) => sum + (Number(s.spentAmount) || 0), 0));
-          const hcAvailableBeforeOverflow = Math.max(0, round2(hcAllocated - hcManualSpent - hcDirectLedgerSpent));
-
-          const onOverrun = Math.max(0, round2(totalSpent - totalAllocated));
-          const hcOverflowUsed = Math.min(hcAvailableBeforeOverflow, onOverrun);
-          const hcRemaining = round2(hcAvailableBeforeOverflow - hcOverflowUsed);
-          const remainingBalance =
-            onOverrun > 0
-              ? round2(hcRemaining - Math.max(0, round2(onOverrun - hcAvailableBeforeOverflow)))
-              : parseFloat((totalAllocated - totalSpent).toFixed(2));
-          const utilizationPct =
-            totalAllocated > 0 ? parseFloat(((totalSpent / totalAllocated) * 100).toFixed(1)) : 0;
-
-          const startMs = new Date(`${actualStartDateStr}T00:00:00`).getTime();
-          const endMs = new Date(`${actualEndDateStr}T23:59:59`).getTime();
-          const curMs = Math.min(endMs, Math.max(startMs, now.getTime()));
-          const timePct =
-            endMs > startMs
-              ? parseFloat(Math.min(100, Math.max(0, ((curMs - startMs) / (endMs - startMs)) * 100)).toFixed(1))
-              : 0;
-
-          let status: "HEALTHY" | "WARNING" | "CRITICAL" = "HEALTHY";
-          if (remainingBalance < 0 || utilizationPct >= 100) {
-            status = "CRITICAL";
-          } else if (utilizationPct >= 85 || utilizationPct - timePct > 15) {
-            status = "WARNING";
-          }
-
-          summaryByClientId[client.id] = {
-            hasBudget: true,
-            fundingType: "HOME_CARE",
-            periodLabel: activeQ.label,
-            packageLabel: subType === "SAH" ? `SaH ${levelOrClass}` : `HCP ${levelOrClass}`,
-            totalAllocated,
-            totalSpent,
-            remainingBalance,
-            utilizationPct,
-            timePct,
-            status,
-          };
-        } else {
-          // NDIS Client
-          const activeAgr = db
-            .prepare(
-              `SELECT * FROM ndis_service_agreements WHERE client_id = ? ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END, start_date DESC LIMIT 1`,
-            )
-            .get(client.id) as any;
-
-          if (!activeAgr) {
-            summaryByClientId[client.id] = {
-              hasBudget: false,
-              fundingType: "NDIS",
-              periodLabel: "No Agreement",
-              totalAllocated: 0,
-              totalSpent: 0,
-              remainingBalance: 0,
-              utilizationPct: 0,
-              timePct: 0,
-              status: "NONE",
+          if (ledgerData && Array.isArray(ledgerData.items)) {
+            const getPrimaryStream = (raw?: string | null) => {
+              const codes = String(raw || "ON")
+                .toUpperCase()
+                .split(",")
+                .map((c) => c.trim())
+                .filter(Boolean);
+              if (codes.includes("HM")) return "HM";
+              if (codes.includes("AT")) return "AT";
+              if (codes.length === 0 || codes.includes("ON")) return "ON";
+              return codes.find((c) => c !== "HC") || codes[0] || "ON";
             };
-            continue;
+            totalSpent = ledgerData.items
+              .filter((item: any) => {
+                const p = getPrimaryStream(item.funding_stream);
+                if (p === "AT" || p === "HM") return false;
+                return !separateStreamCodes.has(p);
+              })
+              .reduce((sum: number, item: any) => sum + (Number(item.grand_total ?? item.amount) || 0), 0);
+            const pureHcSpent = ledgerData.items
+              .filter((item: any) => getPrimaryStream(item.funding_stream) === "HC")
+              .reduce((sum: number, item: any) => sum + (Number(item.grand_total ?? item.amount) || 0), 0);
+            const atHmSpent = ledgerData.items
+              .filter((item: any) => {
+                const p = getPrimaryStream(item.funding_stream);
+                return p === "AT" || p === "HM";
+              })
+              .reduce((sum: number, item: any) => sum + (Number(item.grand_total ?? item.amount) || 0), 0);
+            hcDirectLedgerSpent = pureHcSpent + atHmSpent;
+          } else {
+            totalSpent = Number(ledgerData?.grandTotal ?? ledgerData?.total ?? 0);
           }
+        } catch {}
+        totalSpent = parseFloat(totalSpent.toFixed(2));
 
-          const shifts = db
-            .prepare(
-              `SELECT s.id, s.status, s.start_time, s.end_time, s.service_id, s.services_json
-               FROM shifts s
-               WHERE s.client_id = ?
-                 AND s.start_time >= ?
-                 AND s.start_time <= ?
-                 AND UPPER(s.status) NOT IN ('CANCELLED', 'VOID', 'DRAFT')`,
-            )
-            .all(
-              client.id,
-              `${activeAgr.start_date}T00:00:00`,
-              `${activeAgr.end_date}T23:59:59`,
-            ) as any[];
+        // Linked ON -> HC (Home Care Account) Cascade
+        const hcStreams = parsedStreams.filter(
+          (s: any) =>
+            !(s.addToOngoing !== undefined ? Boolean(s.addToOngoing) : !s.code) &&
+            String(s.code || "").toUpperCase() === "HC",
+        );
+        const hcAllocated = round2(hcStreams.reduce((sum: number, s: any) => sum + resolveStreamAmount(s), 0));
+        const hcManualSpent = round2(hcStreams.reduce((sum: number, s: any) => sum + (Number(s.spentAmount) || 0), 0));
+        const hcAvailableBeforeOverflow = Math.max(0, round2(hcAllocated - hcManualSpent - hcDirectLedgerSpent));
 
-          let totalAmountSpent = 0;
-          for (const shiftRow of shifts) {
-            try {
-              const data = getInvoiceDataForShift(shiftRow.id);
-              if (data && Array.isArray(data.lineItems) && data.lineItems.length > 0) {
-                for (const li of data.lineItems) {
-                  totalAmountSpent += Number(li.amount || 0);
-                }
-              } else if (shiftRow.services_json) {
-                let parsedServices: any[] = [];
-                try {
-                  parsedServices = JSON.parse(shiftRow.services_json);
-                } catch {}
-                if (Array.isArray(parsedServices) && parsedServices.length > 0) {
-                  const sMs = new Date(shiftRow.start_time).getTime();
-                  const eMs = new Date(shiftRow.end_time).getTime();
-                  const durHrs = Math.max(0, (eMs - sMs) / 3600000);
-                  for (const sd of parsedServices) {
-                    const srv = sd.serviceId
-                      ? (db.prepare("SELECT rate, unit FROM services WHERE id = ?").get(sd.serviceId) as any)
-                      : null;
-                    const effRate = Number(sd.rateOverride ?? srv?.rate ?? 0);
-                    const isKm = (sd.serviceUnit || srv?.unit || "").toUpperCase() === "KM";
-                    const qty = Number(sd.qtyOverride ?? (isKm ? 0 : durHrs));
-                    totalAmountSpent += qty * effRate;
-                  }
-                }
-              } else {
+        const onOverrun = Math.max(0, round2(totalSpent - totalAllocated));
+        const hcOverflowUsed = Math.min(hcAvailableBeforeOverflow, onOverrun);
+        const hcRemaining = round2(hcAvailableBeforeOverflow - hcOverflowUsed);
+        const remainingBalance =
+          onOverrun > 0
+            ? round2(hcRemaining - Math.max(0, round2(onOverrun - hcAvailableBeforeOverflow)))
+            : parseFloat((totalAllocated - totalSpent).toFixed(2));
+        const utilizationPct =
+          totalAllocated > 0 ? parseFloat(((totalSpent / totalAllocated) * 100).toFixed(1)) : 0;
+
+        const startMs = new Date(`${actualStartDateStr}T00:00:00`).getTime();
+        const endMs = new Date(`${actualEndDateStr}T23:59:59`).getTime();
+        const curMs = Math.min(endMs, Math.max(startMs, now.getTime()));
+        const timePct =
+          endMs > startMs
+            ? parseFloat(Math.min(100, Math.max(0, ((curMs - startMs) / (endMs - startMs)) * 100)).toFixed(1))
+            : 0;
+
+        let status: "HEALTHY" | "WARNING" | "CRITICAL" = "HEALTHY";
+        if (remainingBalance < 0 || utilizationPct >= 100) {
+          status = "CRITICAL";
+        } else if (utilizationPct >= 85 || utilizationPct - timePct > 15) {
+          status = "WARNING";
+        }
+
+        summaryByClientId[client.id] = {
+          hasBudget: true,
+          fundingType: "HOME_CARE",
+          periodLabel: activeQ.label,
+          packageLabel: subType === "SAH" ? `SaH ${levelOrClass}` : `HCP ${levelOrClass}`,
+          totalAllocated,
+          totalSpent,
+          remainingBalance,
+          utilizationPct,
+          timePct,
+          status,
+        };
+      } else {
+        // NDIS Client
+        const activeAgr = db
+          .prepare(
+            `SELECT * FROM ndis_service_agreements WHERE client_id = ? ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END, start_date DESC LIMIT 1`,
+          )
+          .get(client.id) as any;
+
+        if (!activeAgr) {
+          summaryByClientId[client.id] = {
+            hasBudget: false,
+            fundingType: "NDIS",
+            periodLabel: "No Agreement",
+            totalAllocated: 0,
+            totalSpent: 0,
+            remainingBalance: 0,
+            utilizationPct: 0,
+            timePct: 0,
+            status: "NONE",
+          };
+          continue;
+        }
+
+        const shifts = db
+          .prepare(
+            `SELECT s.id, s.status, s.start_time, s.end_time, s.service_id, s.services_json
+             FROM shifts s
+             WHERE s.client_id = ?
+               AND s.start_time >= ?
+               AND s.start_time <= ?
+               AND UPPER(s.status) NOT IN ('CANCELLED', 'VOID', 'DRAFT')`,
+          )
+          .all(
+            client.id,
+            `${activeAgr.start_date}T00:00:00`,
+            `${activeAgr.end_date}T23:59:59`,
+          ) as any[];
+
+        let totalAmountSpent = 0;
+        for (const shiftRow of shifts) {
+          try {
+            const data = getInvoiceDataForShift(shiftRow.id);
+            if (data && Array.isArray(data.lineItems) && data.lineItems.length > 0) {
+              for (const li of data.lineItems) {
+                totalAmountSpent += Number(li.amount || 0);
+              }
+            } else if (shiftRow.services_json) {
+              let parsedServices: any[] = [];
+              try {
+                parsedServices = JSON.parse(shiftRow.services_json);
+              } catch {}
+              if (Array.isArray(parsedServices) && parsedServices.length > 0) {
                 const sMs = new Date(shiftRow.start_time).getTime();
                 const eMs = new Date(shiftRow.end_time).getTime();
                 const durHrs = Math.max(0, (eMs - sMs) / 3600000);
-                const srv = shiftRow.service_id
-                  ? (db.prepare("SELECT rate FROM services WHERE id = ?").get(shiftRow.service_id) as any)
-                  : null;
-                totalAmountSpent += durHrs * Number(srv?.rate || 0);
+                for (const sd of parsedServices) {
+                  const srv = sd.serviceId ? servicesById.get(Number(sd.serviceId)) : undefined;
+                  const effRate = Number(sd.rateOverride ?? srv?.rate ?? 0);
+                  const isKm = (sd.serviceUnit || srv?.unit || "").toUpperCase() === "KM";
+                  const qty = Number(sd.qtyOverride ?? (isKm ? 0 : durHrs));
+                  totalAmountSpent += qty * effRate;
+                }
               }
-            } catch {}
+            } else {
+              const sMs = new Date(shiftRow.start_time).getTime();
+              const eMs = new Date(shiftRow.end_time).getTime();
+              const durHrs = Math.max(0, (eMs - sMs) / 3600000);
+              const srv = shiftRow.service_id ? servicesById.get(Number(shiftRow.service_id)) : undefined;
+              totalAmountSpent += durHrs * Number(srv?.rate || 0);
+            }
+          } catch {}
+        }
+
+        const totalAllocated = parseFloat(Number(activeAgr.total_budget || 0).toFixed(2));
+        const totalSpent = parseFloat(totalAmountSpent.toFixed(2));
+        const remainingBalance = parseFloat((totalAllocated - totalSpent).toFixed(2));
+        const utilizationPct =
+          totalAllocated > 0 ? parseFloat(((totalSpent / totalAllocated) * 100).toFixed(1)) : 0;
+
+        const startMs = new Date(activeAgr.start_date).getTime();
+        const endMs = new Date(activeAgr.end_date).getTime();
+        const nowMs = Date.now();
+        const timePct =
+          endMs > startMs
+            ? parseFloat(Math.min(100, Math.max(0, ((nowMs - startMs) / (endMs - startMs)) * 100)).toFixed(1))
+            : 0;
+
+        let status: "HEALTHY" | "WARNING" | "CRITICAL" = "HEALTHY";
+        if (remainingBalance < 0 || utilizationPct >= 100) {
+          status = "CRITICAL";
+        } else if (utilizationPct >= 85 || utilizationPct - timePct > 15) {
+          status = "WARNING";
+        }
+
+        summaryByClientId[client.id] = {
+          hasBudget: true,
+          fundingType: "NDIS",
+          periodLabel: activeAgr.name || "NDIS Plan",
+          totalAllocated,
+          totalSpent,
+          remainingBalance,
+          utilizationPct,
+          timePct,
+          status,
+        };
+      }
+    }
+
+    const updatedAt = Date.now();
+    budgetHealthMemCache = { payload: summaryByClientId, updatedAt, dirty: false };
+    try {
+      db.prepare(
+        `INSERT INTO client_budget_health_cache (cache_key, payload_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(cache_key) DO UPDATE SET
+           payload_json = excluded.payload_json,
+           updated_at = excluded.updated_at`
+      ).run(BUDGET_HEALTH_CACHE_KEY, JSON.stringify(summaryByClientId), updatedAt);
+    } catch (persistErr) {
+      logger.warn("Could not persist client_budget_health_cache:", persistErr);
+    }
+
+    return summaryByClientId;
+  };
+
+  const refreshBudgetHealthCacheInBackground = () => {
+    if (budgetHealthRefreshInFlight) return;
+    budgetHealthRefreshInFlight = true;
+    setImmediate(() => {
+      try {
+        computeAllClientsBudgetHealth();
+      } catch (err) {
+        logger.warn("Background budget health cache refresh failed:", err);
+      } finally {
+        budgetHealthRefreshInFlight = false;
+      }
+    });
+  };
+
+  const markBudgetHealthCacheDirty = () => {
+    if (budgetHealthMemCache) {
+      budgetHealthMemCache.dirty = true;
+    }
+    if (budgetHealthDebounceTimer) {
+      clearTimeout(budgetHealthDebounceTimer);
+    }
+    budgetHealthDebounceTimer = setTimeout(() => {
+      budgetHealthDebounceTimer = null;
+      refreshBudgetHealthCacheInBackground();
+    }, 2500);
+  };
+
+  // Bind hoisted middleware callback so budget-affecting mutations refresh the cache quietly in the background
+  triggerBudgetHealthInvalidation = markBudgetHealthCacheDirty;
+
+  // Warm the budget health cache quietly shortly after server startup
+  setTimeout(() => {
+    const existing = hydrateBudgetHealthCacheFromDb();
+    if (!existing || Date.now() - existing.updatedAt > BUDGET_HEALTH_TTL_MS) {
+      refreshBudgetHealthCacheInBackground();
+    }
+  }, 2000);
+
+  app.get("/api/clients-budget-health", authenticateToken, (req, res) => {
+    try {
+      const forceRefresh = req.query.force === "1" || req.query.force === "true";
+      if (!forceRefresh) {
+        const cached = hydrateBudgetHealthCacheFromDb();
+        if (cached) {
+          const isStale = cached.dirty || Date.now() - cached.updatedAt > BUDGET_HEALTH_TTL_MS;
+          if (isStale) {
+            refreshBudgetHealthCacheInBackground();
           }
-
-          const totalAllocated = parseFloat(Number(activeAgr.total_budget || 0).toFixed(2));
-          const totalSpent = parseFloat(totalAmountSpent.toFixed(2));
-          const remainingBalance = parseFloat((totalAllocated - totalSpent).toFixed(2));
-          const utilizationPct =
-            totalAllocated > 0 ? parseFloat(((totalSpent / totalAllocated) * 100).toFixed(1)) : 0;
-
-          const startMs = new Date(activeAgr.start_date).getTime();
-          const endMs = new Date(activeAgr.end_date).getTime();
-          const nowMs = Date.now();
-          const timePct =
-            endMs > startMs
-              ? parseFloat(Math.min(100, Math.max(0, ((nowMs - startMs) / (endMs - startMs)) * 100)).toFixed(1))
-              : 0;
-
-          let status: "HEALTHY" | "WARNING" | "CRITICAL" = "HEALTHY";
-          if (remainingBalance < 0 || utilizationPct >= 100) {
-            status = "CRITICAL";
-          } else if (utilizationPct >= 85 || utilizationPct - timePct > 15) {
-            status = "WARNING";
-          }
-
-          summaryByClientId[client.id] = {
-            hasBudget: true,
-            fundingType: "NDIS",
-            periodLabel: activeAgr.name || "NDIS Plan",
-            totalAllocated,
-            totalSpent,
-            remainingBalance,
-            utilizationPct,
-            timePct,
-            status,
-          };
+          return res.json(cached.payload);
         }
       }
 
-      res.json(summaryByClientId);
+      const fresh = computeAllClientsBudgetHealth();
+      res.json(fresh);
     } catch (e: any) {
       logger.error(`API Error fetching clients budget health: ${e}`, {
         error: "Internal Server Error",
