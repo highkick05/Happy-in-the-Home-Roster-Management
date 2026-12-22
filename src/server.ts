@@ -15927,25 +15927,61 @@ app.get("/api/health", (req, res) => {
     }
   });
 
-  // Care Plan Images: dedicated image-only multer upload & strict /uploads/Clients/[Client Name]/Care Plan storage
-  const CARE_PLAN_ALLOWED_MIMES = new Set([
+  // Care Plan Attachments: allowlisted images & documents stored strictly in /uploads/Clients/[Client Name]/Care Plan
+  const CARE_PLAN_IMAGE_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
+  const CARE_PLAN_IMAGE_MIMES = new Set([
     "image/jpeg",
     "image/png",
     "image/webp",
     "image/gif",
   ]);
-  const CARE_PLAN_ALLOWED_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
+  const CARE_PLAN_DOC_EXTS = new Set([
+    ".pdf",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx",
+    ".csv",
+    ".txt",
+    ".rtf",
+    ".ppt",
+    ".pptx",
+    ".odt",
+    ".ods",
+  ]);
+  const CARE_PLAN_ALLOWED_EXTS = new Set([...CARE_PLAN_IMAGE_EXTS, ...CARE_PLAN_DOC_EXTS]);
+  const CARE_PLAN_BLOCKED_MIMES = new Set([
+    "text/html",
+    "application/xhtml+xml",
+    "image/svg+xml",
+    "application/javascript",
+    "text/javascript",
+    "application/x-javascript",
+    "application/x-msdownload",
+    "application/x-sh",
+    "application/x-httpd-php",
+  ]);
 
   const carePlanImageUpload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 15 * 1024 * 1024, files: 12 },
+    limits: { fileSize: 25 * 1024 * 1024, files: 12 },
     fileFilter: (_req: any, file: any, cb: any) => {
       const ext = path.extname(String(file.originalname || "")).toLowerCase();
-      if (CARE_PLAN_ALLOWED_MIMES.has(file.mimetype) && CARE_PLAN_ALLOWED_EXTS.has(ext)) {
-        cb(null, true);
-      } else {
-        cb(new Error("Only JPG, PNG, WebP, and GIF images are allowed."));
+      const mime = String(file.mimetype || "").toLowerCase();
+      if (CARE_PLAN_BLOCKED_MIMES.has(mime)) {
+        return cb(new Error("Unsupported or unsafe file type."));
       }
+      if (CARE_PLAN_IMAGE_EXTS.has(ext) && CARE_PLAN_IMAGE_MIMES.has(mime)) {
+        return cb(null, true);
+      }
+      if (CARE_PLAN_DOC_EXTS.has(ext)) {
+        return cb(null, true);
+      }
+      cb(
+        new Error(
+          "Only images (JPG, PNG, WebP, GIF) and documents (PDF, Word, Excel, CSV, TXT, RTF, PowerPoint) are allowed."
+        )
+      );
     },
   });
 
@@ -15969,6 +16005,230 @@ app.get("/api/health", (req, res) => {
     return cleaned || `Client_${clientId}`;
   };
 
+  const sanitizeSharePointFileName = (rawName: string, fallbackExt: string) => {
+    const ext = path.extname(rawName || "").toLowerCase() || fallbackExt;
+    const base = path
+      .basename(rawName || "attachment", ext)
+      .replace(/[~"#%&*:<>?/\\{|}]/g, "_")
+      .replace(/^\.+|\.+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 120);
+    return `${base || "attachment"}${ext}`;
+  };
+
+  const isTrustedSharePointUploadUrl = (rawUrl: string): boolean => {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "https:") return false;
+      const host = parsed.hostname.toLowerCase();
+      return (
+        host.endsWith(".sharepoint.com") ||
+        host.endsWith(".microsoft.com") ||
+        host.endsWith(".svc.ms") ||
+        host.endsWith(".1drv.com")
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const uploadCarePlanFileToSharePoint = async (
+    clientId: number,
+    fileBuffer: Buffer,
+    desiredFileName: string,
+    mimeType: string
+  ): Promise<{
+    synced: boolean;
+    itemId?: string;
+    driveId?: string;
+    name?: string;
+    webUrl?: string;
+    path?: string;
+  }> => {
+    try {
+      const fastCtx = await getFastSharePointDriveContext();
+      if (!fastCtx.configured || !fastCtx.accessToken || !fastCtx.driveId) {
+        return { synced: false };
+      }
+
+      const subFolder = "Care Plan";
+      const cached = getCachedClientSharePointPayload(clientId, subFolder);
+      const cachedFolder = db
+        .prepare(
+          "SELECT item_id FROM sharepoint_items WHERE client_id = ? AND relative_path = ? AND is_folder = 1"
+        )
+        .get(clientId, subFolder) as { item_id: string } | undefined;
+
+      let parentFolderId = cachedFolder?.item_id || "";
+      if (!parentFolderId) {
+        const targetPath = `${cached.clientInfo.fullSharePointPath}/${subFolder}`;
+        const ensured = await ensureSharePointFolderHierarchy(
+          fastCtx.accessToken,
+          fastCtx.driveId,
+          targetPath
+        );
+        parentFolderId = String(ensured.id);
+        // Upsert the Care Plan folder itself into SQLite cache so it appears immediately in Client Documents
+        upsertSharePointItemToDb(clientId, fastCtx.driveId, "", {
+          ...ensured,
+          name: ensured.name || subFolder,
+          folder: ensured.folder || { childCount: 0 },
+        });
+      }
+
+      const encodedFileName = encodeURIComponent(desiredFileName);
+      let uploadedItem: any = null;
+
+      if (fileBuffer.length <= 4 * 1024 * 1024) {
+        const putRes = await fetch(
+          `https://graph.microsoft.com/v1.0/drives/${fastCtx.driveId}/items/${encodeURIComponent(
+            parentFolderId
+          )}:/${encodedFileName}:/content`,
+          {
+            method: "PUT",
+            headers: {
+              Authorization: `Bearer ${fastCtx.accessToken}`,
+              "Content-Type": mimeType || "application/octet-stream",
+            },
+            body: fileBuffer,
+          }
+        );
+        const putData = (await putRes.json().catch(() => ({}))) as any;
+        if (!putRes.ok) {
+          throw new Error(putData?.error?.message || "Failed to upload Care Plan file to SharePoint");
+        }
+        uploadedItem = putData;
+      } else {
+        const sessionRes = await fetch(
+          `https://graph.microsoft.com/v1.0/drives/${fastCtx.driveId}/items/${encodeURIComponent(
+            parentFolderId
+          )}:/${encodedFileName}:/createUploadSession`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${fastCtx.accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              item: {
+                "@microsoft.graph.conflictBehavior": "rename",
+                name: desiredFileName,
+              },
+            }),
+          }
+        );
+        const sessionData = (await sessionRes.json().catch(() => ({}))) as any;
+        if (!sessionRes.ok || !sessionData.uploadUrl || !isTrustedSharePointUploadUrl(sessionData.uploadUrl)) {
+          throw new Error(
+            sessionData?.error?.message || "Failed to initialize SharePoint upload session for Care Plan file"
+          );
+        }
+
+        // Upload in 3.2 MiB chunks (multiple of 320 KiB as required by Microsoft Graph)
+        const chunkSize = 320 * 1024 * 10;
+        const totalLength = fileBuffer.length;
+        let offset = 0;
+        while (offset < totalLength) {
+          const end = Math.min(offset + chunkSize, totalLength);
+          const chunk = fileBuffer.subarray(offset, end);
+          const chunkRes = await fetch(sessionData.uploadUrl, {
+            method: "PUT",
+            headers: {
+              "Content-Length": String(chunk.length),
+              "Content-Range": `bytes ${offset}-${end - 1}/${totalLength}`,
+            },
+            body: chunk,
+          });
+          const chunkData = (await chunkRes.json().catch(() => ({}))) as any;
+          if (!chunkRes.ok && chunkRes.status !== 202) {
+            throw new Error(
+              chunkData?.error?.message || "Failed while uploading Care Plan file chunk to SharePoint"
+            );
+          }
+          if (chunkData?.id) {
+            uploadedItem = chunkData;
+          }
+          offset = end;
+        }
+      }
+
+      if (uploadedItem?.id) {
+        upsertSharePointItemToDb(clientId, fastCtx.driveId, subFolder, uploadedItem);
+        recalculateSqliteFolderCounts(clientId);
+        const finalName = String(uploadedItem.name || desiredFileName);
+        return {
+          synced: true,
+          itemId: String(uploadedItem.id),
+          driveId: fastCtx.driveId,
+          name: finalName,
+          webUrl: String(uploadedItem.webUrl || ""),
+          path: `${cached.clientInfo.fullSharePointPath}/${subFolder}/${finalName}`,
+        };
+      }
+      return { synced: false };
+    } catch (spErr: any) {
+      logger.warn(`SharePoint mirror skipped/failed for client ${clientId} Care Plan file: ${spErr.message}`);
+      return { synced: false };
+    }
+  };
+
+  const deleteCarePlanFileFromSharePoint = async (clientId: number, target: any): Promise<void> => {
+    try {
+      const fastCtx = await getFastSharePointDriveContext();
+      if (!fastCtx.configured || !fastCtx.accessToken || !fastCtx.driveId) {
+        return;
+      }
+
+      let spItemId = target?.sharePointItemId ? String(target.sharePointItemId) : "";
+      const driveId = target?.sharePointDriveId ? String(target.sharePointDriveId) : fastCtx.driveId;
+
+      if (!spItemId) {
+        const candidateNames = [target?.sharePointName, target?.originalName, target?.filename].filter(Boolean);
+        for (const candidate of candidateNames) {
+          const row = db
+            .prepare(
+              "SELECT item_id FROM sharepoint_items WHERE client_id = ? AND parent_subpath = 'Care Plan' AND name = ? AND is_folder = 0 LIMIT 1"
+            )
+            .get(clientId, String(candidate)) as { item_id: string } | undefined;
+          if (row?.item_id) {
+            spItemId = String(row.item_id);
+            break;
+          }
+        }
+      }
+
+      if (!spItemId) {
+        return;
+      }
+
+      const delRes = await fetch(
+        `https://graph.microsoft.com/v1.0/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(
+          spItemId
+        )}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${fastCtx.accessToken}` },
+        }
+      );
+
+      if (!delRes.ok && delRes.status !== 204 && delRes.status !== 404) {
+        const errData = (await delRes.json().catch(() => ({}))) as any;
+        logger.warn(
+          `Failed to delete Care Plan item ${spItemId} from SharePoint: ${
+            errData?.error?.message || delRes.status
+          }`
+        );
+        return;
+      }
+
+      db.prepare("DELETE FROM sharepoint_items WHERE item_id = ? AND client_id = ?").run(spItemId, clientId);
+      recalculateSqliteFolderCounts(clientId);
+    } catch (spErr: any) {
+      logger.warn(`SharePoint delete sync error for client ${clientId} Care Plan file: ${spErr.message}`);
+    }
+  };
+
   app.post(
     "/api/clients/:id/care-plan/images",
     authenticateToken,
@@ -15976,17 +16236,17 @@ app.get("/api/health", (req, res) => {
     (req: any, res: any, next: any) => {
       carePlanImageUpload.array("images", 12)(req, res, (err: any) => {
         if (err) {
-          return res.status(400).json({ error: err.message || "Invalid image upload" });
+          return res.status(400).json({ error: err.message || "Invalid file upload" });
         }
         next();
       });
     },
-    (req: any, res: any) => {
+    async (req: any, res: any) => {
       try {
         const clientId = req.params.id;
         const uploadedFiles = (req.files || []) as Express.Multer.File[];
         if (!uploadedFiles.length) {
-          return res.status(400).json({ error: "No image files provided" });
+          return res.status(400).json({ error: "No files provided" });
         }
 
         const client = db
@@ -16024,16 +16284,24 @@ app.get("/api/health", (req, res) => {
         }
 
         const existingImages = parseCarePlanImages(client.care_plan_images);
+        const usedSpNames = new Set(
+          existingImages
+            .map((img: any) => String(img?.sharePointName || img?.originalName || "").toLowerCase())
+            .filter(Boolean)
+        );
         const addedImages: any[] = [];
         const uploaderId = req.user?.id || req.user?.userId || 1;
 
         for (let i = 0; i < uploadedFiles.length; i++) {
           const f = uploadedFiles[i];
-          const ext = path.extname(String(f.originalname || "")).toLowerCase() || ".jpg";
+          const ext = path.extname(String(f.originalname || "")).toLowerCase();
+          if (!CARE_PLAN_ALLOWED_EXTS.has(ext)) {
+            continue;
+          }
           const safeBase = path
-            .basename(String(f.originalname || "photo"), ext)
+            .basename(String(f.originalname || "attachment"), ext)
             .replace(/[^a-zA-Z0-9._-]/g, "_")
-            .slice(0, 60) || "photo";
+            .slice(0, 60) || "attachment";
           const uniqueId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           const systemName = `careplan_${uniqueId}_${safeBase}${ext}`;
           const finalPath = path.resolve(targetDir, systemName);
@@ -16050,15 +16318,42 @@ app.get("/api/health", (req, res) => {
             )
             .run(f.originalname || systemName, systemName, f.size || f.buffer.length, folderPath, uploaderId);
 
+          // Choose a clean non-colliding filename for SharePoint under [Client Folder]/Care Plan
+          let spDesiredName = sanitizeSharePointFileName(f.originalname || systemName, ext);
+          if (usedSpNames.has(spDesiredName.toLowerCase())) {
+            const spBase = path.basename(spDesiredName, ext);
+            spDesiredName = `${spBase}_${uniqueId.slice(-6)}${ext}`;
+          }
+          usedSpNames.add(spDesiredName.toLowerCase());
+
+          const spMirror = await uploadCarePlanFileToSharePoint(
+            Number(client.id),
+            f.buffer,
+            spDesiredName,
+            f.mimetype || "application/octet-stream"
+          );
+
+          const isImage = CARE_PLAN_IMAGE_EXTS.has(ext);
           addedImages.push({
             id: uniqueId,
             fileId: Number(fileInsert.lastInsertRowid),
             filename: systemName,
             originalName: f.originalname || systemName,
             folderPath,
+            mimeType: f.mimetype || "",
+            isImage,
             caption: captions[i] || "",
             size: f.size || f.buffer.length,
             uploadedAt: new Date().toISOString(),
+            ...(spMirror.synced
+              ? {
+                  sharePointItemId: spMirror.itemId,
+                  sharePointDriveId: spMirror.driveId,
+                  sharePointName: spMirror.name,
+                  sharePointWebUrl: spMirror.webUrl,
+                  sharePointPath: spMirror.path,
+                }
+              : {}),
           });
         }
 
@@ -16070,8 +16365,8 @@ app.get("/api/health", (req, res) => {
 
         res.json({ success: true, images: nextImages, added: addedImages });
       } catch (e: any) {
-        logger.error("Error uploading care plan images:", e);
-        res.status(500).json({ error: "Failed to upload care plan images" });
+        logger.error("Error uploading care plan attachments:", e);
+        res.status(500).json({ error: "Failed to upload care plan files" });
       }
     }
   );
@@ -16097,7 +16392,7 @@ app.get("/api/health", (req, res) => {
         const images = parseCarePlanImages(client.care_plan_images);
         const match = images.find((img: any) => img && img.filename === requestedFilename);
         if (!match) {
-          return res.status(404).json({ error: "Image not found" });
+          return res.status(404).json({ error: "File not found" });
         }
 
         const uploadsRoot = path.resolve(process.cwd(), "uploads");
@@ -16111,17 +16406,21 @@ app.get("/api/health", (req, res) => {
           return res.status(400).json({ error: "Invalid file path" });
         }
         if (!fs.existsSync(resolvedPath)) {
-          return res.status(404).json({ error: "Image file not found on disk" });
+          return res.status(404).json({ error: "File not found on disk" });
         }
 
-        if (req.query.download === "true") {
+        const ext = path.extname(requestedFilename).toLowerCase();
+        const canPreviewInline = CARE_PLAN_IMAGE_EXTS.has(ext) || ext === ".pdf";
+        res.setHeader("X-Content-Type-Options", "nosniff");
+
+        if (req.query.download === "true" || !canPreviewInline) {
           return res.download(resolvedPath, match.originalName || requestedFilename);
         }
         res.setHeader("Cache-Control", "private, max-age=3600");
         res.sendFile(resolvedPath);
       } catch (e: any) {
-        logger.error("Error serving care plan image:", e);
-        res.status(500).json({ error: "Failed to load image" });
+        logger.error("Error serving care plan attachment:", e);
+        res.status(500).json({ error: "Failed to load file" });
       }
     }
   );
@@ -16173,7 +16472,7 @@ app.get("/api/health", (req, res) => {
     "/api/clients/:id/care-plan/images/:imageId",
     authenticateToken,
     requireAdmin,
-    (req: any, res: any) => {
+    async (req: any, res: any) => {
       try {
         const clientId = req.params.id;
         const imageId = String(req.params.imageId || "");
@@ -16188,7 +16487,7 @@ app.get("/api/health", (req, res) => {
         const images = parseCarePlanImages(client.care_plan_images);
         const target = images.find((img: any) => String(img.id) === imageId);
         if (!target) {
-          return res.status(404).json({ error: "Image not found" });
+          return res.status(404).json({ error: "File not found" });
         }
 
         const nextImages = images.filter((img: any) => String(img.id) !== imageId);
@@ -16210,7 +16509,7 @@ app.get("/api/health", (req, res) => {
             try {
               fs.unlinkSync(resolvedPath);
             } catch (unlinkErr) {
-              logger.warn("Could not delete care plan image file from disk:", unlinkErr);
+              logger.warn("Could not delete care plan file from disk:", unlinkErr);
             }
           }
         }
@@ -16224,10 +16523,13 @@ app.get("/api/health", (req, res) => {
           );
         }
 
+        // Also delete the mirrored copy from SharePoint & update local SharePoint cache
+        await deleteCarePlanFileFromSharePoint(Number(client.id), target);
+
         res.json({ success: true, images: nextImages });
       } catch (e: any) {
-        logger.error("Error deleting care plan image:", e);
-        res.status(500).json({ error: "Failed to delete image" });
+        logger.error("Error deleting care plan attachment:", e);
+        res.status(500).json({ error: "Failed to delete file" });
       }
     }
   );

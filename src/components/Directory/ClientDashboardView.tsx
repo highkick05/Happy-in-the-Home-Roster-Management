@@ -873,10 +873,10 @@ export default function ClientDashboardView() {
                        <Upload className="w-5 h-5" />
                      </div>
                      <p className="text-sm font-semibold text-white">
-                       Drop photos anywhere here to attach to Care Plan
+                       Drop photos or files anywhere here to attach to Care Plan
                      </p>
                      <p className="text-xs text-[#8B949E]">
-                       JPG, PNG, WebP, or GIF (max 15 MB each)
+                       Images (JPG, PNG, WebP, GIF) &amp; Documents (PDF, Word, Excel, CSV, TXT) — max 25 MB
                      </p>
                    </div>
                  )}
@@ -895,7 +895,7 @@ export default function ClientDashboardView() {
                            }}
                            className="text-[#8B949E] hover:text-brand-teal transition-colors text-xs flex items-center gap-1 cursor-pointer"
                          >
-                           <ImagePlus className="w-3 h-3" /> <span>Add Photos</span>
+                           <ImagePlus className="w-3 h-3" /> <span>Add Files</span>
                          </button>
                        )}
                        <button
