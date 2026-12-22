@@ -1237,20 +1237,15 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                             const subType = String(c.home_care_sub_type || 'HCP').toUpperCase();
                             const isSah = subType === 'SAH';
                             return (
-                              <div className="flex flex-col items-start gap-0.5">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
-                                    isSah
-                                      ? 'bg-sky-500/10 text-sky-300 border-sky-500/25'
-                                      : 'bg-brand-green/10 text-brand-green border-brand-green/25'
-                                  }`}
-                                >
-                                  {isSah ? 'Support at Home' : 'HCP Package'}
-                                </span>
-                                <span className="text-[11px] text-[#8B949E]">
-                                  {isSah ? 'My Aged Care SaH' : 'Home Care Package'}
-                                </span>
-                              </div>
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
+                                  isSah
+                                    ? 'bg-sky-500/10 text-sky-300 border-sky-500/25'
+                                    : 'bg-brand-green/10 text-brand-green border-brand-green/25'
+                                }`}
+                              >
+                                {isSah ? 'Support at Home' : 'Home Care Package'}
+                              </span>
                             );
                           })()}
                         </td>
@@ -1259,10 +1254,17 @@ export default function StaffClientsView({ type = 'STAFF' }: { type?: 'STAFF' | 
                         <td className="px-4 py-2">
                           {(() => {
                             const subType = String(c.home_care_sub_type || 'HCP').toUpperCase();
+                            const isSah = subType === 'SAH';
                             const levelLabel =
-                              c.home_care_level_or_class || (subType === 'SAH' ? 'Class 1' : 'Level 1');
+                              c.home_care_level_or_class || (isSah ? 'Class 1' : 'Level 1');
                             return (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-white/[0.04] text-[#E6EDF3] border border-white/[0.1]">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono font-semibold border ${
+                                  isSah
+                                    ? 'bg-sky-500/10 text-sky-300 border-sky-500/25'
+                                    : 'bg-brand-green/10 text-brand-green border-brand-green/25'
+                                }`}
+                              >
                                 {levelLabel}
                               </span>
                             );
