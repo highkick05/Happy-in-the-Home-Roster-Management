@@ -4,11 +4,12 @@ import { useAuth } from '../../context/AuthContext';
 import { 
   ArrowLeft, Phone, Mail, FileText, Calendar, Building, Home, 
   CheckCircle2, Edit2, ClipboardEdit, Calculator, Save, X, 
-  Loader2, ShieldCheck, Sparkles, TrendingUp, AlertTriangle, Layers, Clock, ArrowRight 
+  Loader2, ShieldCheck, Sparkles, TrendingUp, AlertTriangle, Layers, Clock, ArrowRight, ImagePlus 
 } from 'lucide-react';
 import ClientRosterModal from './ClientRosterModal';
 import { getAvatarUrl } from '../../utils/avatar';
 import { getFinancialYearQuarters, getCurrentFinancialYearAndQuarter } from './HomeCareBudgetView';
+import CarePlanPhotosSection, { CarePlanImage } from './CarePlanPhotosSection';
 
 interface BudgetHealthState {
   loading: boolean;
@@ -84,13 +85,21 @@ export default function ClientDashboardView() {
   const [isEditingCarePlan, setIsEditingCarePlan] = useState(false);
   const [carePlanNotes, setCarePlanNotes] = useState('');
   const [isSavingCarePlan, setIsSavingCarePlan] = useState(false);
+  const [carePlanError, setCarePlanError] = useState<string | null>(null);
+
+  const isAdmin = user?.role === 'ADMIN';
 
   useEffect(() => {
     fetchData();
   }, [id, token]);
 
+  const handleCarePlanImagesChange = (nextImages: CarePlanImage[]) => {
+    setClient((prev: any) => (prev ? { ...prev, care_plan_images: nextImages } : prev));
+  };
+
   const handleSaveCarePlan = async () => {
     setIsSavingCarePlan(true);
+    setCarePlanError(null);
     try {
       const res = await fetch(`/api/clients/${id}/care-plan`, {
         method: 'PATCH',
@@ -104,10 +113,11 @@ export default function ClientDashboardView() {
         setClient((prev: any) => ({ ...prev, care_plan_details: carePlanNotes }));
         setIsEditingCarePlan(false);
       } else {
-        alert("Failed to save care plan notes.");
+        setCarePlanError('Failed to save care plan notes.');
       }
     } catch (e) {
       console.error(e);
+      setCarePlanError('Network error while saving care plan notes.');
     } finally {
       setIsSavingCarePlan(false);
     }
@@ -804,23 +814,63 @@ export default function ClientDashboardView() {
                </div>
                
                <div>
-                 <div className="flex items-center justify-between mb-1.5">
+                 <div className="flex items-center justify-between mb-1.5 gap-2">
                    <div className="text-[11px] font-semibold text-[#8B949E] uppercase tracking-wider">Care Plan Notes</div>
                    {!isEditingCarePlan ? (
-                     <button onClick={() => { setCarePlanNotes(client.care_plan_details || ''); setIsEditingCarePlan(true); }} className="text-brand-teal hover:text-white transition-colors text-xs flex items-center gap-1 cursor-pointer">
-                       <Edit2 className="w-3 h-3" /> <span>Edit</span>
-                     </button>
+                     <div className="flex items-center gap-3">
+                       {isAdmin && (!Array.isArray(client.care_plan_images) || client.care_plan_images.length === 0) && (
+                         <button
+                           type="button"
+                           onClick={() => {
+                             setCarePlanNotes(client.care_plan_details || '');
+                             setCarePlanError(null);
+                             setIsEditingCarePlan(true);
+                           }}
+                           className="text-[#8B949E] hover:text-brand-teal transition-colors text-xs flex items-center gap-1 cursor-pointer"
+                         >
+                           <ImagePlus className="w-3 h-3" /> <span>Add Photos</span>
+                         </button>
+                       )}
+                       <button
+                         type="button"
+                         onClick={() => {
+                           setCarePlanNotes(client.care_plan_details || '');
+                           setCarePlanError(null);
+                           setIsEditingCarePlan(true);
+                         }}
+                         className="text-brand-teal hover:text-white transition-colors text-xs flex items-center gap-1 cursor-pointer"
+                       >
+                         <Edit2 className="w-3 h-3" /> <span>Edit</span>
+                       </button>
+                     </div>
                    ) : (
                      <div className="flex items-center space-x-2">
-                       <button onClick={() => setIsEditingCarePlan(false)} className="text-zinc-400 hover:text-white transition-colors text-xs flex items-center gap-1 cursor-pointer">
-                         <X className="w-3 h-3" /> <span>Cancel</span>
+                       <button
+                         type="button"
+                         onClick={() => {
+                           setIsEditingCarePlan(false);
+                           setCarePlanError(null);
+                         }}
+                         className="text-zinc-400 hover:text-white transition-colors text-xs flex items-center gap-1 cursor-pointer"
+                       >
+                         <X className="w-3 h-3" /> <span>Done</span>
                        </button>
-                       <button onClick={handleSaveCarePlan} disabled={isSavingCarePlan} className="bg-brand-teal text-[#0d1117] hover:bg-brand-teal/90 transition-colors text-xs flex items-center gap-1 px-2 py-0.5 rounded font-medium disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
-                         {isSavingCarePlan ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />} <span>Save</span>
+                       <button
+                         type="button"
+                         onClick={handleSaveCarePlan}
+                         disabled={isSavingCarePlan}
+                         className="bg-brand-teal text-[#0d1117] hover:bg-brand-teal/90 transition-colors text-xs flex items-center gap-1 px-2 py-0.5 rounded font-medium disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                       >
+                         {isSavingCarePlan ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />} <span>Save Notes</span>
                        </button>
                      </div>
                    )}
                  </div>
+                 {carePlanError && (
+                   <div className="mb-2 px-2.5 py-1.5 rounded bg-red-500/10 border border-red-500/30 text-red-300 text-xs">
+                     {carePlanError}
+                   </div>
+                 )}
                  {isEditingCarePlan ? (
                    <textarea
                      value={carePlanNotes}
@@ -835,6 +885,21 @@ export default function ClientDashboardView() {
                  ) : (
                    <div className="text-xs text-[#8B949E] italic bg-black/20 p-3 rounded border border-transparent">No care plan details have been added for this client.</div>
                  )}
+
+                 <CarePlanPhotosSection
+                   mode={isEditingCarePlan && isAdmin ? 'edit' : 'view'}
+                   clientId={client.id}
+                   token={token}
+                   images={Array.isArray(client.care_plan_images) ? client.care_plan_images : []}
+                   onImagesChange={handleCarePlanImagesChange}
+                   canEdit={isAdmin}
+                   onRequestEdit={() => {
+                     setCarePlanNotes(client.care_plan_details || '');
+                     setCarePlanError(null);
+                     setIsEditingCarePlan(true);
+                   }}
+                   compact
+                 />
                </div>
             </div>
 

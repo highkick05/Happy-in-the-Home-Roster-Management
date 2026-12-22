@@ -2461,6 +2461,14 @@ db.exec(`DROP INDEX IF EXISTS ${idx.name}`);
     if (e.message && !e.message.includes("duplicate column"))
       console.warn("Migration warning:", e.message);
   }
+  try {
+    db.exec(
+      `ALTER TABLE clients ADD COLUMN care_plan_images TEXT DEFAULT '[]';`,
+    );
+  } catch (e: any) {
+    if (e.message && !e.message.includes("duplicate column"))
+      console.warn("Migration warning:", e.message);
+  }
 
   try {
     db.exec(`
@@ -11573,8 +11581,21 @@ app.get("/api/health", (req, res) => {
         .prepare("SELECT service_id FROM client_services WHERE client_id = ?")
         .all(req.params.id);
 
+      let parsedCarePlanImages: any[] = [];
+      try {
+        parsedCarePlanImages = client.care_plan_images
+          ? typeof client.care_plan_images === "string"
+            ? JSON.parse(client.care_plan_images)
+            : client.care_plan_images
+          : [];
+        if (!Array.isArray(parsedCarePlanImages)) parsedCarePlanImages = [];
+      } catch {
+        parsedCarePlanImages = [];
+      }
+
       res.json({
         ...client,
+        care_plan_images: parsedCarePlanImages,
         service_ids: clientServices.map((cs: any) => cs.service_id),
       });
     } catch (e: any) {
@@ -15905,6 +15926,311 @@ app.get("/api/health", (req, res) => {
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
+
+  // Care Plan Images: dedicated image-only multer upload & strict /uploads/Clients/[Client Name]/Care Plan storage
+  const CARE_PLAN_ALLOWED_MIMES = new Set([
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+  ]);
+  const CARE_PLAN_ALLOWED_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
+
+  const carePlanImageUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 15 * 1024 * 1024, files: 12 },
+    fileFilter: (_req: any, file: any, cb: any) => {
+      const ext = path.extname(String(file.originalname || "")).toLowerCase();
+      if (CARE_PLAN_ALLOWED_MIMES.has(file.mimetype) && CARE_PLAN_ALLOWED_EXTS.has(ext)) {
+        cb(null, true);
+      } else {
+        cb(new Error("Only JPG, PNG, WebP, and GIF images are allowed."));
+      }
+    },
+  });
+
+  const parseCarePlanImages = (raw: any): any[] => {
+    try {
+      const parsed = raw ? (typeof raw === "string" ? JSON.parse(raw) : raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const sanitizeCarePlanClientFolder = (firstName: string, lastName: string, clientId: string | number) => {
+    const cleaned = `${firstName || ""} ${lastName || ""}`
+      .trim()
+      .replace(/[\\/]+/g, " ")
+      .replace(/\.\.+/g, "")
+      .replace(/[<>:"|?*\x00-\x1f]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return cleaned || `Client_${clientId}`;
+  };
+
+  app.post(
+    "/api/clients/:id/care-plan/images",
+    authenticateToken,
+    requireAdmin,
+    (req: any, res: any, next: any) => {
+      carePlanImageUpload.array("images", 12)(req, res, (err: any) => {
+        if (err) {
+          return res.status(400).json({ error: err.message || "Invalid image upload" });
+        }
+        next();
+      });
+    },
+    (req: any, res: any) => {
+      try {
+        const clientId = req.params.id;
+        const uploadedFiles = (req.files || []) as Express.Multer.File[];
+        if (!uploadedFiles.length) {
+          return res.status(400).json({ error: "No image files provided" });
+        }
+
+        const client = db
+          .prepare("SELECT id, first_name, last_name, care_plan_images FROM clients WHERE id = ?")
+          .get(clientId) as any;
+        if (!client) {
+          return res.status(404).json({ error: "Client not found" });
+        }
+
+        const uploadsRoot = path.resolve(process.cwd(), "uploads");
+        const clientNameSafe = sanitizeCarePlanClientFolder(client.first_name, client.last_name, client.id);
+        const folderPath = `/Clients/${clientNameSafe}/Care Plan`;
+        const targetDir = path.resolve(uploadsRoot, "Clients", clientNameSafe, "Care Plan");
+
+        if (!targetDir.startsWith(uploadsRoot + path.sep)) {
+          return res.status(400).json({ error: "Invalid storage directory" });
+        }
+
+        if (!fs.existsSync(targetDir)) {
+          fs.mkdirSync(targetDir, { recursive: true });
+        }
+
+        let captions: string[] = [];
+        if (req.body?.captions) {
+          try {
+            const parsed = typeof req.body.captions === "string"
+              ? JSON.parse(req.body.captions)
+              : req.body.captions;
+            if (Array.isArray(parsed)) captions = parsed.map((c: any) => String(c || "").trim().slice(0, 300));
+          } catch {
+            captions = [];
+          }
+        } else if (typeof req.body?.caption === "string") {
+          captions = [req.body.caption.trim().slice(0, 300)];
+        }
+
+        const existingImages = parseCarePlanImages(client.care_plan_images);
+        const addedImages: any[] = [];
+        const uploaderId = req.user?.id || req.user?.userId || 1;
+
+        for (let i = 0; i < uploadedFiles.length; i++) {
+          const f = uploadedFiles[i];
+          const ext = path.extname(String(f.originalname || "")).toLowerCase() || ".jpg";
+          const safeBase = path
+            .basename(String(f.originalname || "photo"), ext)
+            .replace(/[^a-zA-Z0-9._-]/g, "_")
+            .slice(0, 60) || "photo";
+          const uniqueId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const systemName = `careplan_${uniqueId}_${safeBase}${ext}`;
+          const finalPath = path.resolve(targetDir, systemName);
+
+          if (!finalPath.startsWith(targetDir + path.sep)) {
+            continue;
+          }
+
+          fs.writeFileSync(finalPath, f.buffer);
+
+          const fileInsert = db
+            .prepare(
+              `INSERT INTO files (original_name, system_name, size, folder_path, uploaded_by) VALUES (?, ?, ?, ?, ?)`
+            )
+            .run(f.originalname || systemName, systemName, f.size || f.buffer.length, folderPath, uploaderId);
+
+          addedImages.push({
+            id: uniqueId,
+            fileId: Number(fileInsert.lastInsertRowid),
+            filename: systemName,
+            originalName: f.originalname || systemName,
+            folderPath,
+            caption: captions[i] || "",
+            size: f.size || f.buffer.length,
+            uploadedAt: new Date().toISOString(),
+          });
+        }
+
+        const nextImages = [...existingImages, ...addedImages];
+        db.prepare("UPDATE clients SET care_plan_images = ? WHERE id = ?").run(
+          JSON.stringify(nextImages),
+          client.id
+        );
+
+        res.json({ success: true, images: nextImages, added: addedImages });
+      } catch (e: any) {
+        logger.error("Error uploading care plan images:", e);
+        res.status(500).json({ error: "Failed to upload care plan images" });
+      }
+    }
+  );
+
+  app.get(
+    "/api/clients/:id/care-plan/images/:filename",
+    authenticateToken,
+    (req: any, res: any) => {
+      try {
+        const clientId = req.params.id;
+        const requestedFilename = path.basename(String(req.params.filename || ""));
+        if (!requestedFilename || requestedFilename !== req.params.filename) {
+          return res.status(400).json({ error: "Invalid filename" });
+        }
+
+        const client = db
+          .prepare("SELECT id, first_name, last_name, care_plan_images FROM clients WHERE id = ?")
+          .get(clientId) as any;
+        if (!client) {
+          return res.status(404).json({ error: "Client not found" });
+        }
+
+        const images = parseCarePlanImages(client.care_plan_images);
+        const match = images.find((img: any) => img && img.filename === requestedFilename);
+        if (!match) {
+          return res.status(404).json({ error: "Image not found" });
+        }
+
+        const uploadsRoot = path.resolve(process.cwd(), "uploads");
+        const storedFolder = String(
+          match.folderPath ||
+            `/Clients/${sanitizeCarePlanClientFolder(client.first_name, client.last_name, client.id)}/Care Plan`
+        ).replace(/^\/+/, "");
+        const resolvedPath = path.resolve(uploadsRoot, storedFolder, requestedFilename);
+
+        if (!resolvedPath.startsWith(uploadsRoot + path.sep)) {
+          return res.status(400).json({ error: "Invalid file path" });
+        }
+        if (!fs.existsSync(resolvedPath)) {
+          return res.status(404).json({ error: "Image file not found on disk" });
+        }
+
+        if (req.query.download === "true") {
+          return res.download(resolvedPath, match.originalName || requestedFilename);
+        }
+        res.setHeader("Cache-Control", "private, max-age=3600");
+        res.sendFile(resolvedPath);
+      } catch (e: any) {
+        logger.error("Error serving care plan image:", e);
+        res.status(500).json({ error: "Failed to load image" });
+      }
+    }
+  );
+
+  app.patch(
+    "/api/clients/:id/care-plan/images/:imageId",
+    authenticateToken,
+    requireAdmin,
+    (req: any, res: any) => {
+      try {
+        const clientId = req.params.id;
+        const imageId = String(req.params.imageId || "");
+        const caption = String(req.body?.caption ?? "").trim().slice(0, 300);
+
+        const client = db
+          .prepare("SELECT id, care_plan_images FROM clients WHERE id = ?")
+          .get(clientId) as any;
+        if (!client) {
+          return res.status(404).json({ error: "Client not found" });
+        }
+
+        const images = parseCarePlanImages(client.care_plan_images);
+        let found = false;
+        const nextImages = images.map((img: any) => {
+          if (String(img.id) === imageId) {
+            found = true;
+            return { ...img, caption };
+          }
+          return img;
+        });
+
+        if (!found) {
+          return res.status(404).json({ error: "Image not found" });
+        }
+
+        db.prepare("UPDATE clients SET care_plan_images = ? WHERE id = ?").run(
+          JSON.stringify(nextImages),
+          client.id
+        );
+        res.json({ success: true, images: nextImages });
+      } catch (e: any) {
+        logger.error("Error updating care plan image caption:", e);
+        res.status(500).json({ error: "Failed to update caption" });
+      }
+    }
+  );
+
+  app.delete(
+    "/api/clients/:id/care-plan/images/:imageId",
+    authenticateToken,
+    requireAdmin,
+    (req: any, res: any) => {
+      try {
+        const clientId = req.params.id;
+        const imageId = String(req.params.imageId || "");
+
+        const client = db
+          .prepare("SELECT id, first_name, last_name, care_plan_images FROM clients WHERE id = ?")
+          .get(clientId) as any;
+        if (!client) {
+          return res.status(404).json({ error: "Client not found" });
+        }
+
+        const images = parseCarePlanImages(client.care_plan_images);
+        const target = images.find((img: any) => String(img.id) === imageId);
+        if (!target) {
+          return res.status(404).json({ error: "Image not found" });
+        }
+
+        const nextImages = images.filter((img: any) => String(img.id) !== imageId);
+        db.prepare("UPDATE clients SET care_plan_images = ? WHERE id = ?").run(
+          JSON.stringify(nextImages),
+          client.id
+        );
+
+        const uploadsRoot = path.resolve(process.cwd(), "uploads");
+        const safeFilename = path.basename(String(target.filename || ""));
+        const storedFolder = String(
+          target.folderPath ||
+            `/Clients/${sanitizeCarePlanClientFolder(client.first_name, client.last_name, client.id)}/Care Plan`
+        ).replace(/^\/+/, "");
+
+        if (safeFilename) {
+          const resolvedPath = path.resolve(uploadsRoot, storedFolder, safeFilename);
+          if (resolvedPath.startsWith(uploadsRoot + path.sep) && fs.existsSync(resolvedPath)) {
+            try {
+              fs.unlinkSync(resolvedPath);
+            } catch (unlinkErr) {
+              logger.warn("Could not delete care plan image file from disk:", unlinkErr);
+            }
+          }
+        }
+
+        if (target.fileId) {
+          db.prepare("DELETE FROM files WHERE id = ?").run(target.fileId);
+        } else if (safeFilename) {
+          db.prepare("DELETE FROM files WHERE system_name = ? AND folder_path = ?").run(
+            safeFilename,
+            `/${storedFolder}`
+          );
+        }
+
+        res.json({ success: true, images: nextImages });
+      } catch (e: any) {
+        logger.error("Error deleting care plan image:", e);
+        res.status(500).json({ error: "Failed to delete image" });
+      }
+    }
+  );
 
   app.put("/api/clients/:id", authenticateToken, requireAdmin, (req, res) => {
     try {

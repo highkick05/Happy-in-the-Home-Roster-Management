@@ -23,6 +23,10 @@ import {
 } from 'lucide-react';
 import CustomDatePicker from '../ui/CustomDatePicker';
 import { getAvatarUrl } from '../../utils/avatar';
+import CarePlanPhotosSection, {
+  CarePlanImage,
+  PendingCarePlanPhoto,
+} from './CarePlanPhotosSection';
 
 type EditTab = 'info' | 'services' | 'funding';
 
@@ -200,14 +204,115 @@ export default function ClientProfileEditView() {
     mgmt: 10,
   });
   const [serviceSearchQuery, setServiceSearchQuery] = useState('');
+  const [addressSuggestions, setAddressSuggestions] = useState<string[]>([]);
+  const [showAddressDropdown, setShowAddressDropdown] = useState(false);
+  const [loadingAddressSuggestions, setLoadingAddressSuggestions] = useState(false);
+  const [highlightedAddressIdx, setHighlightedAddressIdx] = useState<number>(-1);
+  const addressQueryRef = useRef<string>('');
+  const addressFetchTimerRef = useRef<number | null>(null);
+  const addressAbortRef = useRef<AbortController | null>(null);
 
   const [formData, setFormData] = useState<ClientFormData>(() =>
     buildEmptyForm(20, initialFundingParam)
   );
   const [initialSnapshot, setInitialSnapshot] = useState<string>('');
+  const [carePlanImages, setCarePlanImages] = useState<CarePlanImage[]>([]);
+  const [pendingCarePlanPhotos, setPendingCarePlanPhotos] = useState<PendingCarePlanPhoto[]>([]);
+  const pendingPhotosRef = useRef<PendingCarePlanPhoto[]>([]);
 
   const firstNameRef = useRef<HTMLInputElement | null>(null);
   const lastNameRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    pendingPhotosRef.current = pendingCarePlanPhotos;
+  }, [pendingCarePlanPhotos]);
+
+  useEffect(() => {
+    return () => {
+      if (addressFetchTimerRef.current) window.clearTimeout(addressFetchTimerRef.current);
+      if (addressAbortRef.current) addressAbortRef.current.abort();
+      pendingPhotosRef.current.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+    };
+  }, []);
+
+  const triggerAddressSearch = (rawValue: string) => {
+    const trimmed = rawValue.trim();
+    addressQueryRef.current = trimmed;
+    setHighlightedAddressIdx(-1);
+
+    if (addressFetchTimerRef.current) {
+      window.clearTimeout(addressFetchTimerRef.current);
+      addressFetchTimerRef.current = null;
+    }
+    if (addressAbortRef.current) {
+      addressAbortRef.current.abort();
+      addressAbortRef.current = null;
+    }
+
+    if (trimmed.length < 3) {
+      setAddressSuggestions([]);
+      setShowAddressDropdown(false);
+      setLoadingAddressSuggestions(false);
+      return;
+    }
+
+    setLoadingAddressSuggestions(true);
+    addressFetchTimerRef.current = window.setTimeout(async () => {
+      const controller = new AbortController();
+      addressAbortRef.current = controller;
+      try {
+        const res = await fetch(
+          `/api/places/autocomplete?input=${encodeURIComponent(trimmed)}`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) {
+          setAddressSuggestions([]);
+          setShowAddressDropdown(false);
+          return;
+        }
+        const data = await res.json();
+        if (addressQueryRef.current !== trimmed) return;
+
+        let formatted: string[] = [];
+        if (Array.isArray(data)) {
+          formatted = data.filter(Boolean);
+        } else if (Array.isArray(data?.suggestions)) {
+          formatted = data.suggestions
+            .map((s: any) => s.placePrediction?.text?.text || '')
+            .filter(Boolean);
+        }
+        setAddressSuggestions(formatted);
+        setShowAddressDropdown(formatted.length > 0);
+        setHighlightedAddressIdx(-1);
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          setAddressSuggestions([]);
+          setShowAddressDropdown(false);
+        }
+      } finally {
+        if (addressQueryRef.current === trimmed) {
+          setLoadingAddressSuggestions(false);
+        }
+      }
+    }, 250);
+  };
+
+  const selectAddressSuggestion = (suggestion: string) => {
+    if (addressFetchTimerRef.current) {
+      window.clearTimeout(addressFetchTimerRef.current);
+      addressFetchTimerRef.current = null;
+    }
+    if (addressAbortRef.current) {
+      addressAbortRef.current.abort();
+      addressAbortRef.current = null;
+    }
+    addressQueryRef.current = suggestion;
+    setFormData((prev) => ({ ...prev, address: suggestion }));
+    setAddressSuggestions([]);
+    setShowAddressDropdown(false);
+    setLoadingAddressSuggestions(false);
+    setHighlightedAddressIdx(-1);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -305,10 +410,16 @@ export default function ClientProfileEditView() {
           const hydrated = hydrateFormFromClient(clientData, careCoordDefault);
           setFormData(hydrated);
           setInitialSnapshot(JSON.stringify(hydrated));
+          setCarePlanImages(Array.isArray(clientData.care_plan_images) ? clientData.care_plan_images : []);
+          setPendingCarePlanPhotos((prev) => {
+            prev.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+            return [];
+          });
         } else {
           const empty = buildEmptyForm(careCoordDefault, initialFundingParam);
           setFormData(empty);
           setInitialSnapshot(JSON.stringify(empty));
+          setCarePlanImages([]);
         }
       } catch (err) {
         console.error('Failed to load client profile editor:', err);
@@ -329,9 +440,10 @@ export default function ClientProfileEditView() {
   }, [id, isNewMode, token, initialFundingParam]);
 
   const isDirty = useMemo(() => {
+    if (pendingCarePlanPhotos.length > 0) return true;
     if (!initialSnapshot) return false;
     return JSON.stringify(formData) !== initialSnapshot;
-  }, [formData, initialSnapshot]);
+  }, [formData, initialSnapshot, pendingCarePlanPhotos.length]);
 
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
@@ -495,6 +607,45 @@ export default function ClientProfileEditView() {
             if (created?.id) savedId = String(created.id);
           } catch {
             // Fallback to directory if no id returned
+          }
+        }
+
+        if (isNewMode && savedId && pendingCarePlanPhotos.length > 0) {
+          try {
+            const uploadBody = new FormData();
+            const captionsPayload: string[] = [];
+            pendingCarePlanPhotos.forEach((p) => {
+              let fileToSend = p.file;
+              const nameStr = p.file.name || '';
+              if (!nameStr.includes('.')) {
+                const extFromMime =
+                  p.file.type === 'image/png'
+                    ? '.png'
+                    : p.file.type === 'image/webp'
+                    ? '.webp'
+                    : p.file.type === 'image/gif'
+                    ? '.gif'
+                    : '.jpg';
+                fileToSend = new File([p.file], `careplan_photo_${Date.now()}${extFromMime}`, {
+                  type: p.file.type,
+                });
+              }
+              uploadBody.append('images', fileToSend);
+              captionsPayload.push(p.caption || '');
+            });
+            uploadBody.append('captions', JSON.stringify(captionsPayload));
+
+            await fetch(`/api/clients/${encodeURIComponent(savedId)}/care-plan/images`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+              },
+              body: uploadBody,
+            });
+            pendingCarePlanPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+            setPendingCarePlanPhotos([]);
+          } catch (uploadErr) {
+            console.error('Client saved, but failed to upload queued care plan photos:', uploadErr);
           }
         }
 
@@ -879,21 +1030,93 @@ export default function ClientProfileEditView() {
                   </div>
                 </div>
 
-                <div>
+                <div className="relative">
                   <label className={LABEL_CLASS}>
                     <span className="inline-flex items-center gap-1.5">
                       <MapPin className="w-3.5 h-3.5 text-zinc-500" />
                       Residential Address
                     </span>
                   </label>
-                  <textarea
-                    name="address"
-                    value={formData.address}
-                    onChange={handleChange}
-                    rows={2}
-                    placeholder="Street address, suburb, state and postcode"
-                    className={INPUT_CLASS}
-                  />
+                  <div className="relative">
+                    <input
+                      type="text"
+                      name="address"
+                      value={formData.address}
+                      autoComplete="off"
+                      onFocus={() => {
+                        if (addressSuggestions.length > 0) setShowAddressDropdown(true);
+                      }}
+                      onBlur={() => {
+                        window.setTimeout(() => setShowAddressDropdown(false), 180);
+                      }}
+                      onChange={(e) => {
+                        handleChange(e);
+                        triggerAddressSearch(e.target.value);
+                      }}
+                      onKeyDown={(e) => {
+                        if (!showAddressDropdown || addressSuggestions.length === 0) return;
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setHighlightedAddressIdx((prev) =>
+                            prev < addressSuggestions.length - 1 ? prev + 1 : 0
+                          );
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          setHighlightedAddressIdx((prev) =>
+                            prev > 0 ? prev - 1 : addressSuggestions.length - 1
+                          );
+                        } else if (e.key === 'Enter' && highlightedAddressIdx >= 0) {
+                          e.preventDefault();
+                          selectAddressSuggestion(addressSuggestions[highlightedAddressIdx]);
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setShowAddressDropdown(false);
+                        }
+                      }}
+                      placeholder="Start typing street address, suburb, state..."
+                      className={`${INPUT_CLASS} pr-9`}
+                    />
+                    <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                      {loadingAddressSuggestions ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-teal" />
+                      ) : formData.address ? (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            selectAddressSuggestion('');
+                          }}
+                          className="text-zinc-500 hover:text-zinc-200 transition-colors p-0.5"
+                          title="Clear address"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                  {showAddressDropdown && addressSuggestions.length > 0 && (
+                    <div className="absolute z-30 left-0 right-0 mt-1 bg-[#121214] border border-white/[0.12] rounded-lg shadow-xl max-h-56 overflow-y-auto divide-y divide-white/[0.04] custom-scrollbar">
+                      {addressSuggestions.map((sug, idx) => (
+                        <button
+                          key={`${sug}-${idx}`}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            selectAddressSuggestion(sug);
+                          }}
+                          onMouseEnter={() => setHighlightedAddressIdx(idx)}
+                          className={`w-full text-left px-3 py-2 text-xs transition-colors flex items-center gap-2 cursor-pointer ${
+                            highlightedAddressIdx === idx
+                              ? 'bg-brand-teal/20 text-white'
+                              : 'text-zinc-200 hover:bg-brand-teal/15 hover:text-white'
+                          }`}
+                        >
+                          <MapPin className="w-3.5 h-3.5 text-brand-teal shrink-0" />
+                          <span className="truncate">{sug}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -954,6 +1177,16 @@ export default function ClientProfileEditView() {
                   rows={5}
                   placeholder="Enter key care preferences, mobility requirements, allergies, or support instructions..."
                   className={INPUT_CLASS}
+                />
+                <CarePlanPhotosSection
+                  mode="edit"
+                  clientId={isNewMode ? null : id}
+                  token={token}
+                  images={carePlanImages}
+                  onImagesChange={setCarePlanImages}
+                  pendingPhotos={pendingCarePlanPhotos}
+                  onPendingPhotosChange={setPendingCarePlanPhotos}
+                  canEdit={true}
                 />
               </div>
             </div>
