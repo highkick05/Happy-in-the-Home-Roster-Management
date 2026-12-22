@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ImagePlus,
@@ -32,6 +32,11 @@ export interface PendingCarePlanPhoto {
   file: File;
   previewUrl: string;
   caption: string;
+}
+
+export interface CarePlanPhotosHandle {
+  uploadFiles: (files: FileList | File[]) => void;
+  handlePasteEvent: (e: React.ClipboardEvent) => void;
 }
 
 const ALLOWED_MIME_TYPES = new Set([
@@ -115,20 +120,27 @@ interface CarePlanPhotosSectionProps {
   canEdit?: boolean;
   onRequestEdit?: () => void;
   compact?: boolean;
+  /** True when the enclosing Care Plan Notes container handles drag & drop */
+  externalDropZone?: boolean;
 }
 
-export default function CarePlanPhotosSection({
-  mode,
-  clientId,
-  token,
-  images,
-  onImagesChange,
-  pendingPhotos = [],
-  onPendingPhotosChange,
-  canEdit = false,
-  onRequestEdit,
-  compact = false,
-}: CarePlanPhotosSectionProps) {
+const CarePlanPhotosSection = forwardRef<CarePlanPhotosHandle, CarePlanPhotosSectionProps>(
+  function CarePlanPhotosSection(
+    {
+      mode,
+      clientId,
+      token,
+      images,
+      onImagesChange,
+      pendingPhotos = [],
+      onPendingPhotosChange,
+      canEdit = false,
+      onRequestEdit,
+      compact = false,
+      externalDropZone = false,
+    },
+    ref
+  ) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -278,6 +290,7 @@ export default function CarePlanPhotosSection({
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (externalDropZone) return;
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
@@ -286,8 +299,8 @@ export default function CarePlanPhotosSection({
     }
   };
 
-  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
-    if (mode !== 'edit') return;
+  const handlePaste = (e: React.ClipboardEvent) => {
+    if (mode !== 'edit' && !canEdit) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     const imageFiles: File[] = [];
@@ -302,6 +315,15 @@ export default function CarePlanPhotosSection({
       handleFilesSelected(imageFiles);
     }
   };
+
+  useImperativeHandle(ref, () => ({
+    uploadFiles: (files: FileList | File[]) => {
+      handleFilesSelected(files);
+    },
+    handlePasteEvent: (e: React.ClipboardEvent) => {
+      handlePaste(e);
+    },
+  }));
 
   const handleSaveCaption = async (img: CarePlanImage) => {
     if (!clientId || !token) return;
@@ -397,8 +419,8 @@ export default function CarePlanPhotosSection({
 
   const totalCount = images.length + pendingPhotos.length;
 
-  // In view mode with no photos, render nothing so empty dashboards stay clean
-  if (mode === 'view' && totalCount === 0) {
+  // In view mode with no photos, render nothing unless actively uploading or showing an error
+  if (mode === 'view' && totalCount === 0 && !uploading && !error) {
     return null;
   }
 
@@ -458,28 +480,48 @@ export default function CarePlanPhotosSection({
         </div>
       )}
 
+      {/* Uploading Banner in View Mode (e.g. direct drop onto dashboard) */}
+      {mode === 'view' && uploading && (
+        <div className="mb-2.5 px-3 py-2 rounded-md bg-brand-teal/10 border border-brand-teal/30 text-brand-teal text-xs flex items-center gap-2">
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span>Uploading Care Plan photos...</span>
+        </div>
+      )}
+
       {/* Drag & Drop Upload Zone (Edit Mode Only) */}
       {mode === 'edit' && (
         <div
           tabIndex={0}
-          onPaste={handlePaste}
-          onDragEnter={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setIsDragging(true);
-          }}
-          onDragOver={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (!isDragging) setIsDragging(true);
-          }}
-          onDragLeave={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-            setIsDragging(false);
-          }}
-          onDrop={handleDrop}
+          onPaste={externalDropZone ? undefined : handlePaste}
+          onDragEnter={
+            externalDropZone
+              ? undefined
+              : (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsDragging(true);
+                }
+          }
+          onDragOver={
+            externalDropZone
+              ? undefined
+              : (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!isDragging) setIsDragging(true);
+                }
+          }
+          onDragLeave={
+            externalDropZone
+              ? undefined
+              : (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                  setIsDragging(false);
+                }
+          }
+          onDrop={externalDropZone ? undefined : handleDrop}
           onClick={() => !uploading && fileInputRef.current?.click()}
           role="button"
           aria-label="Upload care plan photos"
@@ -522,6 +564,8 @@ export default function CarePlanPhotosSection({
                   ? 'Uploading photos...'
                   : isDragging
                   ? 'Drop photos here to attach'
+                  : externalDropZone
+                  ? 'Drag & drop photos anywhere in Care Plan Notes, or click to browse'
                   : 'Drag & drop photos here, or click to browse'}
               </p>
               <p className="text-[11px] text-[#8B949E] mt-0.5 flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-0.5">
@@ -821,4 +865,6 @@ export default function CarePlanPhotosSection({
         )}
     </div>
   );
-}
+});
+
+export default CarePlanPhotosSection;

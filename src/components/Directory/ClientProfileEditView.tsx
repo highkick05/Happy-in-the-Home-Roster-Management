@@ -20,12 +20,14 @@ import {
   Shield,
   FileText,
   Users,
+  Upload,
 } from 'lucide-react';
 import CustomDatePicker from '../ui/CustomDatePicker';
 import { getAvatarUrl } from '../../utils/avatar';
 import CarePlanPhotosSection, {
   CarePlanImage,
   PendingCarePlanPhoto,
+  CarePlanPhotosHandle,
 } from './CarePlanPhotosSection';
 
 type EditTab = 'info' | 'services' | 'funding';
@@ -219,6 +221,8 @@ export default function ClientProfileEditView() {
   const [carePlanImages, setCarePlanImages] = useState<CarePlanImage[]>([]);
   const [pendingCarePlanPhotos, setPendingCarePlanPhotos] = useState<PendingCarePlanPhoto[]>([]);
   const pendingPhotosRef = useRef<PendingCarePlanPhoto[]>([]);
+  const [isDraggingCarePlanFiles, setIsDraggingCarePlanFiles] = useState(false);
+  const carePlanPhotosRef = useRef<CarePlanPhotosHandle | null>(null);
 
   const firstNameRef = useRef<HTMLInputElement | null>(null);
   const lastNameRef = useRef<HTMLInputElement | null>(null);
@@ -1165,7 +1169,55 @@ export default function ClientProfileEditView() {
               </div>
 
               {/* Care Plan Notes Card */}
-              <div className="bg-brand-navy border border-border-subtle rounded-lg p-5 space-y-3">
+              <div
+                onDragEnter={(e) => {
+                  if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsDraggingCarePlanFiles(true);
+                }}
+                onDragOver={(e) => {
+                  if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!isDraggingCarePlanFiles) setIsDraggingCarePlanFiles(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                  setIsDraggingCarePlanFiles(false);
+                }}
+                onDrop={(e) => {
+                  if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsDraggingCarePlanFiles(false);
+                  if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+                    carePlanPhotosRef.current?.uploadFiles(e.dataTransfer.files);
+                  }
+                }}
+                onPaste={(e) => carePlanPhotosRef.current?.handlePasteEvent(e)}
+                className={`relative bg-brand-navy border rounded-lg p-5 space-y-3 transition-all ${
+                  isDraggingCarePlanFiles
+                    ? 'border-brand-teal ring-2 ring-brand-teal/50'
+                    : 'border-border-subtle'
+                }`}
+              >
+                {isDraggingCarePlanFiles && (
+                  <div className="pointer-events-none absolute inset-0 z-20 rounded-lg border-2 border-dashed border-brand-teal bg-[#0d1117]/85 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 p-4 text-center">
+                    <div className="w-11 h-11 rounded-full bg-brand-teal/20 border border-brand-teal/50 text-brand-teal flex items-center justify-center">
+                      <Upload className="w-5 h-5" />
+                    </div>
+                    <p className="text-sm font-semibold text-white">
+                      Drop photos anywhere here to attach to Care Plan
+                    </p>
+                    <p className="text-xs text-[#8B949E]">
+                      JPG, PNG, WebP, or GIF (max 15 MB each)
+                    </p>
+                  </div>
+                )}
+
                 <div className="flex items-center gap-2 border-b border-white/[0.06] pb-3">
                   <FileText className="w-4 h-4 text-emerald-400" />
                   <h2 className="text-sm font-semibold text-[#E6EDF3]">Care Plan Details / Notes</h2>
@@ -1179,6 +1231,7 @@ export default function ClientProfileEditView() {
                   className={INPUT_CLASS}
                 />
                 <CarePlanPhotosSection
+                  ref={carePlanPhotosRef}
                   mode="edit"
                   clientId={isNewMode ? null : id}
                   token={token}
@@ -1187,6 +1240,7 @@ export default function ClientProfileEditView() {
                   pendingPhotos={pendingCarePlanPhotos}
                   onPendingPhotosChange={setPendingCarePlanPhotos}
                   canEdit={true}
+                  externalDropZone={true}
                 />
               </div>
             </div>

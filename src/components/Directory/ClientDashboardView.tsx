@@ -1,15 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { 
   ArrowLeft, Phone, Mail, FileText, Calendar, Building, Home, 
   CheckCircle2, Edit2, ClipboardEdit, Calculator, Save, X, 
-  Loader2, ShieldCheck, Sparkles, TrendingUp, AlertTriangle, Layers, Clock, ArrowRight, ImagePlus 
+  Loader2, ShieldCheck, Sparkles, TrendingUp, AlertTriangle, Layers, Clock, ArrowRight, ImagePlus, Upload 
 } from 'lucide-react';
 import ClientRosterModal from './ClientRosterModal';
 import { getAvatarUrl } from '../../utils/avatar';
 import { getFinancialYearQuarters, getCurrentFinancialYearAndQuarter } from './HomeCareBudgetView';
-import CarePlanPhotosSection, { CarePlanImage } from './CarePlanPhotosSection';
+import CarePlanPhotosSection, { CarePlanImage, CarePlanPhotosHandle } from './CarePlanPhotosSection';
 
 interface BudgetHealthState {
   loading: boolean;
@@ -86,8 +86,50 @@ export default function ClientDashboardView() {
   const [carePlanNotes, setCarePlanNotes] = useState('');
   const [isSavingCarePlan, setIsSavingCarePlan] = useState(false);
   const [carePlanError, setCarePlanError] = useState<string | null>(null);
+  const [isDraggingCarePlanFiles, setIsDraggingCarePlanFiles] = useState(false);
+  const carePlanPhotosRef = useRef<CarePlanPhotosHandle | null>(null);
 
   const isAdmin = user?.role === 'ADMIN';
+
+  const hasDraggedFiles = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer?.types || []).includes('Files');
+
+  const handleCarePlanDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isAdmin || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingCarePlanFiles(true);
+  };
+
+  const handleCarePlanDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isAdmin || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDraggingCarePlanFiles) setIsDraggingCarePlanFiles(true);
+  };
+
+  const handleCarePlanDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isAdmin) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+    setIsDraggingCarePlanFiles(false);
+  };
+
+  const handleCarePlanDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isAdmin || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingCarePlanFiles(false);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      carePlanPhotosRef.current?.uploadFiles(e.dataTransfer.files);
+    }
+  };
+
+  const handleCarePlanPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (!isAdmin) return;
+    carePlanPhotosRef.current?.handlePasteEvent(e);
+  };
 
   useEffect(() => {
     fetchData();
@@ -813,7 +855,32 @@ export default function ClientDashboardView() {
                  </div>
                </div>
                
-               <div>
+               <div
+                 onDragEnter={handleCarePlanDragEnter}
+                 onDragOver={handleCarePlanDragOver}
+                 onDragLeave={handleCarePlanDragLeave}
+                 onDrop={handleCarePlanDrop}
+                 onPaste={handleCarePlanPaste}
+                 className={`relative rounded-lg transition-all ${
+                   isDraggingCarePlanFiles
+                     ? 'ring-2 ring-brand-teal/80 bg-brand-teal/[0.06] -m-2 p-2'
+                     : ''
+                 }`}
+               >
+                 {isDraggingCarePlanFiles && (
+                   <div className="pointer-events-none absolute inset-0 z-20 rounded-lg border-2 border-dashed border-brand-teal bg-[#0d1117]/85 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 p-4 text-center">
+                     <div className="w-11 h-11 rounded-full bg-brand-teal/20 border border-brand-teal/50 text-brand-teal flex items-center justify-center">
+                       <Upload className="w-5 h-5" />
+                     </div>
+                     <p className="text-sm font-semibold text-white">
+                       Drop photos anywhere here to attach to Care Plan
+                     </p>
+                     <p className="text-xs text-[#8B949E]">
+                       JPG, PNG, WebP, or GIF (max 15 MB each)
+                     </p>
+                   </div>
+                 )}
+
                  <div className="flex items-center justify-between mb-1.5 gap-2">
                    <div className="text-[11px] font-semibold text-[#8B949E] uppercase tracking-wider">Care Plan Notes</div>
                    {!isEditingCarePlan ? (
@@ -887,6 +954,7 @@ export default function ClientDashboardView() {
                  )}
 
                  <CarePlanPhotosSection
+                   ref={carePlanPhotosRef}
                    mode={isEditingCarePlan && isAdmin ? 'edit' : 'view'}
                    clientId={client.id}
                    token={token}
@@ -899,6 +967,7 @@ export default function ClientDashboardView() {
                      setIsEditingCarePlan(true);
                    }}
                    compact
+                   externalDropZone={isAdmin}
                  />
                </div>
             </div>
