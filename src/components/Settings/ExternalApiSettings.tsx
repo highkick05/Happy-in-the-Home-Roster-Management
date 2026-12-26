@@ -14,6 +14,8 @@ import {
   BookOpen,
   Users,
   UserCheck,
+  Building2,
+  Truck,
   Eye,
   EyeOff,
   Power,
@@ -89,6 +91,14 @@ interface ApiSpecPayload {
         fields: FieldSpec[];
         excluded_sensitive_fields: string[];
       };
+      providers: {
+        fields: FieldSpec[];
+        excluded_sensitive_fields: string[];
+      };
+      suppliers: {
+        fields: FieldSpec[];
+        excluded_sensitive_fields: string[];
+      };
     };
   };
   stats: {
@@ -96,12 +106,27 @@ interface ApiSpecPayload {
     clientsActive: number;
     staffTotal: number;
     staffActive: number;
+    providersTotal: number;
+    providersActive: number;
+    suppliersTotal: number;
+    suppliersActive: number;
   };
   samples: {
     client: Record<string, any> | null;
     staff: Record<string, any> | null;
+    provider: Record<string, any> | null;
+    supplier: Record<string, any> | null;
   };
 }
+
+type ResourceKey = 'clients' | 'staff' | 'providers' | 'suppliers';
+
+const RESOURCE_LABELS: Record<ResourceKey, string> = {
+  clients: 'Clients',
+  staff: 'Staff',
+  providers: 'Providers',
+  suppliers: 'Suppliers',
+};
 
 export default function ExternalApiSettings() {
   const { token } = useAuth();
@@ -118,6 +143,8 @@ export default function ExternalApiSettings() {
   const [newKeyDesc, setNewKeyDesc] = useState('');
   const [scopeClients, setScopeClients] = useState(true);
   const [scopeStaff, setScopeStaff] = useState(true);
+  const [scopeProviders, setScopeProviders] = useState(true);
+  const [scopeSuppliers, setScopeSuppliers] = useState(true);
   const [newAllowedOrigins, setNewAllowedOrigins] = useState('');
   const [newExpiresAt, setNewExpiresAt] = useState('');
   const [creating, setCreating] = useState(false);
@@ -143,8 +170,8 @@ export default function ExternalApiSettings() {
   const [editError, setEditError] = useState<string | null>(null);
 
   // Data catalog & preview state
-  const [schemaResourceTab, setSchemaResourceTab] = useState<'clients' | 'staff'>('clients');
-  const [previewResource, setPreviewResource] = useState<'clients' | 'staff' | null>(null);
+  const [schemaResourceTab, setSchemaResourceTab] = useState<ResourceKey>('clients');
+  const [previewResource, setPreviewResource] = useState<ResourceKey | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewJson, setPreviewJson] = useState<string>('');
 
@@ -221,6 +248,8 @@ export default function ExternalApiSettings() {
     const scopes: string[] = [];
     if (scopeClients) scopes.push('clients:read');
     if (scopeStaff) scopes.push('staff:read');
+    if (scopeProviders) scopes.push('providers:read');
+    if (scopeSuppliers) scopes.push('suppliers:read');
     if (!newKeyName.trim()) {
       setFormError('Please enter a name for this API key (e.g. "Intake Portal").');
       return;
@@ -258,6 +287,8 @@ export default function ExternalApiSettings() {
       setNewKeyDesc('');
       setScopeClients(true);
       setScopeStaff(true);
+      setScopeProviders(true);
+      setScopeSuppliers(true);
       setNewAllowedOrigins('');
       setNewExpiresAt('');
       setShowCreateForm(false);
@@ -416,7 +447,7 @@ export default function ExternalApiSettings() {
     }
   };
 
-  const handlePreviewResource = async (resource: 'clients' | 'staff') => {
+  const handlePreviewResource = async (resource: ResourceKey) => {
     setPreviewResource(resource);
     setPreviewLoading(true);
     setPreviewJson('');
@@ -453,8 +484,10 @@ export default function ExternalApiSettings() {
 
   // Generate complete handoff Markdown guide that can be pasted directly into another webapp or AI builder
   const integrationMarkdown = useMemo(() => {
-    const clientFields = specData?.spec.resources.clients.fields || [];
-    const staffFields = specData?.spec.resources.staff.fields || [];
+    const clientFields = specData?.spec.resources.clients?.fields || [];
+    const staffFields = specData?.spec.resources.staff?.fields || [];
+    const providerFields = specData?.spec.resources.providers?.fields || [];
+    const supplierFields = specData?.spec.resources.suppliers?.fields || [];
     const endpoints = specData?.spec.endpoints || [];
 
     const endpointLines = endpoints
@@ -469,17 +502,19 @@ export default function ExternalApiSettings() {
       })
       .join('\n');
 
-    const clientFieldRows = clientFields
-      .map((f) => `| \`${f.field}\` | \`${f.type}\` | ${f.nullable ? 'Yes' : 'No'} | ${f.description} |`)
-      .join('\n');
+    const toFieldRows = (fields: FieldSpec[]) =>
+      fields
+        .map((f) => `| \`${f.field}\` | \`${f.type}\` | ${f.nullable ? 'Yes' : 'No'} | ${f.description} |`)
+        .join('\n');
 
-    const staffFieldRows = staffFields
-      .map((f) => `| \`${f.field}\` | \`${f.type}\` | ${f.nullable ? 'Yes' : 'No'} | ${f.description} |`)
-      .join('\n');
+    const clientFieldRows = toFieldRows(clientFields);
+    const staffFieldRows = toFieldRows(staffFields);
+    const providerFieldRows = toFieldRows(providerFields);
+    const supplierFieldRows = toFieldRows(supplierFields);
 
     return `# Happy in the Home — External Directory REST API (v1)
 
-Use this specification to connect an external webapp to read **Clients** and **Staff** directory details.
+Use this specification to connect an external webapp to read **Clients**, **Staff**, **Providers**, and **Suppliers** directory details.
 
 ## Base URL
 \`${apiBaseUrl}\`
@@ -512,7 +547,7 @@ List endpoints return:
 }
 \`\`\`
 
-Single-record endpoints (\`/clients/:id\`, \`/staff/:id\`) return:
+Single-record endpoints (\`/clients/:id\`, \`/staff/:id\`, \`/providers/:id\`, \`/suppliers/:id\`) return:
 \`\`\`json
 {
   "data": { ... },
@@ -530,15 +565,28 @@ ${clientFieldRows}
 | --- | --- | --- | --- |
 ${staffFieldRows}
 
+## Provider Fields (\`GET /api/v1/providers\`)
+| Field | Type | Nullable | Description |
+| --- | --- | --- | --- |
+${providerFieldRows}
+
+## Supplier Fields (\`GET /api/v1/suppliers\`)
+| Field | Type | Nullable | Description |
+| --- | --- | --- | --- |
+${supplierFieldRows}
+
 ## Quick Example (Node.js / Fetch)
 \`\`\`js
-const res = await fetch('${apiBaseUrl}/clients?status=ACTIVE&limit=100', {
-  headers: {
-    Authorization: \`Bearer \${process.env.HITH_API_KEY}\`,
-  },
-});
-const { data, meta } = await res.json();
-console.log(\`Loaded \${data.length} of \${meta.total} active clients\`);
+const headers = { Authorization: \`Bearer \${process.env.HITH_API_KEY}\` };
+const [clientsRes, providersRes, suppliersRes] = await Promise.all([
+  fetch('${apiBaseUrl}/clients?status=ACTIVE&limit=100', { headers }),
+  fetch('${apiBaseUrl}/providers?status=ACTIVE&limit=100', { headers }),
+  fetch('${apiBaseUrl}/suppliers?status=ACTIVE&limit=100', { headers }),
+]);
+const clients = (await clientsRes.json()).data;
+const providers = (await providersRes.json()).data;
+const suppliers = (await suppliersRes.json()).data;
+console.log({ clients: clients.length, providers: providers.length, suppliers: suppliers.length });
 \`\`\`
 `;
   }, [apiBaseUrl, specData]);
@@ -568,22 +616,30 @@ console.log(\`Loaded \${data.length} of \${meta.total} active clients\`);
     () => ({
       js: `// Server-side Node.js / Next.js / Express example
 const HITH_API_BASE = "${apiBaseUrl}";
-const HITH_API_KEY = process.env.HITH_API_KEY; // Never expose in browser code
+const HEADERS = { Authorization: \`Bearer \${process.env.HITH_API_KEY}\` }; // Keep key server-side
 
 // 1. Fetch active clients
-const clientsRes = await fetch(\`\${HITH_API_BASE}/clients?status=ACTIVE&limit=100\`, {
-  headers: { Authorization: \`Bearer \${HITH_API_KEY}\` },
-});
+const clientsRes = await fetch(\`\${HITH_API_BASE}/clients?status=ACTIVE&limit=100\`, { headers: HEADERS });
 if (!clientsRes.ok) throw new Error(\`API error: \${clientsRes.status}\`);
 const { data: clients, meta: clientsMeta } = await clientsRes.json();
 
 // 2. Fetch active staff
-const staffRes = await fetch(\`\${HITH_API_BASE}/staff?status=ACTIVE&limit=100\`, {
-  headers: { Authorization: \`Bearer \${HITH_API_KEY}\` },
-});
+const staffRes = await fetch(\`\${HITH_API_BASE}/staff?status=ACTIVE&limit=100\`, { headers: HEADERS });
 const { data: staff } = await staffRes.json();
 
-console.log({ clientsCount: clientsMeta.total, staffCount: staff.length });`,
+// 3. Fetch active providers & suppliers
+const providersRes = await fetch(\`\${HITH_API_BASE}/providers?status=ACTIVE&limit=100\`, { headers: HEADERS });
+const { data: providers } = await providersRes.json();
+
+const suppliersRes = await fetch(\`\${HITH_API_BASE}/suppliers?status=ACTIVE&limit=100\`, { headers: HEADERS });
+const { data: suppliers } = await suppliersRes.json();
+
+console.log({
+  clientsCount: clientsMeta.total,
+  staffCount: staff.length,
+  providersCount: providers.length,
+  suppliersCount: suppliers.length,
+});`,
       curl: `# Verify API key & scopes
 curl -H "Authorization: Bearer YOUR_API_KEY" \\
   "${apiBaseUrl}/health"
@@ -596,6 +652,14 @@ curl -H "Authorization: Bearer YOUR_API_KEY" \\
 curl -H "X-API-Key: YOUR_API_KEY" \\
   "${apiBaseUrl}/staff?status=ACTIVE&limit=100"
 
+# Fetch active providers
+curl -H "Authorization: Bearer YOUR_API_KEY" \\
+  "${apiBaseUrl}/providers?status=ACTIVE&limit=100"
+
+# Fetch active suppliers
+curl -H "Authorization: Bearer YOUR_API_KEY" \\
+  "${apiBaseUrl}/suppliers?status=ACTIVE&limit=100"
+
 # Fetch machine-readable schema
 curl -H "Authorization: Bearer YOUR_API_KEY" \\
   "${apiBaseUrl}/schema"`,
@@ -605,17 +669,13 @@ import requests
 API_BASE = "${apiBaseUrl}"
 HEADERS = {"Authorization": f"Bearer {os.environ['HITH_API_KEY']}"}
 
-# Fetch active clients
-clients_resp = requests.get(f"{API_BASE}/clients", params={"status": "ACTIVE", "limit": 100}, headers=HEADERS, timeout=15)
-clients_resp.raise_for_status()
-clients = clients_resp.json()["data"]
+# Fetch active directory records
+clients = requests.get(f"{API_BASE}/clients", params={"status": "ACTIVE", "limit": 100}, headers=HEADERS, timeout=15).json()["data"]
+staff = requests.get(f"{API_BASE}/staff", params={"status": "ACTIVE", "limit": 100}, headers=HEADERS, timeout=15).json()["data"]
+providers = requests.get(f"{API_BASE}/providers", params={"status": "ACTIVE", "limit": 100}, headers=HEADERS, timeout=15).json()["data"]
+suppliers = requests.get(f"{API_BASE}/suppliers", params={"status": "ACTIVE", "limit": 100}, headers=HEADERS, timeout=15).json()["data"]
 
-# Fetch active staff
-staff_resp = requests.get(f"{API_BASE}/staff", params={"status": "ACTIVE", "limit": 100}, headers=HEADERS, timeout=15)
-staff_resp.raise_for_status()
-staff = staff_resp.json()["data"]
-
-print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
+print(f"Clients: {len(clients)}, Staff: {len(staff)}, Providers: {len(providers)}, Suppliers: {len(suppliers)}")`,
     }),
     [apiBaseUrl],
   );
@@ -634,7 +694,7 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
             <div>
               <h3 className="text-base font-semibold text-[#E6EDF3]">External Directory REST API (v1)</h3>
               <p className="text-xs text-[#8B949E]">
-                Manage read-only API keys, inspect every available Client &amp; Staff field, and copy a ready-made integration guide for your other webapps.
+                Manage read-only API keys, inspect every available Client, Staff, Provider &amp; Supplier field, and copy a ready-made integration guide for your other webapps.
               </p>
             </div>
           </div>
@@ -686,10 +746,10 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
       </div>
 
       {/* Live Overview Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-brand-bg border border-border-subtle rounded-lg p-3">
           <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[#8B949E]">
-            <span>Clients Available</span>
+            <span>Clients</span>
             <Users className="w-3.5 h-3.5 text-brand-teal" />
           </div>
           <div className="mt-1 flex items-baseline gap-2">
@@ -699,13 +759,13 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
             </span>
           </div>
           <p className="text-[11px] text-[#8B949E] mt-0.5">
-            {specData?.spec.resources.clients.fields.length || 22} safe directory fields
+            {specData?.spec.resources.clients?.fields.length || 22} safe fields
           </p>
         </div>
 
         <div className="bg-brand-bg border border-border-subtle rounded-lg p-3">
           <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[#8B949E]">
-            <span>Staff Available</span>
+            <span>Staff</span>
             <UserCheck className="w-3.5 h-3.5 text-sky-400" />
           </div>
           <div className="mt-1 flex items-baseline gap-2">
@@ -715,7 +775,39 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
             </span>
           </div>
           <p className="text-[11px] text-[#8B949E] mt-0.5">
-            {specData?.spec.resources.staff.fields.length || 13} safe directory fields
+            {specData?.spec.resources.staff?.fields.length || 13} safe fields
+          </p>
+        </div>
+
+        <div className="bg-brand-bg border border-border-subtle rounded-lg p-3">
+          <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[#8B949E]">
+            <span>Providers</span>
+            <Building2 className="w-3.5 h-3.5 text-purple-400" />
+          </div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="text-lg font-semibold text-[#E6EDF3]">{specData?.stats.providersTotal ?? '—'}</span>
+            <span className="text-[11px] text-emerald-400">
+              {specData ? `${specData.stats.providersActive} active` : ''}
+            </span>
+          </div>
+          <p className="text-[11px] text-[#8B949E] mt-0.5">
+            {specData?.spec.resources.providers?.fields.length || 9} safe fields
+          </p>
+        </div>
+
+        <div className="bg-brand-bg border border-border-subtle rounded-lg p-3">
+          <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[#8B949E]">
+            <span>Suppliers</span>
+            <Truck className="w-3.5 h-3.5 text-orange-400" />
+          </div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="text-lg font-semibold text-[#E6EDF3]">{specData?.stats.suppliersTotal ?? '—'}</span>
+            <span className="text-[11px] text-emerald-400">
+              {specData ? `${specData.stats.suppliersActive} active` : ''}
+            </span>
+          </div>
+          <p className="text-[11px] text-[#8B949E] mt-0.5">
+            {specData?.spec.resources.suppliers?.fields.length || 10} safe fields
           </p>
         </div>
 
@@ -739,7 +831,7 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
           <div className="mt-1 flex items-baseline gap-2">
             <span className="text-lg font-semibold text-emerald-400">Read-Only</span>
           </div>
-          <p className="text-[11px] text-[#8B949E] mt-0.5">120 req/min • Payroll/TFN hidden</p>
+          <p className="text-[11px] text-[#8B949E] mt-0.5">120 req/min • Bank/TFN hidden</p>
         </div>
       </div>
 
@@ -918,6 +1010,34 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
                       <div className="text-xs font-mono font-medium text-[#E6EDF3]">staff:read</div>
                       <div className="text-[11px] text-[#8B949E]">
                         Read staff contact details, roles &amp; positions (excludes TFN/bank/super)
+                      </div>
+                    </div>
+                  </label>
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-brand-navy border border-border-subtle cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={scopeProviders}
+                      onChange={(e) => setScopeProviders(e.target.checked)}
+                      className="mt-0.5 rounded border-border-subtle text-brand-teal focus:ring-brand-teal"
+                    />
+                    <div>
+                      <div className="text-xs font-mono font-medium text-[#E6EDF3]">providers:read</div>
+                      <div className="text-[11px] text-[#8B949E]">
+                        Read provider / plan manager contacts &amp; type (excludes management fees)
+                      </div>
+                    </div>
+                  </label>
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-brand-navy border border-border-subtle cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={scopeSuppliers}
+                      onChange={(e) => setScopeSuppliers(e.target.checked)}
+                      className="mt-0.5 rounded border-border-subtle text-brand-teal focus:ring-brand-teal"
+                    />
+                    <div>
+                      <div className="text-xs font-mono font-medium text-[#E6EDF3]">suppliers:read</div>
+                      <div className="text-[11px] text-[#8B949E]">
+                        Read supplier contacts, trade type &amp; ABN (excludes bank details &amp; Xero IDs)
                       </div>
                     </div>
                   </label>
@@ -1178,7 +1298,7 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
                           <div className="space-y-1.5">
                             <div className="text-xs font-medium text-[#E6EDF3]">Scopes</div>
                             <div className="flex flex-wrap gap-3">
-                              {(['clients:read', 'staff:read'] as const).map((sc) => (
+                              {(['clients:read', 'staff:read', 'providers:read', 'suppliers:read'] as const).map((sc) => (
                                 <label key={sc} className="inline-flex items-center gap-1.5 text-xs text-[#E6EDF3] cursor-pointer">
                                   <input
                                     type="checkbox"
@@ -1337,31 +1457,23 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
           {/* Exact Data Fields Explorer */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h4 className="text-sm font-semibold text-[#E6EDF3]">Exact Fields Returned</h4>
-                <div className="flex items-center gap-1 bg-brand-bg p-0.5 rounded-lg border border-border-subtle">
-                  <button
-                    type="button"
-                    onClick={() => setSchemaResourceTab('clients')}
-                    className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
-                      schemaResourceTab === 'clients'
-                        ? 'bg-brand-navy text-brand-teal font-medium'
-                        : 'text-[#8B949E] hover:text-[#E6EDF3]'
-                    }`}
-                  >
-                    Clients ({specData.spec.resources.clients.fields.length} fields)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSchemaResourceTab('staff')}
-                    className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
-                      schemaResourceTab === 'staff'
-                        ? 'bg-brand-navy text-brand-teal font-medium'
-                        : 'text-[#8B949E] hover:text-[#E6EDF3]'
-                    }`}
-                  >
-                    Staff ({specData.spec.resources.staff.fields.length} fields)
-                  </button>
+                <div className="flex flex-wrap items-center gap-1 bg-brand-bg p-0.5 rounded-lg border border-border-subtle">
+                  {(['clients', 'staff', 'providers', 'suppliers'] as const).map((resKey) => (
+                    <button
+                      key={resKey}
+                      type="button"
+                      onClick={() => setSchemaResourceTab(resKey)}
+                      className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
+                        schemaResourceTab === resKey
+                          ? 'bg-brand-navy text-brand-teal font-medium'
+                          : 'text-[#8B949E] hover:text-[#E6EDF3]'
+                      }`}
+                    >
+                      {RESOURCE_LABELS[resKey]} ({specData.spec.resources[resKey]?.fields.length ?? 0} fields)
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -1371,7 +1483,7 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-brand-bg border border-brand-teal/40 text-brand-teal hover:bg-brand-teal/10 transition-colors"
               >
                 <Eye className="w-3.5 h-3.5" />
-                Preview Live {schemaResourceTab === 'clients' ? 'Clients' : 'Staff'} JSON
+                Preview Live {RESOURCE_LABELS[schemaResourceTab]} JSON
               </button>
             </div>
 
@@ -1387,7 +1499,7 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border-subtle/60 text-xs">
-                    {specData.spec.resources[schemaResourceTab].fields.map((f) => (
+                    {(specData.spec.resources[schemaResourceTab]?.fields || []).map((f) => (
                       <tr key={f.field} className="hover:bg-brand-navy/30">
                         <td className="py-2 px-3 font-mono font-medium text-brand-teal">{f.field}</td>
                         <td className="py-2 px-3 font-mono text-[#E6EDF3]">{f.type}</td>
@@ -1405,11 +1517,11 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
               <div className="flex items-center gap-2 text-xs font-semibold text-amber-400">
                 <ShieldAlert className="w-4 h-4" />
                 <span>
-                  Automatically Excluded from {schemaResourceTab === 'clients' ? 'Clients' : 'Staff'} API Responses (Privacy Protection)
+                  Automatically Excluded from {RESOURCE_LABELS[schemaResourceTab]} API Responses (Privacy Protection)
                 </span>
               </div>
               <ul className="grid grid-cols-1 md:grid-cols-2 gap-1 text-xs text-[#8B949E] list-disc list-inside">
-                {specData.spec.resources[schemaResourceTab].excluded_sensitive_fields.map((item) => (
+                {(specData.spec.resources[schemaResourceTab]?.excluded_sensitive_fields || []).map((item) => (
                   <li key={item}>{item}</li>
                 ))}
               </ul>
@@ -1468,7 +1580,7 @@ print(f"Clients: {len(clients)}, Staff: {len(staff)}")`,
             <div className="bg-brand-bg border border-border-subtle rounded-xl p-3.5 space-y-1">
               <div className="text-xs font-semibold text-brand-teal">1. Generate an API Key</div>
               <p className="text-xs text-[#8B949E]">
-                In the <strong>API Keys</strong> tab, create a named key for your other webapp and pick whether it can read Clients, Staff, or both.
+                In the <strong>API Keys</strong> tab, create a named key for your other webapp and choose which scopes to grant (Clients, Staff, Providers, and/or Suppliers).
               </p>
             </div>
             <div className="bg-brand-bg border border-border-subtle rounded-xl p-3.5 space-y-1">

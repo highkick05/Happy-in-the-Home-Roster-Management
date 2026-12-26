@@ -3,7 +3,12 @@ import type { Express, Request, Response, NextFunction } from "express";
 import type Database from "better-sqlite3";
 import rateLimit from "express-rate-limit";
 
-export const VALID_API_SCOPES = ["clients:read", "staff:read"] as const;
+export const VALID_API_SCOPES = [
+  "clients:read",
+  "staff:read",
+  "providers:read",
+  "suppliers:read",
+] as const;
 export type ApiScope = (typeof VALID_API_SCOPES)[number];
 
 interface RegisterExternalApiDeps {
@@ -64,6 +69,31 @@ const STAFF_FIELD_SPECS: FieldSpec[] = [
   { field: "external_provider", type: "string", nullable: true, description: "External contractor platform/provider (when is_external is true)." },
 ];
 
+const PROVIDER_FIELD_SPECS: FieldSpec[] = [
+  { field: "id", type: "integer", nullable: false, description: "Unique provider record ID." },
+  { field: "company_name", type: "string", nullable: false, description: "Provider / plan manager company name." },
+  { field: "contact_name", type: "string", nullable: true, description: "Primary contact person name." },
+  { field: "email", type: "string", nullable: true, description: "Primary contact email address." },
+  { field: "phone", type: "string", nullable: true, description: "Primary contact phone number." },
+  { field: "address", type: "string", nullable: true, description: "Provider business street address." },
+  { field: "provider_type", type: "string", nullable: true, description: "Provider program type (e.g. NDIS, HOME_CARE)." },
+  { field: "status", type: "string", nullable: false, description: "Provider status (e.g. ACTIVE, SUSPENDED)." },
+  { field: "joined_date", type: "string", nullable: true, description: "Date provider was added/onboarded." },
+];
+
+const SUPPLIER_FIELD_SPECS: FieldSpec[] = [
+  { field: "id", type: "integer", nullable: false, description: "Unique supplier record ID." },
+  { field: "company_name", type: "string", nullable: false, description: "Supplier / contractor company name." },
+  { field: "contact_name", type: "string", nullable: true, description: "Primary contact person name." },
+  { field: "email", type: "string", nullable: true, description: "Primary contact email address." },
+  { field: "phone", type: "string", nullable: true, description: "Primary contact phone number." },
+  { field: "address", type: "string", nullable: true, description: "Supplier business street address." },
+  { field: "supplier_type", type: "string", nullable: true, description: "Supplier trade or service category." },
+  { field: "abn", type: "string", nullable: true, description: "Australian Business Number (ABN)." },
+  { field: "status", type: "string", nullable: false, description: "Supplier status (e.g. ACTIVE, SUSPENDED)." },
+  { field: "joined_date", type: "string", nullable: true, description: "Date supplier was added/onboarded." },
+];
+
 const EXCLUDED_SENSITIVE_FIELDS = {
   clients: [
     "care_plan_details (internal clinical notes)",
@@ -78,6 +108,18 @@ const EXCLUDED_SENSITIVE_FIELDS = {
     "super_fund_name / super_member_number",
     "xero_employee_id / award pay rate IDs",
     "dob / address / emergency_contact",
+  ],
+  providers: [
+    "management_fee (internal commercial rate)",
+    "can_email_invoices (internal invoice routing flag)",
+    "submission_method (internal claims portal setting)",
+    "is_test_mode_enabled (internal integration flag)",
+  ],
+  suppliers: [
+    "bank_name / bank_account_name / bank_bsb / bank_acc",
+    "default_expense_account_code (internal accounting code)",
+    "xero_contact_id (internal Xero linkage)",
+    "auto_send_remittance (internal remittance automation flag)",
   ],
 };
 
@@ -244,6 +286,14 @@ function buildApiSpec(baseUrl: string) {
         scope: "staff:read",
         description: "Read-only access to staff directory records (GET /api/v1/staff and /api/v1/staff/:id).",
       },
+      {
+        scope: "providers:read",
+        description: "Read-only access to provider / plan manager directory records (GET /api/v1/providers and /api/v1/providers/:id).",
+      },
+      {
+        scope: "suppliers:read",
+        description: "Read-only access to supplier directory records (GET /api/v1/suppliers and /api/v1/suppliers/:id).",
+      },
     ],
     endpoints: [
       {
@@ -308,6 +358,50 @@ function buildApiSpec(baseUrl: string) {
         summary: "Retrieve a single staff member record by numeric ID.",
         query_params: [],
       },
+      {
+        method: "GET",
+        path: "/api/v1/providers",
+        full_url: `${cleanBase}/api/v1/providers`,
+        required_scope: "providers:read",
+        summary: "List providers / plan managers with optional filtering and pagination.",
+        query_params: [
+          { name: "status", type: "string", description: "Filter by status: ACTIVE, SUSPENDED, or ALL (default: ALL)." },
+          { name: "provider_type", type: "string", description: "Filter by provider type (e.g. NDIS, HOME_CARE, or 'Home Care')." },
+          { name: "search", type: "string", description: "Case-insensitive search across company name, contact name, email, phone, or address." },
+          { name: "limit", type: "integer", description: "Max records per page (1-500, default: 100)." },
+          { name: "offset", type: "integer", description: "Number of records to skip for pagination (default: 0)." },
+        ],
+      },
+      {
+        method: "GET",
+        path: "/api/v1/providers/:id",
+        full_url: `${cleanBase}/api/v1/providers/:id`,
+        required_scope: "providers:read",
+        summary: "Retrieve a single provider record by numeric ID.",
+        query_params: [],
+      },
+      {
+        method: "GET",
+        path: "/api/v1/suppliers",
+        full_url: `${cleanBase}/api/v1/suppliers`,
+        required_scope: "suppliers:read",
+        summary: "List suppliers with optional filtering and pagination.",
+        query_params: [
+          { name: "status", type: "string", description: "Filter by status: ACTIVE, SUSPENDED, or ALL (default: ALL)." },
+          { name: "supplier_type", type: "string", description: "Filter by supplier category / trade type." },
+          { name: "search", type: "string", description: "Case-insensitive search across company name, contact name, email, phone, address, or ABN." },
+          { name: "limit", type: "integer", description: "Max records per page (1-500, default: 100)." },
+          { name: "offset", type: "integer", description: "Number of records to skip for pagination (default: 0)." },
+        ],
+      },
+      {
+        method: "GET",
+        path: "/api/v1/suppliers/:id",
+        full_url: `${cleanBase}/api/v1/suppliers/:id`,
+        required_scope: "suppliers:read",
+        summary: "Retrieve a single supplier record by numeric ID.",
+        query_params: [],
+      },
     ],
     response_envelope: {
       list: {
@@ -335,6 +429,14 @@ function buildApiSpec(baseUrl: string) {
       staff: {
         fields: STAFF_FIELD_SPECS,
         excluded_sensitive_fields: EXCLUDED_SENSITIVE_FIELDS.staff,
+      },
+      providers: {
+        fields: PROVIDER_FIELD_SPECS,
+        excluded_sensitive_fields: EXCLUDED_SENSITIVE_FIELDS.providers,
+      },
+      suppliers: {
+        fields: SUPPLIER_FIELD_SPECS,
+        excluded_sensitive_fields: EXCLUDED_SENSITIVE_FIELDS.suppliers,
       },
     },
   };
@@ -407,7 +509,7 @@ export function registerExternalApiRoutes(
   const vaultKey32 = resolveVaultKey32();
 
   // Safe query helpers that respect existing DB columns and return only allowlisted fields
-  const getTableCols = (table: "clients" | "users"): Set<string> => {
+  const getTableCols = (table: "clients" | "users" | "providers" | "contractors"): Set<string> => {
     const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     return new Set(rows.map((r) => r.name));
   };
@@ -684,6 +786,214 @@ export function registerExternalApiRoutes(
         external_provider: isExternal ? r.external_provider || null : null,
       };
     });
+
+    return { total: Number(countRow?.total ?? formatted.length), data: formatted };
+  };
+
+  const querySanitizedProviders = (opts: {
+    id?: number;
+    status?: string;
+    providerType?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const cols = getTableCols("providers");
+    const col = (name: string, fallback = "NULL") =>
+      cols.has(name) ? `p.${name}` : `${fallback} AS ${name}`;
+
+    const whereClauses: string[] = [];
+    const params: any[] = [];
+
+    if (opts.id !== undefined) {
+      whereClauses.push("p.id = ?");
+      params.push(opts.id);
+    }
+
+    if (opts.status && opts.status.toUpperCase() !== "ALL" && cols.has("status")) {
+      whereClauses.push("UPPER(COALESCE(p.status, 'ACTIVE')) = ?");
+      params.push(opts.status.toUpperCase());
+    }
+
+    if (opts.providerType && cols.has("provider_type")) {
+      whereClauses.push(
+        "REPLACE(REPLACE(LOWER(COALESCE(p.provider_type, '')), '_', ' '), '-', ' ') = REPLACE(REPLACE(LOWER(?), '_', ' '), '-', ' ')",
+      );
+      params.push(opts.providerType.trim());
+    }
+
+    if (opts.search && opts.search.trim()) {
+      const pattern = `%${opts.search.trim().toLowerCase()}%`;
+      const searchParts = ["LOWER(COALESCE(p.company_name, '')) LIKE ?"];
+      params.push(pattern);
+      if (cols.has("contact_name")) {
+        searchParts.push("LOWER(COALESCE(p.contact_name, '')) LIKE ?");
+        params.push(pattern);
+      }
+      if (cols.has("email")) {
+        searchParts.push("LOWER(COALESCE(p.email, '')) LIKE ?");
+        params.push(pattern);
+      }
+      if (cols.has("phone")) {
+        searchParts.push("LOWER(COALESCE(p.phone, '')) LIKE ?");
+        params.push(pattern);
+      }
+      if (cols.has("address")) {
+        searchParts.push("LOWER(COALESCE(p.address, '')) LIKE ?");
+        params.push(pattern);
+      }
+      whereClauses.push(`(${searchParts.join(" OR ")})`);
+    }
+
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
+
+    const countRow = db
+      .prepare(`SELECT COUNT(*) AS total FROM providers p ${whereSql}`)
+      .get(...params) as { total: number };
+
+    const joinedDateExpr = cols.has("joined_date")
+      ? `COALESCE(NULLIF(p.joined_date, ''), ${cols.has("created_at") ? "date(p.created_at)" : "NULL"}) AS joined_date`
+      : `${cols.has("created_at") ? "date(p.created_at)" : "NULL"} AS joined_date`;
+
+    const selectSql = `
+      SELECT
+        p.id,
+        p.company_name,
+        ${col("contact_name")},
+        ${col("email")},
+        ${col("phone")},
+        ${col("address")},
+        ${col("provider_type")},
+        ${col("status", "'ACTIVE'")},
+        ${joinedDateExpr}
+      FROM providers p
+      ${whereSql}
+      ORDER BY LOWER(COALESCE(p.company_name, '')), p.id ASC
+      ${opts.limit !== undefined ? "LIMIT ? OFFSET ?" : ""}
+    `;
+
+    const queryParams =
+      opts.limit !== undefined ? [...params, opts.limit, opts.offset ?? 0] : params;
+    const rows = db.prepare(selectSql).all(...queryParams) as any[];
+
+    const formatted = rows.map((r) => ({
+      id: r.id,
+      company_name: r.company_name ?? "",
+      contact_name: r.contact_name || null,
+      email: r.email || null,
+      phone: r.phone || null,
+      address: r.address || null,
+      provider_type: r.provider_type || null,
+      status: r.status || "ACTIVE",
+      joined_date: r.joined_date || null,
+    }));
+
+    return { total: Number(countRow?.total ?? formatted.length), data: formatted };
+  };
+
+  const querySanitizedSuppliers = (opts: {
+    id?: number;
+    status?: string;
+    supplierType?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const cols = getTableCols("contractors");
+    const col = (name: string, fallback = "NULL") =>
+      cols.has(name) ? `s.${name}` : `${fallback} AS ${name}`;
+
+    const whereClauses: string[] = [];
+    const params: any[] = [];
+
+    if (opts.id !== undefined) {
+      whereClauses.push("s.id = ?");
+      params.push(opts.id);
+    }
+
+    if (opts.status && opts.status.toUpperCase() !== "ALL" && cols.has("status")) {
+      whereClauses.push("UPPER(COALESCE(s.status, 'ACTIVE')) = ?");
+      params.push(opts.status.toUpperCase());
+    }
+
+    if (opts.supplierType && cols.has("contractor_type")) {
+      whereClauses.push(
+        "REPLACE(REPLACE(LOWER(COALESCE(s.contractor_type, '')), '_', ' '), '-', ' ') = REPLACE(REPLACE(LOWER(?), '_', ' '), '-', ' ')",
+      );
+      params.push(opts.supplierType.trim());
+    }
+
+    if (opts.search && opts.search.trim()) {
+      const pattern = `%${opts.search.trim().toLowerCase()}%`;
+      const searchParts = ["LOWER(COALESCE(s.company_name, '')) LIKE ?"];
+      params.push(pattern);
+      if (cols.has("contact_name")) {
+        searchParts.push("LOWER(COALESCE(s.contact_name, '')) LIKE ?");
+        params.push(pattern);
+      }
+      if (cols.has("email")) {
+        searchParts.push("LOWER(COALESCE(s.email, '')) LIKE ?");
+        params.push(pattern);
+      }
+      if (cols.has("phone")) {
+        searchParts.push("LOWER(COALESCE(s.phone, '')) LIKE ?");
+        params.push(pattern);
+      }
+      if (cols.has("address")) {
+        searchParts.push("LOWER(COALESCE(s.address, '')) LIKE ?");
+        params.push(pattern);
+      }
+      if (cols.has("abn")) {
+        searchParts.push("LOWER(COALESCE(s.abn, '')) LIKE ?");
+        params.push(pattern);
+      }
+      whereClauses.push(`(${searchParts.join(" OR ")})`);
+    }
+
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
+
+    const countRow = db
+      .prepare(`SELECT COUNT(*) AS total FROM contractors s ${whereSql}`)
+      .get(...params) as { total: number };
+
+    const joinedDateExpr = cols.has("joined_date")
+      ? `COALESCE(NULLIF(s.joined_date, ''), ${cols.has("created_at") ? "date(s.created_at)" : "NULL"}) AS joined_date`
+      : `${cols.has("created_at") ? "date(s.created_at)" : "NULL"} AS joined_date`;
+
+    const selectSql = `
+      SELECT
+        s.id,
+        s.company_name,
+        ${col("contact_name")},
+        ${col("email")},
+        ${col("phone")},
+        ${col("address")},
+        ${col("contractor_type")},
+        ${col("abn")},
+        ${col("status", "'ACTIVE'")},
+        ${joinedDateExpr}
+      FROM contractors s
+      ${whereSql}
+      ORDER BY LOWER(COALESCE(s.company_name, '')), s.id ASC
+      ${opts.limit !== undefined ? "LIMIT ? OFFSET ?" : ""}
+    `;
+
+    const queryParams =
+      opts.limit !== undefined ? [...params, opts.limit, opts.offset ?? 0] : params;
+    const rows = db.prepare(selectSql).all(...queryParams) as any[];
+
+    const formatted = rows.map((r) => ({
+      id: r.id,
+      company_name: r.company_name ?? "",
+      contact_name: r.contact_name || null,
+      email: r.email || null,
+      phone: r.phone || null,
+      address: r.address || null,
+      supplier_type: r.contractor_type || null,
+      abn: r.abn || null,
+      status: r.status || "ACTIVE",
+      joined_date: r.joined_date || null,
+    }));
 
     return { total: Number(countRow?.total ?? formatted.length), data: formatted };
   };
@@ -973,6 +1283,116 @@ export function registerExternalApiRoutes(
     },
   );
 
+  app.get(
+    "/api/v1/providers",
+    authenticateExternalApiKey("providers:read"),
+    (req: Request, res: Response) => {
+      try {
+        const { limit, offset } = parsePagination(req);
+        const result = querySanitizedProviders({
+          status: req.query.status ? String(req.query.status) : undefined,
+          providerType: req.query.provider_type ? String(req.query.provider_type) : undefined,
+          search: req.query.search ? String(req.query.search) : undefined,
+          limit,
+          offset,
+        });
+
+        res.json({
+          data: result.data,
+          meta: {
+            total: result.total,
+            count: result.data.length,
+            limit,
+            offset,
+            timestamp: new Date().toISOString(),
+          },
+        });
+      } catch (err: any) {
+        logger.error("External API GET /api/v1/providers failed", { error: err?.message || String(err) });
+        res.status(500).json({ error: "Failed to retrieve providers" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/v1/providers/:id",
+    authenticateExternalApiKey("providers:read"),
+    (req: Request, res: Response) => {
+      try {
+        const id = Number.parseInt(req.params.id, 10);
+        if (!Number.isFinite(id) || id <= 0) {
+          return res.status(400).json({ error: "Invalid provider ID" });
+        }
+        const result = querySanitizedProviders({ id, limit: 1, offset: 0 });
+        if (result.data.length === 0) {
+          return res.status(404).json({ error: "Provider not found" });
+        }
+        res.json({
+          data: result.data[0],
+          meta: { timestamp: new Date().toISOString() },
+        });
+      } catch (err: any) {
+        logger.error("External API GET /api/v1/providers/:id failed", { error: err?.message || String(err) });
+        res.status(500).json({ error: "Failed to retrieve provider" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/v1/suppliers",
+    authenticateExternalApiKey("suppliers:read"),
+    (req: Request, res: Response) => {
+      try {
+        const { limit, offset } = parsePagination(req);
+        const result = querySanitizedSuppliers({
+          status: req.query.status ? String(req.query.status) : undefined,
+          supplierType: req.query.supplier_type ? String(req.query.supplier_type) : undefined,
+          search: req.query.search ? String(req.query.search) : undefined,
+          limit,
+          offset,
+        });
+
+        res.json({
+          data: result.data,
+          meta: {
+            total: result.total,
+            count: result.data.length,
+            limit,
+            offset,
+            timestamp: new Date().toISOString(),
+          },
+        });
+      } catch (err: any) {
+        logger.error("External API GET /api/v1/suppliers failed", { error: err?.message || String(err) });
+        res.status(500).json({ error: "Failed to retrieve suppliers" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/v1/suppliers/:id",
+    authenticateExternalApiKey("suppliers:read"),
+    (req: Request, res: Response) => {
+      try {
+        const id = Number.parseInt(req.params.id, 10);
+        if (!Number.isFinite(id) || id <= 0) {
+          return res.status(400).json({ error: "Invalid supplier ID" });
+        }
+        const result = querySanitizedSuppliers({ id, limit: 1, offset: 0 });
+        if (result.data.length === 0) {
+          return res.status(404).json({ error: "Supplier not found" });
+        }
+        res.json({
+          data: result.data[0],
+          meta: { timestamp: new Date().toISOString() },
+        });
+      } catch (err: any) {
+        logger.error("External API GET /api/v1/suppliers/:id failed", { error: err?.message || String(err) });
+        res.status(500).json({ error: "Failed to retrieve supplier" });
+      }
+    },
+  );
+
   // =========================================================================
   // ADMIN SETTINGS MANAGEMENT ROUTES (/api/settings/api-keys*)
   // =========================================================================
@@ -1145,7 +1565,7 @@ export function registerExternalApiRoutes(
         const scopes = sanitizeScopes(req.body?.scopes);
         if (scopes.length === 0) {
           return res.status(400).json({
-            error: "Select at least one permission scope (clients:read or staff:read).",
+            error: "Select at least one permission scope (clients:read, staff:read, providers:read, or suppliers:read).",
           });
         }
 
@@ -1384,6 +1804,10 @@ export function registerExternalApiRoutes(
         const activeClients = querySanitizedClients({ status: "ACTIVE", limit: 1, offset: 0 });
         const allStaff = querySanitizedStaff({ limit: 1, offset: 0 });
         const activeStaff = querySanitizedStaff({ status: "ACTIVE", limit: 1, offset: 0 });
+        const allProviders = querySanitizedProviders({ limit: 1, offset: 0 });
+        const activeProviders = querySanitizedProviders({ status: "ACTIVE", limit: 1, offset: 0 });
+        const allSuppliers = querySanitizedSuppliers({ limit: 1, offset: 0 });
+        const activeSuppliers = querySanitizedSuppliers({ status: "ACTIVE", limit: 1, offset: 0 });
 
         res.json({
           spec: buildApiSpec(baseUrl),
@@ -1392,10 +1816,16 @@ export function registerExternalApiRoutes(
             clientsActive: activeClients.total,
             staffTotal: allStaff.total,
             staffActive: activeStaff.total,
+            providersTotal: allProviders.total,
+            providersActive: activeProviders.total,
+            suppliersTotal: allSuppliers.total,
+            suppliersActive: activeSuppliers.total,
           },
           samples: {
             client: allClients.data[0] || null,
             staff: allStaff.data[0] || null,
+            provider: allProviders.data[0] || null,
+            supplier: allSuppliers.data[0] || null,
           },
         });
       } catch (err: any) {
@@ -1441,7 +1871,35 @@ export function registerExternalApiRoutes(
             },
           });
         }
-        return res.status(400).json({ error: "Resource must be 'clients' or 'staff'." });
+        if (resource === "providers") {
+          const result = querySanitizedProviders({ status, limit, offset: 0 });
+          return res.json({
+            data: result.data,
+            meta: {
+              total: result.total,
+              count: result.data.length,
+              limit,
+              offset: 0,
+              timestamp: new Date().toISOString(),
+            },
+          });
+        }
+        if (resource === "suppliers") {
+          const result = querySanitizedSuppliers({ status, limit, offset: 0 });
+          return res.json({
+            data: result.data,
+            meta: {
+              total: result.total,
+              count: result.data.length,
+              limit,
+              offset: 0,
+              timestamp: new Date().toISOString(),
+            },
+          });
+        }
+        return res
+          .status(400)
+          .json({ error: "Resource must be 'clients', 'staff', 'providers', or 'suppliers'." });
       } catch (err: any) {
         logger.error("Failed to preview external API resource", { error: err?.message || String(err) });
         res.status(500).json({ error: "Failed to preview resource" });
